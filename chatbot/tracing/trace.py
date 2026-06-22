@@ -1,0 +1,234 @@
+"""TraceBuilder — accumulates one request's audit record and finalises it.
+
+Lifecycle: ``start()`` opens the record (identity, input hash, start time);
+``set_*`` / ``record_*`` / ``add_blob`` accumulate blocks and bulk content as
+the request runs; ``finalise()`` stamps timing and the integrity hash and
+returns an immutable :class:`Trace`.
+
+Two deliberate properties:
+- There is **no** ``add_action`` method. ``actions_taken`` therefore stays empty
+  by construction — WS1 changes nothing real (TRACE_SCHEMA invariant 2).
+- ``finalise()`` is written to never raise, so a trace is always produced —
+  even for a failed request (TRACE_SCHEMA invariant 1 / 4).
+"""
+from __future__ import annotations
+
+import dataclasses
+import uuid
+from collections.abc import Callable, Sequence
+from datetime import UTC, datetime
+
+from chatbot.tracing.hashing import hash_json, hash_text
+from chatbot.tracing.schema import (
+    HASH_ALGORITHM,
+    SCHEMA_VERSION,
+    WS1_VERSION,
+    AgentInvocation,
+    Attachment,
+    Cost,
+    Environment,
+    Execution,
+    ExecutionEvent,
+    ExternalDataAccess,
+    Integrity,
+    LLMCall,
+    Outcome,
+    Plan,
+    Principal,
+    Request,
+    Routing,
+    SkillsResolved,
+    Timing,
+    ToolCall,
+    Trace,
+    ValidationCheckpoint,
+)
+
+Clock = Callable[[], str]
+
+
+def now_iso() -> str:
+    """Current UTC time as an ISO-8601 millisecond ``...Z`` timestamp."""
+    dt = datetime.now(UTC)
+    return dt.strftime("%Y-%m-%dT%H:%M:%S.") + f"{dt.microsecond // 1000:03d}Z"
+
+
+def _duration_ms(start: str, end: str) -> int | None:
+    try:
+        started = datetime.fromisoformat(start.replace("Z", "+00:00"))
+        ended = datetime.fromisoformat(end.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return int((ended - started).total_seconds() * 1000)
+
+
+def _default_environment() -> Environment:
+    return Environment(
+        codebase_ref=None,
+        mcp_server_versions={},
+        model_config_version=None,
+        skills_version=None,
+        ws1_version=WS1_VERSION,
+    )
+
+
+class TraceBuilder:
+    def __init__(
+        self,
+        *,
+        trace_id: str,
+        conversation_id: str,
+        turn_number: int,
+        parent_trace_id: str | None,
+        principal: Principal,
+        request: Request,
+        clock: Clock,
+    ) -> None:
+        self._trace_id = trace_id
+        self._conversation_id = conversation_id
+        self._turn_number = turn_number
+        self._parent_trace_id = parent_trace_id
+        self._principal = principal
+        self._request = request
+        self._clock = clock
+        self._started_at = clock()
+
+        self._routing: Routing | None = None
+        self._skills_resolved: SkillsResolved | None = None
+        self._plan: Plan | None = None
+        self._outcome: Outcome | None = None
+        self._cost: Cost | None = None
+        self._environment: Environment = _default_environment()
+
+        self._validation: list[ValidationCheckpoint] = []
+        self._llm_calls: list[LLMCall] = []
+        self._tool_calls: list[ToolCall] = []
+        self._execution_events: list[ExecutionEvent] = []
+        self._external_data_access: list[ExternalDataAccess] = []
+        self._agent_invocations: list[AgentInvocation] = []
+        self._blobs: dict[str, object] = {}
+
+    @classmethod
+    def start(
+        cls,
+        *,
+        conversation_id: str,
+        turn_number: int,
+        input_text: str,
+        principal: Principal,
+        attachments: Sequence[Attachment] = (),
+        channel: str = "api",
+        parent_trace_id: str | None = None,
+        trace_id: str | None = None,
+        clock: Clock = now_iso,
+    ) -> TraceBuilder:
+        request = Request(
+            input_text=input_text,
+            input_hash=hash_text(input_text),
+            attachments=tuple(attachments),
+            channel=channel,
+        )
+        return cls(
+            trace_id=trace_id or str(uuid.uuid4()),
+            conversation_id=conversation_id,
+            turn_number=turn_number,
+            parent_trace_id=parent_trace_id,
+            principal=principal,
+            request=request,
+            clock=clock,
+        )
+
+    @property
+    def trace_id(self) -> str:
+        return self._trace_id
+
+    @property
+    def blobs(self) -> dict[str, object]:
+        return self._blobs
+
+    # --- block setters -------------------------------------------------
+
+    def set_routing(self, routing: Routing) -> None:
+        self._routing = routing
+
+    def set_skills_resolved(self, skills_resolved: SkillsResolved) -> None:
+        self._skills_resolved = skills_resolved
+
+    def set_plan(self, plan: Plan) -> None:
+        self._plan = plan
+
+    def set_outcome(self, outcome: Outcome) -> None:
+        self._outcome = outcome
+
+    def set_cost(self, cost: Cost) -> None:
+        self._cost = cost
+
+    def set_environment(self, environment: Environment) -> None:
+        self._environment = environment
+
+    # --- accumulators --------------------------------------------------
+
+    def add_validation(self, checkpoint: ValidationCheckpoint) -> None:
+        self._validation.append(checkpoint)
+
+    def record_llm_call(self, call: LLMCall) -> None:
+        self._llm_calls.append(call)
+
+    def record_tool_call(self, call: ToolCall) -> None:
+        self._tool_calls.append(call)
+
+    def record_execution_event(self, event: ExecutionEvent) -> None:
+        self._execution_events.append(event)
+
+    def record_external_data_access(self, access: ExternalDataAccess) -> None:
+        self._external_data_access.append(access)
+
+    def record_agent_invocation(self, invocation: AgentInvocation) -> None:
+        self._agent_invocations.append(invocation)
+
+    def add_blob(self, name: str, content: object) -> str:
+        """Store bulk content and return its ``blobs/<trace_id>/<name>.json`` ref."""
+        ref = f"blobs/{self._trace_id}/{name}.json"
+        self._blobs[ref] = content
+        return ref
+
+    # --- finalisation --------------------------------------------------
+
+    def finalise(self) -> Trace:
+        completed_at = self._clock()
+        timing = Timing(
+            started_at=self._started_at,
+            completed_at=completed_at,
+            duration_ms=_duration_ms(self._started_at, completed_at),
+        )
+        trace = Trace(
+            schema_version=SCHEMA_VERSION,
+            trace_id=self._trace_id,
+            parent_trace_id=self._parent_trace_id,
+            conversation_id=self._conversation_id,
+            turn_number=self._turn_number,
+            timing=timing,
+            principal=self._principal,
+            request=self._request,
+            routing=self._routing,
+            skills_resolved=self._skills_resolved,
+            validation=tuple(self._validation),
+            plan=self._plan,
+            execution=Execution(agent_invocations=tuple(self._agent_invocations)),
+            llm_calls=tuple(self._llm_calls),
+            tool_calls=tuple(self._tool_calls),
+            execution_events=tuple(self._execution_events),
+            external_data_access=tuple(self._external_data_access),
+            actions_taken=(),
+            outcome=self._outcome,
+            cost=self._cost,
+            environment=self._environment,
+            integrity=None,
+        )
+        body = {k: v for k, v in trace.to_dict().items() if k != "integrity"}
+        integrity = Integrity(
+            trace_hash=hash_json(body),
+            hash_algorithm=HASH_ALGORITHM,
+            written_at=self._clock(),
+        )
+        return dataclasses.replace(trace, integrity=integrity)

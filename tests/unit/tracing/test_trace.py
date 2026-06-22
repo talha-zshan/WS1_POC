@@ -1,0 +1,397 @@
+"""Unit tests for the TraceBuilder."""
+from __future__ import annotations
+
+from collections.abc import Iterator
+
+from chatbot.tracing.hashing import hash_text
+from chatbot.tracing.schema import (
+    SCHEMA_VERSION,
+    WS1_VERSION,
+    AgentInvocation,
+    Cost,
+    Environment,
+    ExecutionEvent,
+    ExternalDataAccess,
+    LLMCall,
+    ModelBreakdown,
+    Outcome,
+    Plan,
+    PlanRevision,
+    PlanStep,
+    Principal,
+    ResourceLimits,
+    Routing,
+    SkillRef,
+    SkillsResolved,
+    Tokens,
+    ToolCall,
+    Trace,
+    ValidationCheckpoint,
+)
+from chatbot.tracing.trace import TraceBuilder, now_iso
+
+
+def _principal() -> Principal:
+    return Principal(
+        user_id="u-1",
+        org_id="org-1",
+        team_id="team-1",
+        roles=("analyst",),
+        session_id="sess-1",
+    )
+
+
+def _fixed_clock(values: list[str]) -> object:
+    it: Iterator[str] = iter(values)
+
+    def clock() -> str:
+        return next(it)
+
+    return clock
+
+
+def _start(**overrides: object) -> TraceBuilder:
+    kwargs: dict[str, object] = {
+        "conversation_id": "conv-1",
+        "turn_number": 1,
+        "input_text": "hello there",
+        "principal": _principal(),
+    }
+    kwargs.update(overrides)
+    return TraceBuilder.start(**kwargs)  # type: ignore[arg-type]
+
+
+def test_now_iso_returns_zulu_millisecond_timestamp() -> None:
+    stamp = now_iso()
+    assert stamp.endswith("Z")
+    assert "T" in stamp
+
+
+def test_start_assigns_identity_and_hashes_input() -> None:
+    builder = _start()
+    trace = builder.finalise()
+
+    assert trace.schema_version == SCHEMA_VERSION
+    assert trace.conversation_id == "conv-1"
+    assert trace.turn_number == 1
+    assert trace.request.input_text == "hello there"
+    assert trace.request.input_hash == hash_text("hello there")
+
+
+def test_start_generates_a_unique_trace_id_when_not_provided() -> None:
+    a = _start().trace_id
+    b = _start().trace_id
+    assert a != b
+    assert a
+
+
+def test_start_accepts_an_explicit_trace_id() -> None:
+    builder = _start(trace_id="trace-fixed")
+    assert builder.trace_id == "trace-fixed"
+
+
+def test_add_blob_returns_namespaced_ref_and_stores_content() -> None:
+    builder = _start(trace_id="trace-1")
+
+    ref = builder.add_blob("final", {"response": "echo: hi"})
+
+    assert ref == "blobs/trace-1/final.json"
+    assert builder.blobs[ref] == {"response": "echo: hi"}
+
+
+def test_finalise_computes_duration_from_clock() -> None:
+    # Arrange — start, completed_at, written_at; duration is start→completed
+    clock = _fixed_clock(
+        [
+            "2026-06-23T10:00:00.000Z",
+            "2026-06-23T10:00:00.500Z",
+            "2026-06-23T10:00:09.999Z",
+        ]
+    )
+    builder = _start(clock=clock)
+
+    # Act
+    trace = builder.finalise()
+
+    # Assert
+    assert trace.timing.started_at == "2026-06-23T10:00:00.000Z"
+    assert trace.timing.completed_at == "2026-06-23T10:00:00.500Z"
+    assert trace.timing.duration_ms == 500
+
+
+def test_finalise_stamps_integrity_hash() -> None:
+    trace = _start().finalise()
+
+    assert trace.integrity is not None
+    assert trace.integrity.hash_algorithm == "sha256"
+    assert trace.integrity.trace_hash.startswith("sha256:")
+    assert trace.integrity.written_at
+
+
+def test_integrity_hash_excludes_the_integrity_block_itself() -> None:
+    # Two traces with identical content but written at different instants
+    # (different integrity.written_at) must share the same trace_hash.
+    clock_a = _fixed_clock(
+        ["2026-06-23T10:00:00.000Z", "2026-06-23T10:00:01.000Z", "wrote-a"]
+    )
+    clock_b = _fixed_clock(
+        ["2026-06-23T10:00:00.000Z", "2026-06-23T10:00:01.000Z", "wrote-b"]
+    )
+    trace_a = _start(trace_id="t", clock=clock_a).finalise()
+    trace_b = _start(trace_id="t", clock=clock_b).finalise()
+
+    assert trace_a.integrity is not None and trace_b.integrity is not None
+    assert trace_a.integrity.written_at != trace_b.integrity.written_at
+    assert trace_a.integrity.trace_hash == trace_b.integrity.trace_hash
+
+
+def test_finalise_detects_tampering_via_changed_content() -> None:
+    trace_one = _start(input_text="alpha").finalise()
+    trace_two = _start(input_text="beta").finalise()
+
+    assert trace_one.integrity is not None and trace_two.integrity is not None
+    assert trace_one.integrity.trace_hash != trace_two.integrity.trace_hash
+
+
+def test_actions_taken_is_always_empty_after_finalise() -> None:
+    # Invariant 2: WS1 never writes; there is no API to add an action.
+    builder = _start()
+    assert not hasattr(builder, "add_action")
+    trace = builder.finalise()
+    assert trace.to_dict()["actions_taken"] == []
+
+
+def test_recorded_blocks_appear_in_the_finalised_trace() -> None:
+    # Arrange
+    builder = _start()
+    builder.set_routing(
+        Routing(
+            decision="echo",
+            reason="spine stub routes everything to echo",
+            confidence=1.0,
+            method="stub",
+            classifier_model=None,
+            alternatives_considered=(),
+            deterministic_override=None,
+            low_confidence_action=None,
+            is_continuation=False,
+            pending_plan_id=None,
+        )
+    )
+    builder.add_validation(
+        ValidationCheckpoint(
+            stage="input",
+            result="pass",
+            checks=("well_formed",),
+            findings=(),
+            halted=False,
+            at="2026-06-23T10:00:00.100Z",
+        )
+    )
+    builder.set_outcome(
+        Outcome(
+            status="success",
+            final_output_summary="echoed input",
+            final_output_ref="blobs/x/final.json",
+            human_facing_response_hash=hash_text("echo: hello there"),
+            error=None,
+        )
+    )
+
+    # Act
+    trace = builder.finalise()
+
+    # Assert
+    assert trace.routing is not None and trace.routing.decision == "echo"
+    assert len(trace.validation) == 1
+    assert trace.validation[0].stage == "input"
+    assert trace.outcome is not None and trace.outcome.status == "success"
+
+
+def test_environment_defaults_to_current_ws1_version() -> None:
+    trace = _start().finalise()
+    assert trace.environment.ws1_version == WS1_VERSION
+
+
+def test_finalised_trace_round_trips_through_to_dict() -> None:
+    trace = _start().finalise()
+    d = trace.to_dict()
+    assert isinstance(d, dict)
+    assert d["trace_id"] == trace.trace_id
+    assert d["integrity"]["trace_hash"] == trace.integrity.trace_hash  # type: ignore[union-attr]
+
+
+def test_finalise_returns_a_frozen_trace_instance() -> None:
+    assert isinstance(_start().finalise(), Trace)
+
+
+def test_duration_is_none_when_timestamps_are_unparseable() -> None:
+    # finalise must never raise; a non-ISO clock yields a null duration, not a crash
+    clock = _fixed_clock(["bad-start", "bad-end", "bad-written"])
+    trace = _start(clock=clock).finalise()
+    assert trace.timing.duration_ms is None
+
+
+def test_builder_records_every_block_into_the_finalised_trace() -> None:
+    # Arrange — exercise the full deep-agent-shaped recording surface
+    builder = _start(trace_id="trace-full")
+    builder.set_skills_resolved(
+        SkillsResolved(
+            strategy_skills=(SkillRef(name="planning", version="1.0.0"),),
+            org_skills=(SkillRef(name="bank-standards", version="2.1.0"),),
+            user_skills=(),
+            composition_order=("strategy:planning", "org:bank-standards"),
+            resolved_system_prompt_hash="sha256:prompt",
+            conflicts_detected=(),
+        )
+    )
+    builder.set_plan(
+        Plan(
+            plan_id="plan-1",
+            plan_origin="free_planned",
+            workflow_id=None,
+            current_plan_hash="sha256:plan",
+            status="complete",
+            phase="complete",
+            created_at_turn=1,
+            confirmed_at_turn=1,
+            revisions=(
+                PlanRevision(
+                    version=1,
+                    plan_hash="sha256:plan",
+                    created_at_turn=1,
+                    origin="generated",
+                ),
+            ),
+            approved_version=1,
+            steps=(
+                PlanStep(
+                    id=1,
+                    agent="researcher",
+                    task="fetch",
+                    required=True,
+                    depends_on=(),
+                    status="complete",
+                    result_ref="blobs/trace-full/step-1.json",
+                ),
+            ),
+        )
+    )
+    builder.record_agent_invocation(
+        AgentInvocation(
+            agent="lead",
+            purpose="plan_generation",
+            step_id=None,
+            llm_call_ref="llm-1",
+            started_at="t0",
+            ended_at="t1",
+            outcome="success",
+        )
+    )
+    builder.record_llm_call(
+        LLMCall(
+            ref="llm-1",
+            agent="lead",
+            model="claude-opus-4-8",
+            model_source="strategy",
+            system_prompt_hash="sha256:prompt",
+            input_messages_hash="sha256:msgs",
+            stop_reason="end_turn",
+            tokens=Tokens(input=10, output=5),
+            latency_ms=100,
+            temperature=0.0,
+            output_summary="planned",
+            output_ref="blobs/trace-full/llm-1.json",
+        )
+    )
+    builder.record_tool_call(
+        ToolCall(
+            ref="tool-1",
+            tool="jira.search_issues",
+            tool_type="mcp",
+            source="jira",
+            access_mode="read",
+            input_params={"project": "FOO"},
+            input_validated=True,
+            schema_version="jira-1.2",
+            result_status="success",
+            result_summary="7 issues",
+            result_ref="blobs/trace-full/tool-1.json",
+            error=None,
+            latency_ms=50,
+            hooks_fired=("pre_tool:log",),
+            invoked_by_agent="researcher",
+            step_id=1,
+            at="t2",
+        )
+    )
+    builder.record_execution_event(
+        ExecutionEvent(
+            ref="exec-1",
+            invoked_by_agent="test_runner",
+            step_id=1,
+            iteration=1,
+            sandbox_id="sbx-1",
+            sandbox_image="python-3.12-test",
+            resource_limits=ResourceLimits(
+                cpu="1", memory_mb=512, timeout_ms=30000, network="none"
+            ),
+            command="pytest",
+            exit_code=0,
+            outcome="completed",
+            stdout_hash="sha256:out",
+            stderr_hash="sha256:err",
+            output_ref="blobs/trace-full/exec-1.json",
+            duration_ms=120,
+            access_mode="execute",
+            at="t3",
+        )
+    )
+    builder.record_external_data_access(
+        ExternalDataAccess(
+            system="jira",
+            access_mode="read",
+            scope="project:FOO",
+            records_accessed=7,
+            data_classification="internal",
+            at="t2",
+        )
+    )
+    builder.set_cost(
+        Cost(
+            total_input_tokens=10,
+            total_output_tokens=5,
+            estimated_cost_usd=0.001,
+            pricing_table_version="2026-06",
+            model_breakdown=(
+                ModelBreakdown(
+                    model="claude-opus-4-8", input_tokens=10, output_tokens=5
+                ),
+            ),
+        )
+    )
+    builder.set_environment(
+        Environment(
+            codebase_ref="sha:abc",
+            mcp_server_versions={"jira": "1.2"},
+            model_config_version="sha256:cfg",
+            skills_version="sha256:skl",
+            ws1_version=WS1_VERSION,
+        )
+    )
+
+    # Act
+    trace = builder.finalise()
+
+    # Assert — every recorded block is present
+    assert trace.skills_resolved is not None
+    assert trace.plan is not None and trace.plan.plan_id == "plan-1"
+    assert len(trace.execution.agent_invocations) == 1
+    assert trace.llm_calls[0].model == "claude-opus-4-8"
+    assert trace.tool_calls[0].access_mode == "read"
+    assert trace.execution_events[0].resource_limits.network == "none"
+    assert trace.external_data_access[0].records_accessed == 7
+    assert trace.cost is not None and trace.cost.estimated_cost_usd == 0.001
+    assert trace.environment.codebase_ref == "sha:abc"
+    # And the audit boundary holds even for a fully-populated trace
+    assert trace.to_dict()["actions_taken"] == []

@@ -95,7 +95,7 @@ ARCHITECTURE.md     full — sets the frame; sparse now but establishes orientat
 using a trivial echo strategy. The architecture visibly works before any real
 intelligence. This is the confidence-building phase.
 
-**Status:** NOT_STARTED
+**Status:** IN_PROGRESS — tracing layer done (paused for review)
 
 **PRD build-order steps:** 3 (tracing), 4 (state), 6 (conversation agent),
 7 (router — stubbed classification), 8 (input validation)
@@ -131,10 +131,18 @@ ARCHITECTURE.md     full — understand what the spine should look like when don
 - commit: "Phase 1 complete — spine working, trace on every run"
 ```
 
-**Done:** —
+**Done:** tracing/ — `hashing.py` (sha256 helpers), `schema.py` (frozen
+dataclasses mirroring TRACE_SCHEMA.md), `trace.py` (TraceBuilder), `store.py`
+(write-once TraceStore). 36 unit tests, 100% coverage on tracing modules,
+mypy strict + ruff clean. Tracing has no config dependency (paths injected).
 **Working:** —
 **Broken / in progress:** —
-**Next step:** blocked on Phase 0
+**Next step:** core/state.py, conversation_agent, router (stub → "fast"),
+dispatcher, pipeline, validation/input.py, fast strategy, acceptance test.
+Note: stub router returns "fast" (the strategy name). The Phase 1 fast
+strategy is a trivial placeholder — no LLM yet; it echoes the input — that
+Phase 2 makes into a real one-LLM-call answer. The spine e2e uses a simple
+message (e.g. "how many cm in 5 meters") just to prove the pipeline + trace.
 
 ---
 
@@ -407,6 +415,8 @@ ARCHITECTURE.md     full — you are about to finalise this; read it critically.
 | Date | Phase | What was done | What's next |
 |------|-------|---------------|-------------|
 | 2026-06-22 | 0 | Froze TRACE_SCHEMA.md; built scaffold (Strategy/Tool protocols, empty registries, config, directory layout) | Phase 1: the spine |
+| 2026-06-23 | 0→1 | Phase 0 committed (branch phase-0). Phase 0 confirmed complete; oriented for Phase 1 (read PRD §3,§6,§7,§8,§14,§15 + ARCHITECTURE). Created phase-1 branch. No spine code yet. | Build the spine on go-ahead |
+| 2026-06-23 | 1 | Built the tracing layer (TDD): hashing, schema (mirrors frozen TRACE_SCHEMA), TraceBuilder, write-once TraceStore. 36 tests, 100% cov on tracing, mypy strict + ruff clean. Paused for review; not committed. | Build rest of spine: state, conversation agent, router, dispatcher, pipeline, input validation, echo strategy, acceptance test |
 
 ---
 

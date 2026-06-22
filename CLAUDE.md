@@ -10,14 +10,18 @@
 ## 1. Current state
 
 ```
-PHASE:          0 — Freeze & scaffold
-STATUS:         COMPLETE (awaiting human confirmation to move to Phase 1)
-WORKING ON:     nothing — scaffold done
-NEXT STEP:      human confirms Phase 0 complete → move to Phase 1 (the spine)
-BLOCKED ON:     human confirmation
+PHASE:          1 — The spine
+STATUS:         IN_PROGRESS — tracing layer DONE (paused for review)
+WORKING ON:     tracing layer complete: hashing, schema (mirrors frozen
+                TRACE_SCHEMA), TraceBuilder, TraceStore. 36 tests, 100% cov on
+                tracing modules, mypy strict + ruff clean. NOT yet committed.
+NEXT STEP:      core/state.py (states + phase→state map), conversation_agent,
+                router (stubbed classify → "fast"), dispatcher, pipeline,
+                validation/input.py, fast strategy (trivial), acceptance test
+BLOCKED ON:     human review of tracing layer
 NOTE:           TRACE_SCHEMA.md is FROZEN (2026-06-22). Do not modify
                 without explicit human decision.
-PHASE DETAIL:   → read PHASE_PLAN.md § "Phase 0 — Freeze & scaffold"
+PHASE DETAIL:   → read PHASE_PLAN.md § "Phase 1 — The spine"
 ```
 
 ---
@@ -25,8 +29,8 @@ PHASE DETAIL:   → read PHASE_PLAN.md § "Phase 0 — Freeze & scaffold"
 ## 2. Phases at a glance
 
 ```
-0  freeze & scaffold     NOT_STARTED   <- CURRENT
-1  the spine             NOT_STARTED
+0  freeze & scaffold     COMPLETE
+1  the spine             NOT_STARTED   <- CURRENT
 2  fast path             NOT_STARTED
 3  react path            NOT_STARTED
 4  deep agent core       NOT_STARTED
