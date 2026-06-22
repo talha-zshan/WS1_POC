@@ -1,0 +1,347 @@
+# WS1 — Architecture
+
+> **Purpose of this document.** Get a developer who has never seen this codebase
+> to understand it in under 30 minutes (a WS1 acceptance criterion). It explains
+> how the system is organised and how a request flows through it.
+>
+> **Relationship to other docs.** The `PRD.md` says *what* to build and *why*
+> (decisions + reasoning). `TRACE_SCHEMA.md` defines the audit record. This
+> document explains the *built system* and is kept current as code lands.
+>
+> **Status:** Skeleton — sections marked *(pending)* fill in as components are
+> built. Update this at the end of every build session.
+
+---
+
+## 1. What this system is, in one paragraph
+
+A Python chatbot that routes each request to one of three execution strategies —
+a fast single-call answer, a tool-using ReAct loop, or a multi-step deep agent
+that plans, confirms with the user, and executes through specialist sub-agents.
+It reads from external systems and runs code in a sealed sandbox, but never
+changes anything real — it produces suggestions a human applies. Every request
+emits one tamper-evident trace. It is a proof-of-concept foundation, not a
+production system.
+
+---
+
+## 2. How a request flows (read this first)
+
+```
+user message
+   │
+   ▼
+conversation agent ──── owns conversation state + history; the single writer
+   │                    of state; the user-facing surface. NOT an LLM.
+   ▼
+router ───────────────  reads conversation state FIRST.
+   │                      • state == IDLE          → classify to a strategy (LLM)
+   │                      • state == AWAITING_INPUT → route reply back to the
+   │                                                  waiting strategy (no classify)
+   │                      • state == BUSY           → reject (busy)
+   ▼
+dispatcher ───────────  resolves the strategy from the strategy registry
+   │
+   ▼
+strategy.execute() ───  fast | react | deep_agent — the work happens here
+   │                    (each strategy owns its skills, hooks, agents, model)
+   ▼
+trace written ────────  one complete record to data/traces/<id>.json (+ blobs)
+   │
+   ▼
+response to user ─────  conversation agent applies the returned state change
+                        and renders the response
+```
+
+The single most important thing to understand: **the router reads state before
+it does anything else.** Classification only happens when the conversation is
+IDLE. This is what lets a paused multi-turn task (deep agent confirmation)
+resume correctly instead of being treated as a new request.
+
+---
+
+## 3. The big idea — strategies are plug-and-play
+
+The system is a **registry of self-contained strategies**, not a tree of
+if/else branches. The dispatcher looks up a strategy by name and calls
+`strategy.execute(context)`. It knows nothing about what happens inside.
+
+Each strategy is a closed unit that owns everything it needs:
+
+```
+a strategy owns:
+  its skills    (the prompt fragments that define how it operates)
+  its hooks     (side-effect functions around tool/step execution)
+  its agents    (deep agent only — a lead + specialists)
+  its model     (which model tier it uses, from config)
+```
+
+**Why this matters for working in the codebase:** changes are contained. Adding
+a tool doesn't touch strategies. Adding a strategy doesn't touch the router.
+Adding a specialist doesn't touch the lead (it delegates by capability, not
+name). The three extension seams are the **strategy registry**, the **tool
+registry**, and the **agent roster** inside a strategy.
+
+The one boundary that is NOT a cheap change: read-only → writing to real
+systems. That is a foundational redesign and belongs to WS2.
+
+---
+
+## 4. The components and where they live
+
+```
+chatbot/core/        the pipeline, conversation agent, router, dispatcher,
+                     registries, and the state definitions + phase→state map
+chatbot/strategies/  fast/, react/, deep_agent/ — each self-contained
+chatbot/skills/      the loader + composer (mechanism only; content is external)
+chatbot/tools/       tool interface + registry + file_reader, sandbox, etc.
+chatbot/mcp/         MCP adapter + per-integration modules (read-only)
+chatbot/validation/  input, route, tool-schema, plan, action checkpoints
+chatbot/models/      the three-level model resolver
+chatbot/tracing/     trace dataclasses, builder, store (+ blobs)
+data/                conversations/, plans/, traces/ — runtime state
+config/              settings + models.yaml
+docs/                PRD, TRACE_SCHEMA, this file
+```
+
+### The four runtime roles
+
+| Role | Where | LLM? | Responsibility |
+|------|-------|------|----------------|
+| Conversation agent | `core/conversation_agent.py` | No | Owns state + history; single writer of state. |
+| Router | `core/router.py` | Yes (cheap) | Reads state; classifies when IDLE. |
+| Lead | `strategies/deep_agent/lead.py` | Yes | Plans, delegates, synthesises. |
+| Specialists | `strategies/deep_agent/agents/` | Yes (each) | Stateless: task in, result out. |
+
+The conversation agent and registries are plumbing — no reasoning. The
+intelligence is distributed across the router and the strategies/specialists.
+The "chatbot" is the orchestrator, not a single LLM.
+
+**Two implementation facts to know up front:**
+- **Raw Anthropic SDK, no agent framework.** Every LLM call is a direct SDK call; the orchestration (loops, plan execution, delegation, tracing) is plain Python we own. No LangChain. (PRD §3.6.)
+- **The API is stateless.** It has no memory between calls. "Conversation" is created by storing history and replaying the relevant parts into each call's messages. This is *why* the stores exist. (PRD §3.7.)
+
+---
+
+## 5. The three strategies
+
+```
+fast    one LLM call, no tools, pure reasoning. Single turn.
+        Use when answering needs no fetching. (e.g. "explain this error")
+
+react   one agent looping reason→act→observe with tools, until it can answer
+        or hits a step limit. Single run; the loop is internal (router never
+        sees individual tool calls). Use when answering needs fetching and the
+        path is discovered as it goes. (e.g. "status of ticket FOO-123")
+
+deep    a lead + specialists; plans, confirms with the user, executes. Spans
+        turns. Use for multi-step tasks with dependent steps whose structure
+        is known up front. (e.g. "research X across sources and write a report")
+```
+
+Two distinctions decide the route:
+- **fast vs react** — does it need to fetch something? (no → fast, yes → react)
+- **react vs deep** — decide-as-you-go (react) vs decide-the-whole-plan-up-front (deep)
+
+ReAct deliberately has **no plan and no plan store** — it reacts step by step, so
+there is nothing to persist.
+
+---
+
+## 6. The deep agent in detail
+
+This is the only strategy with real internal machinery, so it's worth a closer
+look.
+
+### 6.1 Plan-then-confirm across turns
+
+```
+TURN 1   lead builds a plan → writes it to the plan store → presents it
+NEGOTIATION (loops)   user can approve / modify / cancel
+           modify → lead REVISES the stored plan (not regenerate) → re-presents
+TURN N   on approve → lead loads the plan from the store (by id, not memory)
+           → executes each step via the right specialist
+           → updates step status in the store
+           → synthesises the final result
+```
+
+The plan store (`strategies/deep_agent/plan_store.py`) is the **ground truth**.
+Execution loads the stored plan rather than re-deriving it from conversation
+context — this is the anti-hallucination guarantee. **Only the lead touches the
+plan store.** Specialists are stateless and receive their context from the lead.
+
+### 6.2 Two planning modes
+
+- **Free-planned** — the lead invents the plan.
+- **Codified workflow** — the lead loads a pre-defined plan from `strategies/deep_agent/workflows/<name>/`. Same execution machinery; only the plan's *origin* differs. The trace records `plan_origin` and `workflow_id`.
+
+### 6.3 The lead is the context broker
+
+Specialists never talk to each other. The lead holds the plan and the
+accumulated step results, and hands each specialist exactly the slice it needs
+(its task + the results of steps it depends on). All plain function calls in one
+process — no inter-agent protocol.
+
+---
+
+## 7. State — two layers, explicitly bridged
+
+### 7.1 Conversation state (what the router reads)
+
+On the conversation record; written only by the conversation agent.
+
+```
+IDLE             free — classify the next message fresh
+AWAITING_INPUT   a strategy is paused, needs the user
+BUSY             a strategy is running, no input accepted
+```
+
+### 7.2 Deep agent phase (internal, on the plan)
+
+Written only by the lead:
+
+```
+planning → awaiting_confirmation → executing → synthesising → complete | failed
+```
+
+### 7.3 The bridge (`core/state.py`)
+
+Conversation state is **computed from the phase via a fixed mapping table** — the
+phase is the single source of truth; conversation state is its projection.
+Nothing is inferred.
+
+```
+planning / executing / synthesising → BUSY
+awaiting_confirmation               → AWAITING_INPUT
+complete                            → IDLE
+failed (recoverable)                → AWAITING_INPUT
+failed (terminal)                   → IDLE
+```
+
+Fast and react have no phase — they map directly (running → BUSY, done → IDLE).
+
+### 7.4 Why this design
+
+Single writer of conversation state (the conversation agent) + single source of
+truth for phase (the plan, written by the lead) + a deterministic mapping
+between them = no state drift, every transition explicit and auditable. The
+router stays dumb (reads three values), and the deep agent's detailed phase stays
+private to it.
+
+---
+
+## 8. Failure handling
+
+No auto-retry anywhere. Failures are reported honestly, partial results
+returned, and a complete trace is always written.
+
+```
+fast / react        failure → report → IDLE  (react returns partial first)
+deep, plan phase    failure → report → IDLE  (nothing to recover)
+deep, execution     failure → preserve plan, pause at AWAITING_INPUT,
+                              offer retry / skip / cancel (user-driven, no limit)
+```
+
+**The classification rule that makes code execution work:** a step that *runs and
+reports failures* (e.g. tests failed) **succeeded** — it produced a result. Only
+a step that *could not run* (sandbox died) **failed**. A non-zero exit code is
+not a step failure.
+
+---
+
+## 9. Capabilities and the safety boundary
+
+```
+read     observe external systems (Jira, Confluence, repo, files, APIs)
+execute  run code in a SEALED sandbox (isolated container, no network) to
+         gather information — changes nothing real
+generate produce code / docs / fixes as proposals a human applies
+write    NOT in WS1 — changing real systems is WS2
+```
+
+- The sandbox (`tools/sandbox.py`) is a real isolated container, not a subprocess. Information-only. For the POC: one known test repo, mounted in, non-sensitive.
+- A deep agent specialist may run a **capped fix-and-verify loop** (change → run tests → check → repeat) up to a hard, code-enforced limit; on hitting the cap it pauses for the user. The cap is what keeps WS1 advisory, not an autonomous debugger.
+- The trace proves the boundary: `execution_events` populated, `actions_taken` always empty.
+
+---
+
+## 10. Skills, models, tools (the supporting layers)
+
+**Skills** (`skills/`) — three tiers composed into the system prompt in fixed
+order: strategy → org → user. **Strategy and org skills are dev-controlled** —
+authored by the WS1 team and shipped with the code (org conventions are owned by
+the team for the POC). **User skills are externally sourced** — read at request
+time from an external store through a **source-agnostic interface**
+(`store.get_user_skills(user_id)`), so the contribution method can change later
+without touching WS1's read path. POC store = a Bitbucket test repo. (See PRD
+§11.1–§11.3.)
+
+**Models** (`models/resolver.py`) — static, config-driven, three-level
+resolution: agent → strategy → system default. Only the strategy level is
+populated now; the resolver walks all three so per-agent is a later config edit.
+No runtime model selection.
+
+**Tools** (`tools/`) — one interface (`name`, `input_schema`, `call`,
+`access_mode`). The validation layer checks every call against its schema before
+execution. MCP tools self-register; `external_api` covers non-MCP HTTP systems;
+`file_reader` is a type-routed processor for attachments.
+
+---
+
+## 11. The trace (audit record)
+
+Every request writes exactly one trace (`tracing/`), even on failure, to
+`data/traces/<id>.json` with full content in `blobs/`. The structure is defined
+authoritatively in `TRACE_SCHEMA.md`. What to know while working in the code:
+
+- Hashes throughout (input, prompt, plan, output, whole-trace) — tamper-evidence.
+- Full prompt/output/tool content goes in referenced **blobs**, not inline.
+- `actions_taken` is **always empty** in WS1 — there's an acceptance test for it.
+- `execution_events` records every sandboxed run; separate from `actions_taken`.
+- The `environment` block (codebase SHA, tool/config/skill versions) is the lineage seam WS2 extends.
+
+---
+
+## 12. Storage and lifetimes
+
+```
+data/conversations/<id>.json   state + history + pending_plan_id. Persists.
+data/plans/<plan_id>.json      deep agent plans; bridges turns; lead-only.
+data/traces/<id>.json (+blobs) write-once audit record per request.
+external skills store          USER skills (read-only to the chatbot; outside the
+                               source; via source-agnostic interface; see §10).
+                               (strategy + org skills are dev-controlled, with the code)
+```
+
+Flat JSON for the POC, behind a single store interface, so SQLite can replace it
+later (for concurrency) without restructuring.
+
+---
+
+## 13. What this system deliberately does NOT do
+
+- No writing to real systems (WS2).
+- No autonomous debugging — code iteration is hard-capped (WS2 owns the unbounded version).
+- No concurrency — one conversation at a time.
+- No real/sensitive data — non-sensitive test data only.
+- No authentication, multi-tenancy, or production deployment.
+- The interface is swappable (a channel adapter); the front-end is not the point.
+
+These are conscious boundaries, recorded so they read as decisions, not gaps.
+
+---
+
+## 14. Where to start reading the code
+
+For a new developer, in order:
+1. `core/pipeline.py` — the whole request flow in one place.
+2. `core/router.py` + `core/state.py` — how routing and state work.
+3. `strategies/base.py` then `strategies/fast/strategy.py` — the simplest strategy end to end.
+4. `tracing/schema.py` alongside `TRACE_SCHEMA.md` — what gets recorded.
+5. `strategies/deep_agent/` — the most complex part, once the rest makes sense.
+
+---
+
+*Keep this current. When a component is built or changes shape, update the
+relevant section. If this document and the code disagree, that is a bug in one
+of them — reconcile before moving on.*

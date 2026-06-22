@@ -1,0 +1,37 @@
+[project]
+name = "ws1"
+version = "0.1.0"
+description = "WS1 Foundation Chatbot — POC"
+requires-python = ">=3.12"
+dependencies = [
+    "anthropic>=0.40",          # raw SDK — no agent framework (PRD §3.6)
+    "pydantic>=2.0",
+    "pydantic-settings>=2.0",   # config/settings.py
+    "pyyaml>=6.0",              # config/models.yaml
+    "httpx>=0.27",              # tools/external_api.py
+    "docker>=7.0",              # tools/sandbox.py — container management
+]
+
+[tool.uv]
+dev-dependencies = [
+    "pytest>=8",
+    "pytest-asyncio>=0.23",
+    "pytest-cov>=5.0",
+    "ruff>=0.4",
+    "mypy>=1.10",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+addopts = "--cov=chatbot --cov-report=term-missing"
+
+[tool.coverage.run]
+omit = ["tests/*"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true

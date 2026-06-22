@@ -1,0 +1,19 @@
+# WS1 model selection — three-level resolution (PRD §10)
+# Populated at strategy level only; per-agent is a later config edit.
+#
+# Resolution order: agent override → strategy default → system default
+# system default is used by the router classifier.
+
+default: claude-haiku-4-5-20251001     # router classifier — cheap, fast
+
+strategies:
+  fast:
+    default: claude-sonnet-4-6         # one call, pure reasoning
+  react:
+    default: claude-sonnet-4-6         # tool loop — mid tier
+  deep_agent:
+    default: claude-opus-4-6           # planning + synthesis — top tier
+    # agents:                          # per-agent override slot (populate later)
+    #   researcher: claude-sonnet-4-6
+    #   writer:     claude-sonnet-4-6
+    #   reviewer:   claude-sonnet-4-6

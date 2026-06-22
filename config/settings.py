@@ -1,0 +1,39 @@
+"""
+WS1 configuration — loaded from environment + .env file.
+All limits and paths live here; nothing is hardcoded elsewhere.
+"""
+from pydantic_settings import BaseSettings
+from pathlib import Path
+
+ROOT_DIR = Path(__file__).parent.parent
+
+
+class Settings(BaseSettings):
+    # Anthropic
+    anthropic_api_key: str
+
+    # Limits (PRD open items — defaults safe for POC)
+    react_step_limit: int = 10           # [OPEN item 2]
+    fix_verify_cap: int = 5              # [OPEN item 3]
+    attachment_max_bytes: int = 10 * 1024 * 1024  # 10 MB
+
+    # Storage paths (flat JSON for POC — PRD §14)
+    data_dir: Path = ROOT_DIR / "data"
+    conversations_dir: Path = ROOT_DIR / "data" / "conversations"
+    plans_dir: Path = ROOT_DIR / "data" / "plans"
+    traces_dir: Path = ROOT_DIR / "data" / "traces"
+    blobs_dir: Path = ROOT_DIR / "data" / "traces" / "blobs"
+
+    # External skills store (source-agnostic — PRD §11.2)
+    skills_store_url: str = ""
+    skills_store_token: str = ""
+
+    # Sandbox
+    sandbox_image: str = "ws1-sandbox:latest"
+
+    class Config:
+        env_file = ".env"
+        env_file_encoding = "utf-8"
+
+
+settings = Settings()  # type: ignore[call-arg]
