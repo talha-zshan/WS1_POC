@@ -10,19 +10,17 @@
 ## 1. Current state
 
 ```
-PHASE:          1 — The spine
-STATUS:         BUILT — full spine done & green; awaiting human verification
-WORKING ON:     nothing — spine complete: tracing, state, conversation + store,
-                conversation agent, router (stub → "fast"), dispatcher, pipeline
-                (owns trace, written on every path), input validation, fast
-                strategy (echo placeholder), build_pipeline factory.
-                87 tests, 100% cov on chatbot/, mypy strict + ruff clean.
-NEXT STEP:      human runs/verifies the spine end to end. On confirmation →
-                mark Phase 1 COMPLETE and move to Phase 2 (fast path).
-BLOCKED ON:     human end-to-end verification of the spine
+PHASE:          2 — Fast path
+STATUS:         NOT_STARTED (Phase 1 complete & human-confirmed)
+WORKING ON:     nothing — awaiting go-ahead to start Phase 2
+NEXT STEP:      Phase 2 — fast path: skills (3 tiers + composer + source-agnostic
+                store), model resolver (3-level), real fast strategy (one LLM
+                call, composed prompt, no tools), route validation. Begin with
+                the Phase 2 PHASE-START READ list in PHASE_PLAN.md.
+BLOCKED ON:     nothing — awaiting "start building" for Phase 2
 NOTE:           TRACE_SCHEMA.md is FROZEN (2026-06-22). Do not modify
                 without explicit human decision.
-PHASE DETAIL:   → read PHASE_PLAN.md § "Phase 1 — The spine"
+PHASE DETAIL:   → read PHASE_PLAN.md § "Phase 2 — Fast path"
 ```
 
 ---
@@ -31,8 +29,8 @@ PHASE DETAIL:   → read PHASE_PLAN.md § "Phase 1 — The spine"
 
 ```
 0  freeze & scaffold     COMPLETE
-1  the spine             NOT_STARTED   <- CURRENT
-2  fast path             NOT_STARTED
+1  the spine             COMPLETE
+2  fast path             NOT_STARTED   <- CURRENT
 3  react path            NOT_STARTED
 4  deep agent core       NOT_STARTED
 5  deep agent depth      NOT_STARTED

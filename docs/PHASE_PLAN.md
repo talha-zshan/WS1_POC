@@ -43,7 +43,7 @@ against a known-good baseline.
 | Phase | Status | Notes |
 |-------|--------|-------|
 | 0 — Freeze & scaffold | COMPLETE | Schema frozen 2026-06-22; scaffold in place |
-| 1 — The spine | BUILT | Spine done end to end; 87 tests, 100% cov; awaiting human verification |
+| 1 — The spine | COMPLETE | Spine done end to end; 87 tests, 100% cov; human-confirmed 2026-06-23 |
 | 2 — Fast path | NOT_STARTED | |
 | 3 — ReAct path | NOT_STARTED | |
 | 4 — Deep agent core | NOT_STARTED | |
@@ -95,7 +95,7 @@ ARCHITECTURE.md     full — sets the frame; sparse now but establishes orientat
 using a trivial echo strategy. The architecture visibly works before any real
 intelligence. This is the confidence-building phase.
 
-**Status:** BUILT — full spine done & green; awaiting human end-to-end verification
+**Status:** COMPLETE — human-confirmed 2026-06-23
 
 **PRD build-order steps:** 3 (tracing), 4 (state), 6 (conversation agent),
 7 (router — stubbed classification), 8 (input validation)
@@ -155,10 +155,10 @@ ARCHITECTURE.md     full — understand what the spine should look like when don
 
 **Working:** —
 **Broken / in progress:** —
-**Next step:** human runs/verifies the spine end to end. On confirmation →
-mark Phase 1 COMPLETE and move to Phase 2 (fast path). Run: build a pipeline
-via `build_pipeline(settings)` and call `process(conversation_id=..., message=
-"how many cm in 5 meters", principal=...)`; inspect `data/traces/<id>.json`.
+**Next step:** Phase 1 COMPLETE (human-confirmed 2026-06-23). Next phase is
+Phase 2 — fast path (not started). To reproduce a spine run locally:
+`.venv/bin/python demos/run_spine.py "how many cm in 5 meters"` and inspect the
+printed `data/traces/<id>.json`.
 
 ---
 
@@ -203,7 +203,8 @@ ARCHITECTURE.md     full — understand the built spine you're adding into
 **Done:** —
 **Working:** —
 **Broken / in progress:** —
-**Next step:** blocked on Phase 1
+**Next step:** ready to start — Phase 1 complete. Begin with this phase's
+PHASE-START READ list above.
 
 ---
 
@@ -437,6 +438,7 @@ ARCHITECTURE.md     full — you are about to finalise this; read it critically.
 | 2026-06-23 | 0→1 | Phase 0 committed (branch phase-0). Phase 0 confirmed complete; oriented for Phase 1 (read PRD §3,§6,§7,§8,§14,§15 + ARCHITECTURE). Created phase-1 branch. No spine code yet. | Build the spine on go-ahead |
 | 2026-06-23 | 1 | Built the tracing layer (TDD): hashing, schema (mirrors frozen TRACE_SCHEMA), TraceBuilder, write-once TraceStore. 36 tests, 100% cov on tracing, mypy strict + ruff clean. Committed to phase-1; added docs/TRACING.md. | Build rest of spine |
 | 2026-06-23 | 1 | Built the rest of the spine (TDD): state, conversation + store, conversation agent, router (stub → "fast"), dispatcher, pipeline (owns trace, written on every path), input validation, fast strategy (echo placeholder), build_pipeline factory. Decision: strategy named "fast" (not "echo"). 87 tests total, 100% cov on chatbot/, mypy strict + ruff clean. | Human verifies spine end to end → confirm Phase 1 complete → Phase 2 |
+| 2026-06-23 | 1 | Added demos/run_spine.py + demos/README.md (renamed from scripts/) and docs/phase/{phase1,trace-explained}.md. Human verified the spine and CONFIRMED Phase 1 COMPLETE. Did not start Phase 2. | Phase 2 (fast path) on go-ahead |
 
 ---
 
