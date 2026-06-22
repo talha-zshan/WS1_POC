@@ -12,7 +12,7 @@ from chatbot.core.conversation_store import ConversationStore
 from chatbot.core.dispatcher import Dispatcher
 from chatbot.core.pipeline import Pipeline, build_pipeline
 from chatbot.core.registries import StrategyRegistry
-from chatbot.core.router import RouteDecision
+from chatbot.core.router import RouteDecision, Router
 from chatbot.core.state import ConversationState
 from chatbot.strategies.base import StrategyContext, StrategyResult
 from chatbot.strategies.fast.strategy import FastStrategy
@@ -40,6 +40,13 @@ class _LongStrategy:
 
     def execute(self, context: StrategyContext) -> StrategyResult:
         return StrategyResult(response="x" * 500)
+
+
+class _FailingTraceStore:
+    """A trace store whose write always fails (simulates a disk/IO error)."""
+
+    def write(self, trace: object, blobs: object) -> Path:
+        raise OSError("disk full")
 
 
 class _NoStrategyRouter:
@@ -122,6 +129,10 @@ def test_unhandled_strategy_error_still_writes_a_trace_and_resets_idle(
     conversation = ConversationStore(root / "conversations").get("c-1")
     assert conversation is not None
     assert conversation.state is ConversationState.IDLE
+    # the user message is preserved in history despite the error
+    assert len(conversation.history) == 1
+    assert conversation.history[0].role == "user"
+    assert conversation.history[0].content == "hello"
 
 
 def test_busy_conversation_is_rejected_and_traced(
@@ -199,13 +210,36 @@ def test_router_accepting_without_a_strategy_is_handled_gracefully(
     assert trace["actions_taken"] == []
 
 
+def test_trace_write_failure_does_not_crash_the_request(
+    tmp_path: Path, principal: Principal
+) -> None:
+    # An audit-write failure must not crash the caller or lose the response.
+    registry = StrategyRegistry()
+    registry.register(FastStrategy())
+    pipeline = Pipeline(
+        conversation_agent=ConversationAgent(
+            ConversationStore(tmp_path / "conversations")
+        ),
+        router=Router(),
+        dispatcher=Dispatcher(registry),
+        trace_store=_FailingTraceStore(),  # type: ignore[arg-type]
+        max_attachment_bytes=_TEN_MB,
+    )
+
+    result = pipeline.process(
+        conversation_id="c-1", message="hello", principal=principal
+    )
+
+    assert result.response == "echo: hello"
+    assert result.trace_id  # we still know the id even though persistence failed
+
+
 def test_build_pipeline_factory_wires_a_working_pipeline(
     tmp_path: Path, principal: Principal
 ) -> None:
     settings = SimpleNamespace(
         conversations_dir=tmp_path / "conversations",
         traces_dir=tmp_path / "traces",
-        blobs_dir=tmp_path / "traces" / "blobs",
         attachment_max_bytes=_TEN_MB,
     )
     pipeline = build_pipeline(settings)  # type: ignore[arg-type]

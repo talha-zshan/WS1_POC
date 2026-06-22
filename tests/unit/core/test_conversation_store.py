@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from chatbot.core.conversation import Conversation, Message
 from chatbot.core.conversation_store import ConversationStore
 from chatbot.core.state import ConversationState
@@ -46,3 +48,12 @@ def test_save_creates_the_directory_if_missing(tmp_path: Path) -> None:
     store = ConversationStore(tmp_path / "does" / "not" / "exist")
     store.save(Conversation(conversation_id="c-1"))
     assert store.get("c-1") is not None
+
+
+def test_path_traversal_conversation_id_is_rejected(tmp_path: Path) -> None:
+    # A crafted id must not let writes/reads escape the store directory.
+    store = ConversationStore(tmp_path)
+    with pytest.raises(ValueError):
+        store.save(Conversation(conversation_id="../../tmp/pwned"))
+    with pytest.raises(ValueError):
+        store.get("../../etc/passwd")

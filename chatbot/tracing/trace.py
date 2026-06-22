@@ -144,7 +144,8 @@ class TraceBuilder:
 
     @property
     def blobs(self) -> dict[str, object]:
-        return self._blobs
+        # copy so callers can't mutate the builder's internal state
+        return dict(self._blobs)
 
     # --- block setters -------------------------------------------------
 

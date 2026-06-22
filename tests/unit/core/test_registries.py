@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+
 from chatbot.core.registries import StrategyRegistry, ToolRegistry
 from chatbot.strategies.base import StrategyContext, StrategyResult
 from chatbot.tools.interface import AccessMode
@@ -54,3 +56,17 @@ def test_tool_registry_register_get_and_list() -> None:
 
 def test_tool_registry_get_missing_returns_none() -> None:
     assert ToolRegistry().get("nope") is None
+
+
+def test_strategy_registry_rejects_duplicate_name() -> None:
+    registry = StrategyRegistry()
+    registry.register(_Strategy())
+    with pytest.raises(ValueError):
+        registry.register(_Strategy())
+
+
+def test_tool_registry_rejects_duplicate_name() -> None:
+    registry = ToolRegistry()
+    registry.register(_Tool())
+    with pytest.raises(ValueError):
+        registry.register(_Tool())

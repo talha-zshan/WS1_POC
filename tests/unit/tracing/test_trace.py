@@ -99,6 +99,16 @@ def test_add_blob_returns_namespaced_ref_and_stores_content() -> None:
     assert builder.blobs[ref] == {"response": "echo: hi"}
 
 
+def test_blobs_property_returns_a_copy_not_internal_state() -> None:
+    builder = _start(trace_id="trace-1")
+    builder.add_blob("final", {"response": "hi"})
+
+    leaked = builder.blobs
+    leaked["injected"] = {"oops": True}
+
+    assert "injected" not in builder.blobs
+
+
 def test_finalise_computes_duration_from_clock() -> None:
     # Arrange — start, completed_at, written_at; duration is start→completed
     clock = _fixed_clock(

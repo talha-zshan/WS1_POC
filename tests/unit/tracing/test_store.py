@@ -92,14 +92,23 @@ def test_write_is_write_once_and_refuses_to_overwrite(tmp_path: Path) -> None:
         store.write(trace, blobs)
 
 
-def test_blobs_dir_defaults_to_subfolder_of_traces_dir(tmp_path: Path) -> None:
+def test_blobs_dir_is_a_subfolder_of_traces_dir(tmp_path: Path) -> None:
+    # Blobs live under traces_dir to stay consistent with the "blobs/..." refs
+    # stored in the trace, so a reader resolves refs against traces_dir.
     store = TraceStore(traces_dir=tmp_path / "traces")
     assert store.traces_dir == tmp_path / "traces"
     assert store.blobs_dir == tmp_path / "traces" / "blobs"
 
 
-def test_blobs_dir_can_be_overridden(tmp_path: Path) -> None:
-    store = TraceStore(
-        traces_dir=tmp_path / "traces", blobs_dir=tmp_path / "elsewhere"
+def test_write_rejects_an_unsafe_trace_id(tmp_path: Path) -> None:
+    # Defense in depth against path traversal via a crafted trace id.
+    builder = TraceBuilder.start(
+        conversation_id="c",
+        turn_number=1,
+        input_text="x",
+        principal=_principal(),
+        trace_id="../evil",
     )
-    assert store.blobs_dir == tmp_path / "elsewhere"
+    trace = builder.finalise()
+    with pytest.raises(ValueError):
+        _store(tmp_path).write(trace, {})

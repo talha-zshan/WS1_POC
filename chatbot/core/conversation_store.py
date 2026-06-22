@@ -13,6 +13,7 @@ from typing import Any
 
 from chatbot.core.conversation import Conversation, Message
 from chatbot.core.state import ConversationState
+from chatbot.identifiers import validate_identifier
 
 
 class ConversationStore:
@@ -20,6 +21,7 @@ class ConversationStore:
         self._dir = conversations_dir
 
     def _path(self, conversation_id: str) -> Path:
+        validate_identifier(conversation_id, kind="conversation_id")
         return self._dir / f"{conversation_id}.json"
 
     def get(self, conversation_id: str) -> Conversation | None:

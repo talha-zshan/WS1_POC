@@ -11,13 +11,14 @@
 
 ```
 PHASE:          2 — Fast path
-STATUS:         NOT_STARTED (Phase 1 complete & human-confirmed)
-WORKING ON:     nothing — awaiting go-ahead to start Phase 2
-NEXT STEP:      Phase 2 — fast path: skills (3 tiers + composer + source-agnostic
+STATUS:         NOT_STARTED (Phase 1 complete & confirmed; post-review fixes applied)
+WORKING ON:     nothing — Phase 2 is GATED on resolving deferred decisions
+NEXT STEP:      resolve OPEN decisions D1–D4 (PHASE_PLAN § Phase 2) FIRST, then
+                build the fast path: skills (3 tiers + composer + source-agnostic
                 store), model resolver (3-level), real fast strategy (one LLM
-                call, composed prompt, no tools), route validation. Begin with
-                the Phase 2 PHASE-START READ list in PHASE_PLAN.md.
-BLOCKED ON:     nothing — awaiting "start building" for Phase 2
+                call, composed prompt, no tools), route validation.
+BLOCKED ON:     OPEN deferred review decisions D1–D4 must be resolved before
+                starting Phase 2 (see PHASE_PLAN § "Phase 2 — Fast path")
 NOTE:           TRACE_SCHEMA.md is FROZEN (2026-06-22). Do not modify
                 without explicit human decision.
 PHASE DETAIL:   → read PHASE_PLAN.md § "Phase 2 — Fast path"

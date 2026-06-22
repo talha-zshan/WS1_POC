@@ -16,6 +16,7 @@ Designed as a channel adapter: ``process`` takes ``message + conversation_id``
 from __future__ import annotations
 
 import contextlib
+import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -38,6 +39,8 @@ from chatbot.tracing.schema import (
 from chatbot.tracing.store import TraceStore
 from chatbot.tracing.trace import TraceBuilder, now_iso
 
+logger = logging.getLogger(__name__)
+
 _SUMMARY_LIMIT = 120
 
 _BUSY_RESPONSE = (
@@ -56,7 +59,6 @@ class PipelineResult:
 class PipelineSettings(Protocol):
     conversations_dir: Path
     traces_dir: Path
-    blobs_dir: Path
     attachment_max_bytes: int
 
 
@@ -95,10 +97,12 @@ class Pipeline:
             channel=channel,
         )
 
+        builder.set_cost(_zero_cost())  # default; a strategy may override later
+
         response = _ERROR_RESPONSE
         try:
             response = self._run(builder, conversation, message, attachments, principal)
-        except Exception as exc:  # top-level handler: trace must still be written
+        except Exception as exc:  # top-level handler: a trace is still written
             response = _ERROR_RESPONSE
             builder.set_outcome(
                 Outcome(
@@ -109,12 +113,18 @@ class Pipeline:
                     error=repr(exc),
                 )
             )
-            self._safe_idle(conversation)
+            self._reset_to_idle(conversation_id)
 
-        builder.set_cost(_zero_cost())
-        trace = builder.finalise()
-        self._trace_store.write(trace, builder.blobs)
-        return PipelineResult(response=response, trace_id=trace.trace_id)
+        # Finalise + persist, guarded: an audit-write failure must never crash the
+        # caller or lose the already-computed response.
+        trace_id = builder.trace_id
+        try:
+            trace = builder.finalise()
+            self._trace_store.write(trace, builder.blobs)
+            trace_id = trace.trace_id
+        except Exception:
+            logger.exception("failed to finalise/write trace %s", builder.trace_id)
+        return PipelineResult(response=response, trace_id=trace_id)
 
     def _run(
         self,
@@ -169,6 +179,9 @@ class Pipeline:
             raise ValueError("router accepted the request but named no strategy")
 
         conversation = self._agent.begin_strategy(conversation, strategy_name)
+        # persist the user message + BUSY before dispatch, so an error mid-strategy
+        # does not lose the user's message from the conversation history
+        self._agent.save(conversation)
         context = StrategyContext(
             conversation_id=conversation.conversation_id,
             user_message=message,
@@ -195,9 +208,10 @@ class Pipeline:
         )
         return result.response
 
-    def _safe_idle(self, conversation: Conversation) -> None:
-        # best effort; never mask the original failure
+    def _reset_to_idle(self, conversation_id: str) -> None:
+        # best effort; reload so the user message persisted before dispatch is kept
         with contextlib.suppress(Exception):
+            conversation = self._agent.load(conversation_id)
             self._agent.save(self._agent.to_idle(conversation))
 
 
@@ -213,7 +227,7 @@ def build_pipeline(settings: PipelineSettings) -> Pipeline:
         conversation_agent=ConversationAgent(ConversationStore(settings.conversations_dir)),
         router=Router(),
         dispatcher=Dispatcher(registry),
-        trace_store=TraceStore(settings.traces_dir, settings.blobs_dir),
+        trace_store=TraceStore(settings.traces_dir),
         max_attachment_bytes=settings.attachment_max_bytes,
     )
 

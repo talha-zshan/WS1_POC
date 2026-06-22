@@ -203,8 +203,24 @@ ARCHITECTURE.md     full — understand the built spine you're adding into
 **Done:** —
 **Working:** —
 **Broken / in progress:** —
-**Next step:** ready to start — Phase 1 complete. Begin with this phase's
-PHASE-START READ list above.
+**OPEN — must be resolved before starting Phase 2** (from the post-Phase-1 review):
+  - **D1. `StrategyResult.next_state`** — add the field now (forward-compat for
+    the deep agent's AWAITING_INPUT / BUSY returns) or defer to Phase 3/4? The
+    fast path returns IDLE either way.
+  - **D2. Frozen-dataclass mutable dict fields** (`ToolCall.input_params`,
+    `Environment.mcp_server_versions`) — accept as-is (`to_dict()` deep-copies,
+    so the persisted trace is safe) or harden with `MappingProxyType`?
+  - **D3. LLM-call ergonomics** — add a builder convenience method
+    (e.g. `record_llm_call_with_blob`) + auto-assigned `llm-N` refs BEFORE the
+    fast strategy makes its first real call? (Most directly Phase-2-relevant.)
+  - **D4. Trace-invariant enforcement in code** — `access_mode` never `"write"`,
+    `execution_events` network always `"none"`, agent-invocation cross-refs
+    exist, and `llm_call_ref` singular-vs-plural. NOTE: some of these touch the
+    FROZEN `TRACE_SCHEMA.md` and require a deliberate human decision.
+  - RESOLVED: concurrency / atomic-write (TOCTOU) — permanently out of scope
+    (ARCHITECTURE §13: single conversation, single-threaded by design).
+**Next step:** make decisions D1–D4 above, THEN begin with this phase's
+PHASE-START READ list.
 
 ---
 
@@ -425,6 +441,9 @@ ARCHITECTURE.md     full — you are about to finalise this; read it critically.
 | 2026-06-23 | Spine strategy is named "fast" (not a separate "echo" strategy). | The router stub returns the real strategy name; "echo" was only shorthand for "the spine e2e is trivial". The Phase 1 fast strategy is a no-LLM echo placeholder that Phase 2 fleshes out — same name/interface, no churn. |
 | 2026-06-23 | Pipeline owns the per-request trace (not the strategy). | Guarantees one trace per request even when a strategy raises (top-level handler), per PRD §15. StrategyResult is therefore just the response. |
 | 2026-06-23 | tracing/ and the stores take paths by injection; no config import. | Keeps them pure, independently unit-testable seams and avoids coupling tests to env (anthropic_api_key). The pipeline factory injects settings at wiring time. |
+| 2026-06-23 | Identifiers used as filenames (conversation_id, trace_id) are validated against `^[A-Za-z0-9_-]+$` before touching the filesystem. | Prevents path traversal (e.g. "../../etc/...") found by the python-reviewer subagent. New leaf module chatbot/identifiers.py. |
+| 2026-06-23 | TraceStore takes only traces_dir; blobs always live at traces_dir/blobs. | The previous blobs_dir override was a dead path (write ignored it) and a separate dir would break the "blobs/..." refs stored in the trace. Refs must resolve against traces_dir. |
+| 2026-06-23 | Concurrency / atomic-write (TOCTOU) permanently out of scope. | WS1 is single-conversation, single-threaded by design (ARCHITECTURE §13). Not a concern now or later; the exists-then-write check is sufficient. No security-reviewer pass needed for the POC. |
 
 ---
 
@@ -439,6 +458,7 @@ ARCHITECTURE.md     full — you are about to finalise this; read it critically.
 | 2026-06-23 | 1 | Built the tracing layer (TDD): hashing, schema (mirrors frozen TRACE_SCHEMA), TraceBuilder, write-once TraceStore. 36 tests, 100% cov on tracing, mypy strict + ruff clean. Committed to phase-1; added docs/TRACING.md. | Build rest of spine |
 | 2026-06-23 | 1 | Built the rest of the spine (TDD): state, conversation + store, conversation agent, router (stub → "fast"), dispatcher, pipeline (owns trace, written on every path), input validation, fast strategy (echo placeholder), build_pipeline factory. Decision: strategy named "fast" (not "echo"). 87 tests total, 100% cov on chatbot/, mypy strict + ruff clean. | Human verifies spine end to end → confirm Phase 1 complete → Phase 2 |
 | 2026-06-23 | 1 | Added demos/run_spine.py + demos/README.md (renamed from scripts/) and docs/phase/{phase1,trace-explained}.md. Human verified the spine and CONFIRMED Phase 1 COMPLETE. Did not start Phase 2. | Phase 2 (fast path) on go-ahead |
+| 2026-06-23 | 1 | Ran 3 parallel review subagents (ws1-invariants, python-reviewer, trace-builder) on the spine before Phase 2. All 9 invariants HOLD. Fixed: B1 path-traversal in stores (validate_identifier), B2 dead blobs_dir override removed, guarded trace finalise/write (no crash on IO failure), moved cost default so strategies can override, preserve user message on strategy error, blobs property returns a copy, register() rejects duplicate names, removed unused registry singletons. 92 tests, 100% cov, mypy strict + ruff clean. Deferred (noted): StrategyResult.next_state (Ph3/4), atomic write/TOCTOU (POC single-threaded), mutable-dict immutability, LLM-call convenience+ref auto-assign (early Ph2), access_mode/network/cross-ref enforcement (Ph3/4, some touch FROZEN schema → need decision). | Phase 2 (fast path) on go-ahead |
 
 ---
 
