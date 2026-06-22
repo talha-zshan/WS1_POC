@@ -43,7 +43,7 @@ against a known-good baseline.
 | Phase | Status | Notes |
 |-------|--------|-------|
 | 0 — Freeze & scaffold | COMPLETE | Schema frozen 2026-06-22; scaffold in place |
-| 1 — The spine | NOT_STARTED | |
+| 1 — The spine | BUILT | Spine done end to end; 87 tests, 100% cov; awaiting human verification |
 | 2 — Fast path | NOT_STARTED | |
 | 3 — ReAct path | NOT_STARTED | |
 | 4 — Deep agent core | NOT_STARTED | |
@@ -95,7 +95,7 @@ ARCHITECTURE.md     full — sets the frame; sparse now but establishes orientat
 using a trivial echo strategy. The architecture visibly works before any real
 intelligence. This is the confidence-building phase.
 
-**Status:** IN_PROGRESS — tracing layer done (paused for review)
+**Status:** BUILT — full spine done & green; awaiting human end-to-end verification
 
 **PRD build-order steps:** 3 (tracing), 4 (state), 6 (conversation agent),
 7 (router — stubbed classification), 8 (input validation)
@@ -131,18 +131,34 @@ ARCHITECTURE.md     full — understand what the spine should look like when don
 - commit: "Phase 1 complete — spine working, trace on every run"
 ```
 
-**Done:** tracing/ — `hashing.py` (sha256 helpers), `schema.py` (frozen
-dataclasses mirroring TRACE_SCHEMA.md), `trace.py` (TraceBuilder), `store.py`
-(write-once TraceStore). 36 unit tests, 100% coverage on tracing modules,
-mypy strict + ruff clean. Tracing has no config dependency (paths injected).
+**Done (full spine):**
+- `tracing/` — hashing, schema (mirrors frozen TRACE_SCHEMA), TraceBuilder,
+  write-once TraceStore. No config dependency (paths injected).
+- `core/state.py` — ConversationState + DeepAgentPhase + phase→state map.
+- `core/conversation.py` — immutable Conversation + Message.
+- `core/conversation_store.py` — flat-JSON persistence (paths injected).
+- `core/conversation_agent.py` — single writer of conversation state.
+- `core/router.py` — reads state first; IDLE → stub classify → "fast";
+  AWAITING_INPUT → route back; BUSY → reject.
+- `core/dispatcher.py` — resolve strategy from registry + execute.
+- `core/pipeline.py` — entry point; owns the trace; writes one trace on EVERY
+  path (success / validation-fail / busy-reject / unhandled error). Plus
+  `build_pipeline(settings)` factory.
+- `validation/input.py` — well-formed + 10MB cap; NO type gating (PRD §12.1).
+- `strategies/base.py` — refined Strategy/StrategyContext/StrategyResult
+  (pipeline owns the trace, so StrategyResult is just the response).
+- `strategies/fast/strategy.py` — trivial echo placeholder named "fast"
+  (Phase 2 makes it a real one-LLM-call answer).
+- Tests: unit per module + `tests/unit/core/test_pipeline.py` (integration)
+  + `tests/e2e/test_spine.py` (acceptance: trace on every run, actions_taken
+  always []). 87 tests, 100% coverage on chatbot/, mypy strict + ruff clean.
+
 **Working:** —
 **Broken / in progress:** —
-**Next step:** core/state.py, conversation_agent, router (stub → "fast"),
-dispatcher, pipeline, validation/input.py, fast strategy, acceptance test.
-Note: stub router returns "fast" (the strategy name). The Phase 1 fast
-strategy is a trivial placeholder — no LLM yet; it echoes the input — that
-Phase 2 makes into a real one-LLM-call answer. The spine e2e uses a simple
-message (e.g. "how many cm in 5 meters") just to prove the pipeline + trace.
+**Next step:** human runs/verifies the spine end to end. On confirmation →
+mark Phase 1 COMPLETE and move to Phase 2 (fast path). Run: build a pipeline
+via `build_pipeline(settings)` and call `process(conversation_id=..., message=
+"how many cm in 5 meters", principal=...)`; inspect `data/traces/<id>.json`.
 
 ---
 
@@ -405,6 +421,9 @@ ARCHITECTURE.md     full — you are about to finalise this; read it critically.
 | pre-build | Two-layer protection: network perimeter (firewall/Artifactory) + sandbox (execution containment). | They guard different things; both matter for MRV story. PRD §9.2. |
 | pre-build | Attachments → ReAct; 10 MB cap; no type gating; honest failure if unreadable. | Model reads common formats natively; size cap is the only real concern; crisp routing rule; honest failure over pre-rejection. PRD §12.1. |
 | pre-build | No MLflow. Trace schema IS the tracing — richer than MLflow's. | MLflow is experiment tracking / observability; WS1's trace is MRV evidence with tamper-evidence, invariants, hash chain. Adding MLflow would be double-logging a weaker record. Revisit for WS4 evaluation. |
+| 2026-06-23 | Spine strategy is named "fast" (not a separate "echo" strategy). | The router stub returns the real strategy name; "echo" was only shorthand for "the spine e2e is trivial". The Phase 1 fast strategy is a no-LLM echo placeholder that Phase 2 fleshes out — same name/interface, no churn. |
+| 2026-06-23 | Pipeline owns the per-request trace (not the strategy). | Guarantees one trace per request even when a strategy raises (top-level handler), per PRD §15. StrategyResult is therefore just the response. |
+| 2026-06-23 | tracing/ and the stores take paths by injection; no config import. | Keeps them pure, independently unit-testable seams and avoids coupling tests to env (anthropic_api_key). The pipeline factory injects settings at wiring time. |
 
 ---
 
@@ -416,7 +435,8 @@ ARCHITECTURE.md     full — you are about to finalise this; read it critically.
 |------|-------|---------------|-------------|
 | 2026-06-22 | 0 | Froze TRACE_SCHEMA.md; built scaffold (Strategy/Tool protocols, empty registries, config, directory layout) | Phase 1: the spine |
 | 2026-06-23 | 0→1 | Phase 0 committed (branch phase-0). Phase 0 confirmed complete; oriented for Phase 1 (read PRD §3,§6,§7,§8,§14,§15 + ARCHITECTURE). Created phase-1 branch. No spine code yet. | Build the spine on go-ahead |
-| 2026-06-23 | 1 | Built the tracing layer (TDD): hashing, schema (mirrors frozen TRACE_SCHEMA), TraceBuilder, write-once TraceStore. 36 tests, 100% cov on tracing, mypy strict + ruff clean. Paused for review; not committed. | Build rest of spine: state, conversation agent, router, dispatcher, pipeline, input validation, echo strategy, acceptance test |
+| 2026-06-23 | 1 | Built the tracing layer (TDD): hashing, schema (mirrors frozen TRACE_SCHEMA), TraceBuilder, write-once TraceStore. 36 tests, 100% cov on tracing, mypy strict + ruff clean. Committed to phase-1; added docs/TRACING.md. | Build rest of spine |
+| 2026-06-23 | 1 | Built the rest of the spine (TDD): state, conversation + store, conversation agent, router (stub → "fast"), dispatcher, pipeline (owns trace, written on every path), input validation, fast strategy (echo placeholder), build_pipeline factory. Decision: strategy named "fast" (not "echo"). 87 tests total, 100% cov on chatbot/, mypy strict + ruff clean. | Human verifies spine end to end → confirm Phase 1 complete → Phase 2 |
 
 ---
 

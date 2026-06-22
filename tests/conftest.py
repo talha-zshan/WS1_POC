@@ -1,0 +1,60 @@
+"""Shared fixtures for the WS1 test suite."""
+from __future__ import annotations
+
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+
+from chatbot.core.pipeline import Pipeline
+from chatbot.strategies.base import Strategy
+from chatbot.tracing.schema import Principal
+
+_TEN_MB = 10 * 1024 * 1024
+
+
+@pytest.fixture
+def principal() -> Principal:
+    return Principal(
+        user_id="u-1",
+        org_id="org-1",
+        team_id="team-1",
+        roles=("analyst",),
+        session_id="sess-1",
+    )
+
+
+@pytest.fixture
+def make_pipeline(
+    tmp_path: Path,
+) -> Callable[..., tuple[Pipeline, Path]]:
+    """Return a factory building a spine pipeline rooted at a temp dir.
+
+    The factory returns ``(pipeline, root)`` so tests can read the written
+    trace and conversation files.
+    """
+    from chatbot.core.conversation_agent import ConversationAgent
+    from chatbot.core.conversation_store import ConversationStore
+    from chatbot.core.dispatcher import Dispatcher
+    from chatbot.core.registries import StrategyRegistry
+    from chatbot.core.router import Router
+    from chatbot.strategies.fast.strategy import FastStrategy
+    from chatbot.tracing.store import TraceStore
+
+    def _make(
+        strategy: Strategy | None = None,
+        max_attachment_bytes: int = _TEN_MB,
+    ) -> tuple[Pipeline, Path]:
+        registry = StrategyRegistry()
+        registry.register(strategy if strategy is not None else FastStrategy())
+        agent = ConversationAgent(ConversationStore(tmp_path / "conversations"))
+        pipeline = Pipeline(
+            conversation_agent=agent,
+            router=Router(),
+            dispatcher=Dispatcher(registry),
+            trace_store=TraceStore(tmp_path / "traces"),
+            max_attachment_bytes=max_attachment_bytes,
+        )
+        return pipeline, tmp_path
+
+    return _make

@@ -1,0 +1,271 @@
+"""The pipeline — the request entry point that orchestrates the whole flow.
+
+    load conversation → start trace → validate → route → dispatch → respond
+                                          │
+                                          └── one trace written on EVERY path,
+                                              success or failure (PRD §15)
+
+The pipeline OWNS the per-request trace. It finalises and stores the trace
+unconditionally (including when a strategy raises), so the "one trace per
+request, even on failure" invariant holds via a single top-level handler rather
+than being each strategy's responsibility.
+
+Designed as a channel adapter: ``process`` takes ``message + conversation_id``
+(+ principal/attachments/channel), so the front-end is swappable (PRD §3.4).
+"""
+from __future__ import annotations
+
+import contextlib
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Protocol
+
+from chatbot.core.conversation import Conversation
+from chatbot.core.conversation_agent import ConversationAgent
+from chatbot.core.dispatcher import Dispatcher
+from chatbot.core.router import RouteDecision, Router
+from chatbot.core.state import ConversationState
+from chatbot.strategies.base import StrategyContext
+from chatbot.tracing.hashing import hash_text
+from chatbot.tracing.schema import (
+    Attachment,
+    Cost,
+    Outcome,
+    Principal,
+    Routing,
+)
+from chatbot.tracing.store import TraceStore
+from chatbot.tracing.trace import TraceBuilder, now_iso
+
+_SUMMARY_LIMIT = 120
+
+_BUSY_RESPONSE = (
+    "I'm still working on your previous request. "
+    "Please wait for it to finish."
+)
+_ERROR_RESPONSE = "Sorry — something went wrong handling your request."
+
+
+@dataclass(frozen=True)
+class PipelineResult:
+    response: str
+    trace_id: str
+
+
+class PipelineSettings(Protocol):
+    conversations_dir: Path
+    traces_dir: Path
+    blobs_dir: Path
+    attachment_max_bytes: int
+
+
+class Pipeline:
+    def __init__(
+        self,
+        *,
+        conversation_agent: ConversationAgent,
+        router: Router,
+        dispatcher: Dispatcher,
+        trace_store: TraceStore,
+        max_attachment_bytes: int,
+    ) -> None:
+        self._agent = conversation_agent
+        self._router = router
+        self._dispatcher = dispatcher
+        self._trace_store = trace_store
+        self._max_attachment_bytes = max_attachment_bytes
+
+    def process(
+        self,
+        *,
+        conversation_id: str,
+        message: str,
+        principal: Principal,
+        attachments: Sequence[Mapping[str, Any]] = (),
+        channel: str = "api",
+    ) -> PipelineResult:
+        conversation = self._agent.load(conversation_id)
+        builder = TraceBuilder.start(
+            conversation_id=conversation_id,
+            turn_number=conversation.next_turn_number,
+            input_text=message,
+            principal=principal,
+            attachments=_trace_attachments(attachments),
+            channel=channel,
+        )
+
+        response = _ERROR_RESPONSE
+        try:
+            response = self._run(builder, conversation, message, attachments, principal)
+        except Exception as exc:  # top-level handler: trace must still be written
+            response = _ERROR_RESPONSE
+            builder.set_outcome(
+                Outcome(
+                    status="failure",
+                    final_output_summary="unhandled error",
+                    final_output_ref=None,
+                    human_facing_response_hash=hash_text(response),
+                    error=repr(exc),
+                )
+            )
+            self._safe_idle(conversation)
+
+        builder.set_cost(_zero_cost())
+        trace = builder.finalise()
+        self._trace_store.write(trace, builder.blobs)
+        return PipelineResult(response=response, trace_id=trace.trace_id)
+
+    def _run(
+        self,
+        builder: TraceBuilder,
+        conversation: Conversation,
+        message: str,
+        attachments: Sequence[Mapping[str, Any]],
+        principal: Principal,
+    ) -> str:
+        from chatbot.validation.input import validate_input
+
+        checkpoint = validate_input(
+            input_text=message,
+            attachments=attachments,
+            max_attachment_bytes=self._max_attachment_bytes,
+            at=now_iso(),
+        )
+        builder.add_validation(checkpoint)
+        if checkpoint.halted:
+            reason = "; ".join(checkpoint.findings)
+            response = f"I couldn't process that input: {reason}"
+            builder.set_outcome(
+                Outcome(
+                    status="failure",
+                    final_output_summary="input validation failed",
+                    final_output_ref=None,
+                    human_facing_response_hash=hash_text(response),
+                    error=reason,
+                )
+            )
+            return response
+
+        conversation = self._agent.record_user_message(conversation, message)
+        decision = self._router.route(conversation)
+        builder.set_routing(_to_routing(decision))
+
+        if not decision.accepted:
+            self._agent.save(conversation)
+            builder.set_outcome(
+                Outcome(
+                    status="rejected",
+                    final_output_summary="request rejected: conversation busy",
+                    final_output_ref=None,
+                    human_facing_response_hash=hash_text(_BUSY_RESPONSE),
+                    error=None,
+                )
+            )
+            return _BUSY_RESPONSE
+
+        strategy_name = decision.strategy_name
+        if strategy_name is None:
+            raise ValueError("router accepted the request but named no strategy")
+
+        conversation = self._agent.begin_strategy(conversation, strategy_name)
+        context = StrategyContext(
+            conversation_id=conversation.conversation_id,
+            user_message=message,
+            conversation_history=_history_dicts(conversation),
+            attachments=tuple(dict(a) for a in attachments),
+            user_id=principal.user_id,
+        )
+        result = self._dispatcher.dispatch(strategy_name, context)
+
+        conversation = self._agent.record_response(
+            conversation, result.response, state=ConversationState.IDLE
+        )
+        self._agent.save(conversation)
+
+        ref = builder.add_blob("final", {"response": result.response})
+        builder.set_outcome(
+            Outcome(
+                status="success",
+                final_output_summary=_summarise(result.response),
+                final_output_ref=ref,
+                human_facing_response_hash=hash_text(result.response),
+                error=None,
+            )
+        )
+        return result.response
+
+    def _safe_idle(self, conversation: Conversation) -> None:
+        # best effort; never mask the original failure
+        with contextlib.suppress(Exception):
+            self._agent.save(self._agent.to_idle(conversation))
+
+
+def build_pipeline(settings: PipelineSettings) -> Pipeline:
+    """Wire the production pipeline from settings, registering spine strategies."""
+    from chatbot.core.conversation_store import ConversationStore
+    from chatbot.core.registries import StrategyRegistry
+    from chatbot.strategies.fast.strategy import FastStrategy
+
+    registry = StrategyRegistry()
+    registry.register(FastStrategy())
+    return Pipeline(
+        conversation_agent=ConversationAgent(ConversationStore(settings.conversations_dir)),
+        router=Router(),
+        dispatcher=Dispatcher(registry),
+        trace_store=TraceStore(settings.traces_dir, settings.blobs_dir),
+        max_attachment_bytes=settings.attachment_max_bytes,
+    )
+
+
+def _to_routing(decision: RouteDecision) -> Routing:
+    return Routing(
+        decision=decision.strategy_name or "rejected",
+        reason=decision.reason,
+        confidence=1.0,
+        method=decision.method,
+        classifier_model=None,
+        alternatives_considered=(),
+        deterministic_override=None,
+        low_confidence_action=None,
+        is_continuation=decision.is_continuation,
+        pending_plan_id=decision.pending_plan_id,
+    )
+
+
+def _trace_attachments(
+    attachments: Sequence[Mapping[str, Any]],
+) -> tuple[Attachment, ...]:
+    return tuple(
+        Attachment(
+            name=str(a.get("name", "<unnamed>")),
+            media_type=str(a.get("media_type", "application/octet-stream")),
+            size_bytes=int(a.get("size_bytes", 0)),
+            sha256=str(a.get("sha256", "")),
+            stored_ref=str(a.get("stored_ref", "")),
+            processor_used=a.get("processor_used"),
+        )
+        for a in attachments
+    )
+
+
+def _history_dicts(conversation: Conversation) -> tuple[dict[str, Any], ...]:
+    return tuple(
+        {"role": m.role, "content": m.content} for m in conversation.history
+    )
+
+
+def _summarise(text: str) -> str:
+    if len(text) <= _SUMMARY_LIMIT:
+        return text
+    return text[:_SUMMARY_LIMIT] + "..."
+
+
+def _zero_cost() -> Cost:
+    return Cost(
+        total_input_tokens=0,
+        total_output_tokens=0,
+        estimated_cost_usd=0.0,
+        pricing_table_version=None,
+        model_breakdown=(),
+    )

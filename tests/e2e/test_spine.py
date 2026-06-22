@@ -1,0 +1,77 @@
+"""End-to-end acceptance test for the Phase 1 spine.
+
+A message flows through the whole pipeline and one complete, well-formed trace
+comes out. This is the confidence-building check that the architecture works
+before any real intelligence is added. Asserts the WS1 boundary invariant:
+``actions_taken`` is always empty.
+"""
+from __future__ import annotations
+
+import json
+from collections.abc import Callable
+from pathlib import Path
+
+from chatbot.core.conversation_store import ConversationStore
+from chatbot.core.pipeline import Pipeline
+from chatbot.core.state import ConversationState
+from chatbot.tracing.schema import Principal
+
+MakePipeline = Callable[..., tuple[Pipeline, Path]]
+
+
+def test_spine_answers_a_simple_message_and_emits_a_complete_trace(
+    make_pipeline: MakePipeline, principal: Principal
+) -> None:
+    # Arrange
+    pipeline, root = make_pipeline()
+
+    # Act — a deliberately trivial message; the spine just proves the path
+    result = pipeline.process(
+        conversation_id="conv-spine",
+        message="how many cm in 5 meters",
+        principal=principal,
+    )
+
+    # Assert — response came back through the fast strategy
+    assert result.response == "echo: how many cm in 5 meters"
+
+    # A trace was written
+    trace_path = root / "traces" / f"{result.trace_id}.json"
+    assert trace_path.exists()
+    trace = json.loads(trace_path.read_text())
+
+    # It is complete and correct end to end
+    assert trace["conversation_id"] == "conv-spine"
+    assert trace["turn_number"] == 1
+    assert trace["request"]["input_text"] == "how many cm in 5 meters"
+    assert trace["routing"]["decision"] == "fast"
+    assert trace["validation"][0]["result"] == "pass"
+    assert trace["outcome"]["status"] == "success"
+    assert trace["integrity"]["trace_hash"].startswith("sha256:")
+
+    # The WS1 boundary invariant: nothing was written to any real system
+    assert trace["actions_taken"] == []
+
+    # The blob holding the full response was persisted
+    final_ref = trace["outcome"]["final_output_ref"]
+    assert (root / "traces" / final_ref).exists()
+
+    # Conversation was persisted and is back to IDLE for the next turn
+    conversation = ConversationStore(root / "conversations").get("conv-spine")
+    assert conversation is not None
+    assert conversation.state is ConversationState.IDLE
+    assert len(conversation.history) == 2
+
+
+def test_spine_writes_a_trace_even_when_input_is_rejected(
+    make_pipeline: MakePipeline, principal: Principal
+) -> None:
+    pipeline, root = make_pipeline()
+
+    result = pipeline.process(
+        conversation_id="conv-bad", message="", principal=principal
+    )
+
+    trace = json.loads((root / "traces" / f"{result.trace_id}.json").read_text())
+    assert trace["outcome"]["status"] == "failure"
+    assert trace["actions_taken"] == []

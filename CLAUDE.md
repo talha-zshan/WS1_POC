@@ -11,14 +11,15 @@
 
 ```
 PHASE:          1 — The spine
-STATUS:         IN_PROGRESS — tracing layer DONE (paused for review)
-WORKING ON:     tracing layer complete: hashing, schema (mirrors frozen
-                TRACE_SCHEMA), TraceBuilder, TraceStore. 36 tests, 100% cov on
-                tracing modules, mypy strict + ruff clean. NOT yet committed.
-NEXT STEP:      core/state.py (states + phase→state map), conversation_agent,
-                router (stubbed classify → "fast"), dispatcher, pipeline,
-                validation/input.py, fast strategy (trivial), acceptance test
-BLOCKED ON:     human review of tracing layer
+STATUS:         BUILT — full spine done & green; awaiting human verification
+WORKING ON:     nothing — spine complete: tracing, state, conversation + store,
+                conversation agent, router (stub → "fast"), dispatcher, pipeline
+                (owns trace, written on every path), input validation, fast
+                strategy (echo placeholder), build_pipeline factory.
+                87 tests, 100% cov on chatbot/, mypy strict + ruff clean.
+NEXT STEP:      human runs/verifies the spine end to end. On confirmation →
+                mark Phase 1 COMPLETE and move to Phase 2 (fast path).
+BLOCKED ON:     human end-to-end verification of the spine
 NOTE:           TRACE_SCHEMA.md is FROZEN (2026-06-22). Do not modify
                 without explicit human decision.
 PHASE DETAIL:   → read PHASE_PLAN.md § "Phase 1 — The spine"
