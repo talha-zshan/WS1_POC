@@ -52,7 +52,7 @@ If a field doesn't help answer that, it isn't in the trace.
 This is an actual trace, produced by running the spine:
 
 ```bash
-.venv/bin/python scripts/run_spine.py "how many cm in 5 meters"
+.venv/bin/python demos/run_spine.py "how many cm in 5 meters"
 ```
 
 ```json
