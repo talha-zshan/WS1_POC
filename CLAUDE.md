@@ -11,14 +11,14 @@
 
 ```
 PHASE:          2 — Fast path
-STATUS:         NOT_STARTED (Phase 1 complete & confirmed; gating decisions resolved)
-WORKING ON:     nothing — Phase 2 is unblocked and ready to start (do not start
-                until told to move on)
-NEXT STEP:      build the fast path: skills (3 tiers + composer + source-agnostic
-                store), model resolver (3-level), real fast strategy (one LLM
-                call, composed prompt, no tools), route validation.
-BLOCKED ON:     nothing — D1/D3 implemented, D2 accepted as-is, D4 deferred
-                (see §6 Resolved decisions and §7 Come back to)
+STATUS:         IN_PROGRESS (milestone 2a complete; milestone 2b next)
+WORKING ON:     nothing right now — 2a landed; 2b ready to start on go-ahead
+NEXT STEP:      milestone 2b — skills: three tiers (strategy/org/user) +
+                composer (fixed-order, returns hash) + source-agnostic LOCAL
+                store (no Bitbucket for POC — decision A). Fast strategy
+                composes the system prompt. Trace gains skills_resolved +
+                system_prompt_hash.
+BLOCKED ON:     nothing
 NOTE:           TRACE_SCHEMA.md is FROZEN (2026-06-22). Do not modify
                 without explicit human decision.
 PHASE DETAIL:   → read PHASE_PLAN.md § "Phase 2 — Fast path"
@@ -31,7 +31,7 @@ PHASE DETAIL:   → read PHASE_PLAN.md § "Phase 2 — Fast path"
 ```
 0  freeze & scaffold     COMPLETE
 1  the spine             COMPLETE
-2  fast path             NOT_STARTED   <- CURRENT
+2  fast path             IN_PROGRESS   <- CURRENT (2a done, 2b next)
 3  react path            NOT_STARTED
 4  deep agent core       NOT_STARTED
 5  deep agent depth      NOT_STARTED
@@ -111,7 +111,6 @@ which two MCPs          default: Jira, Confluence
 ReAct step limit        default: 10
 fix-and-verify cap      default: 5
 low-confidence routing  default: ask for clarification
-cost pricing source     default: versioned models.yaml companion
 container runtime       confirm with platform team
 Q1: user self-author?   policy — does not block POC build
 ```
@@ -149,6 +148,38 @@ D3 — LLM-call builder ergonomics         RESOLVED 2026-06-23
            sequential llm-N refs, stores the output blob, wires output_ref, and
            returns the ref. Landed BEFORE the fast strategy's first real call.
            Raw record_llm_call kept. Implemented + tested.
+
+A — user-skill store: no external Bitbucket   RESOLVED 2026-06-24
+  Issue:   the PRD default was a Bitbucket test repo as the POC user-skill
+           source; unnecessary external dependency for a POC.
+  Decided: POC user-skill store will be a LOCAL source behind the
+           source-agnostic interface. No Bitbucket dependency. Lands in 2b.
+
+B1 — strategies receive TraceBuilder via context  RESOLVED 2026-06-24
+  Issue:   strategies needed a way to record llm_calls and cost into the
+           per-request trace owned by the pipeline.
+  Decided: add a `trace: TraceBuilder` field to StrategyContext. The strategy
+           records into it; the pipeline remains the sole finaliser/writer
+           (trace-on-failure invariant preserved; partial trace survives a
+           mid-run crash). Implemented + tested.
+
+C — thinking is off on the fast call       RESOLVED 2026-06-24
+  Issue:   whether to enable extended thinking on the fast strategy's LLM call.
+  Decided: thinking OFF for Phase 2 fast path (latency — fast = one pure-
+           reasoning call, no tools). Temperature not sent (recorded as 1.0
+           default for model-agnostic auditing).
+
+D — router classifier stays a stub (Phase 2)  RESOLVED 2026-06-24
+  Issue:   whether to build the real Haiku classifier in Phase 2.
+  Decided: stub remains (everything routes to fast); the real cheap-model
+           classifier is deferred to Phase 3 when react becomes a distinct
+           routing target.
+
+Cost pricing source                        RESOLVED 2026-06-24
+  Issue:   how to price LLM calls for cost tracking in the trace.
+  Decided: config/pricing.yaml — a versioned companion to models.yaml with
+           per-million-token rates and a version string recorded in every
+           trace's cost block. Fail-fast on unpriced model. Implemented.
 ```
 
 ---
@@ -176,6 +207,39 @@ D4 — trace-invariant enforcement in code   DEFERRED 2026-06-23 (POC focus)
   Revisit when: the deep agent (Phase 4) starts emitting agent invocations /
     tool calls / execution events — that is when these invariants first carry
     real weight. Nothing in Phases 2–3 emits them.
+
+D5 — Environment.model_config_version not populated  DEFERRED 2026-06-24
+  What it is: the trace Environment block has a model_config_version field
+    that is not set. Model SELECTION is not fully reproducible from a trace
+    yet (cost IS, via pricing_table_version).
+  Still to decide: what to populate it with (models.yaml hash? version?).
+  Revisit when: before any external-facing deploy.
+
+D6 — multi-call cost accumulation          DEFERRED 2026-06-24
+  What it is: set_cost is last-writer-wins. Fine for the single-call fast
+    path, but ReAct/deep-agent (multiple LLM calls per request) need an
+    add_cost accumulator that sums across calls.
+  Revisit when: Phase 3 (ReAct loop makes multiple LLM calls).
+
+D7 — no max input-length cap on pipeline.process  DEFERRED 2026-06-24
+  What it is: there is no input text size limit. A very long message passes
+    validation and is sent to the LLM as-is, with unbounded cost.
+  Still to decide: add a max_input_length setting and reject oversized inputs
+    at validation time.
+  Revisit when: before any external-facing deploy.
+
+D8 — trace/blob dirs hold raw user content  DEFERRED 2026-06-24
+  What it is: data/traces/ and blobs/ store raw user input_text and full
+    response blobs by design (audit). These directories hold user content and
+    must be access-controlled.
+  Still to decide: document the access-control requirement and ensure the
+    deployment guide covers it.
+  Revisit when: before any external-facing deploy.
+
+D9 — cache tokens ignored in cost          DEFERRED 2026-06-24
+  What it is: prompt caching is not used; cache_creation_input_tokens and
+    cache_read_input_tokens are intentionally ignored in cost computation.
+  Revisit when: if prompt caching is ever enabled.
 ```
 
 ---

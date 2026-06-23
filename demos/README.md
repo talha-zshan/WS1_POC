@@ -14,11 +14,16 @@ automated test suite (that lives in `tests/`). They write real output under
 
 ## Available demos
 
-| Demo | What it shows |
-|------|---------------|
-| `run_spine.py` | Sends one message through the full spine and prints the response + the path to the trace it wrote. Phase 1. |
+| Demo | What it shows | Phase | Real API key? |
+|------|---------------|-------|---------------|
+| `run_spine.py` | Sends one message through the full spine and prints the response + the path to the trace it wrote. | 1 | No (placeholder) |
+| `run_fast.py` | Sends one message through the real fast path (one LLM call) and prints the response, trace id, and on-disk paths. | 2 | Yes |
+| `chat.py` | Interactive terminal chatbot REPL over the real pipeline. Multi-turn: conversation history is persisted per `--conversation-id` and threaded into each LLM call, so the bot remembers earlier turns. Prints a per-turn audit footer (trace id, route, model, tokens, cost). | 2 | Yes |
+| `show_traces.py` | Scans `data/traces/` for a conversation and prints a per-turn audit summary (routing, validation, llm_call with model+source+tokens+latency, cost+pricing version, skills, outcome, the WS1 invariant `actions_taken==[]`, integrity hash) plus total cost. `--full N` dumps the complete JSON trace for turn N. | 2 | No (reads traces) |
 
 ## Running a demo
+
+### Phase 1 — spine (no real API key needed)
 
 From the repo root, using the project's virtualenv:
 
@@ -41,9 +46,30 @@ Open the trace file to see the complete audit record for that run. For a plain
 walkthrough of what a trace contains and how to read it,
 see [`../docs/phase/trace-explained.md`](../docs/phase/trace-explained.md).
 
+### Phase 2 — fast path + chat + trace viewer (real API key needed)
+
+The Phase 2 demos make real Claude API calls and require a valid
+`ANTHROPIC_API_KEY` in the environment (unlike `run_spine.py` which uses a
+placeholder).
+
+```bash
+# One-shot fast-path call:
+.venv/bin/python demos/run_fast.py "explain the CAP theorem in two sentences"
+
+# Interactive multi-turn chat (conversation history persists per id):
+.venv/bin/python demos/chat.py --conversation-id my-session
+
+# View traces for a conversation (no key needed — reads from disk):
+.venv/bin/python demos/show_traces.py my-session
+# Dump the full JSON trace for turn 2:
+.venv/bin/python demos/show_traces.py my-session --full 2
+```
+
 ## Notes
 
-- The spine makes no LLM call yet, so `run_spine.py` sets a placeholder
-  `ANTHROPIC_API_KEY` if one isn't already in the environment — harmless for now.
-  A real key only matters from Phase 2 onward.
+- `run_spine.py` sets a placeholder `ANTHROPIC_API_KEY` if one isn't already in
+  the environment — harmless because Phase 1 makes no LLM call.
+- Phase 2 demos (`run_fast.py`, `chat.py`) require a real key. Set it in your
+  environment or `.env` before running.
+- `show_traces.py` only reads trace files from `data/traces/`; no API key needed.
 - Output under `data/` is runtime state and is gitignored; delete it freely.

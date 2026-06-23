@@ -44,7 +44,7 @@ against a known-good baseline.
 |-------|--------|-------|
 | 0 — Freeze & scaffold | COMPLETE | Schema frozen 2026-06-22; scaffold in place |
 | 1 — The spine | COMPLETE | Spine done end to end; 87 tests, 100% cov; human-confirmed 2026-06-23 |
-| 2 — Fast path | NOT_STARTED | |
+| 2 — Fast path | IN_PROGRESS | Milestone 2a done (model resolver, pricing, LLM client, fast strategy, route validation, demos); 2b (skills) next |
 | 3 — ReAct path | NOT_STARTED | |
 | 4 — Deep agent core | NOT_STARTED | |
 | 5 — Deep agent depth | NOT_STARTED | |
@@ -167,7 +167,7 @@ printed `data/traces/<id>.json`.
 **Goal:** ask a simple question, get a real answer, with a complete trace.
 First genuinely useful slice. Exercises most of the spine with real intelligence.
 
-**Status:** NOT_STARTED
+**Status:** IN_PROGRESS (milestone 2a complete; milestone 2b next)
 
 **PRD build-order steps:** 9 (skills), 10 (model resolver), 11 (fast strategy),
 12 (route validation)
@@ -200,9 +200,53 @@ ARCHITECTURE.md     full — understand the built spine you're adding into
 - commit: "Phase 2 complete — fast path end to end"
 ```
 
-**Done:** —
+**Done (milestone 2a — model resolver, pricing, LLM client, fast strategy, route validation):**
+- `models/resolver.py` — ModelResolver: three-level resolution (agent, strategy,
+  system default). ModelChoice(model_id, source). from_file() loads
+  config/models.yaml. Only strategy level populated; walks all three from day one.
+- `models/pricing.py` — Pricing: cost from a VERSIONED table
+  (config/pricing.yaml). cost_for() returns Cost + ModelBreakdown with
+  pricing_table_version. Fail-fast (raises) on an unpriced model.
+- `models/client.py` — LLMResult dataclass, LLMClient Protocol,
+  AnthropicLLMClient (the ONLY place the raw Anthropic SDK is touched).
+  Single Messages call, no tools, thinking off (latency). Redacting __repr__
+  so the key never leaks. Prompt caching NOT used; cache tokens ignored.
+- `config/pricing.yaml` — versioned pricing companion: version "2026-06-23" +
+  per-million-token rates for claude-sonnet-4-6, claude-haiku-4-5-20251001,
+  claude-opus-4-6.
+- `validation/route.py` — validate_route(): the route checkpoint (PRD §13 #2).
+  Rule: attachment present and routed to fast → halt with honest failure.
+- `tracing/formatting.py` — shared summarise() helper (DRY; used by both
+  pipeline and fast strategy).
+- `strategies/base.py` — StrategyContext gains a `trace: TraceBuilder` field
+  (decision B1).
+- `strategies/fast/strategy.py` — real fast path: resolve model, send
+  conversation history as messages, one LLM call, record the llm_call (records
+  the API-echoed model id for audit) and set real Cost (priced by the resolver's
+  configured model id). System prompt is None in 2a (skills_resolved stays null,
+  system_prompt_hash is the hash of the empty string). Skills land in 2b.
+- `core/pipeline.py` — passes TraceBuilder into StrategyContext (B1); adds the
+  route validation checkpoint after routing; build_pipeline wires the fast-path
+  deps with a test-injection seam; _safe_error() sanitises top-level exceptions
+  (redacts sk-ant-... tokens).
+- `tracing/trace.py` — add_blob() rejects unsafe names (path separators / "..").
+- `tests/helpers.py` — shared test doubles: FakeLLMClient, build_fast_strategy,
+  make_principal, make_trace_builder, CANNED_ANSWER.
+- Tests: new test files (test_resolver, test_pricing, test_route) + rewritten
+  test_fast + updated conftest/pipeline/dispatcher/e2e tests. 118 tests, 98%
+  coverage, ruff + mypy --strict clean.
+- Demos: chat.py (interactive REPL), show_traces.py (per-turn audit viewer).
+  Phase 2 demos make real Claude calls and need a real ANTHROPIC_API_KEY.
+
 **Working:** —
 **Broken / in progress:** —
+**Next (milestone 2b — skills):** build skills/registry.py (three tiers),
+skills/composer.py (fixed-order composition, returns hash),
+skills/store_interface.py (source-agnostic interface; POC store = LOCAL, not
+Bitbucket — decision A), at least one org skill and one strategy skill fragment.
+Fast strategy composes the system prompt. Trace gains skills_resolved +
+system_prompt_hash.
+
 **Gating decisions — ALL RESOLVED 2026-06-23** (full record: CLAUDE.md §6/§7):
   - **D1. `StrategyResult.next_state`** — RESOLVED: added the field now
     (defaulted to IDLE); pipeline transitions to `result.next_state`.
@@ -217,8 +261,19 @@ ARCHITECTURE.md     full — understand the built spine you're adding into
     Detail + what's left to decide: CLAUDE.md §7 "Come back to".
   - RESOLVED: concurrency / atomic-write (TOCTOU) — permanently out of scope
     (ARCHITECTURE §13: single conversation, single-threaded by design).
-**Next step:** Phase 2 is unblocked. Begin with this phase's PHASE-START READ
-list, then build skills → resolver → fast strategy → route validation.
+
+**Milestone 2a decisions (2026-06-24):**
+  - **A. User-skill store** — RESOLVED: POC store = LOCAL source behind the
+    source-agnostic interface. No Bitbucket dependency. Lands in 2b.
+  - **B1. Strategies receive TraceBuilder via context** — RESOLVED: added
+    `trace: TraceBuilder` to StrategyContext. Pipeline remains sole
+    finaliser/writer. Implemented + tested.
+  - **C. Thinking off on fast call** — RESOLVED: thinking OFF for latency.
+    Temperature not sent (recorded as 1.0 default).
+  - **D. Router classifier stays a stub (Phase 2)** — RESOLVED: everything
+    routes to fast; real Haiku classifier deferred to Phase 3.
+  - **Cost pricing source** — RESOLVED: config/pricing.yaml, versioned
+    companion with per-million-token rates. Implemented.
 
 ---
 
@@ -446,6 +501,11 @@ ARCHITECTURE.md     full — you are about to finalise this; read it critically.
 | 2026-06-23 | D2 RESOLVED: accept frozen-dataclass mutable dict fields as-is (no MappingProxyType). | `to_dict()` deep-copies on persist so the written trace + integrity hash are safe; single-threaded by design. CLAUDE.md §6. |
 | 2026-06-23 | D3 RESOLVED: add `TraceBuilder.record_llm_call_with_blob(...)` with auto `llm-N` refs + blob wiring before the fast strategy's first real call. | Removes error-prone manual ref/blob assembly every strategy would otherwise repeat. CLAUDE.md §6. |
 | 2026-06-23 | D4 DEFERRED: trace-invariant enforcement in code. Revisit Phase 4. | POC focus; nothing in Phases 2–3 emits agent invocations/tool/execution events, and part (4) would touch the FROZEN schema → needs human sign-off. CLAUDE.md §7. |
+| 2026-06-24 | A RESOLVED: POC user-skill store = local source, not Bitbucket. | No external dependency for the POC; source-agnostic interface preserved. |
+| 2026-06-24 | B1 RESOLVED: strategies receive TraceBuilder via StrategyContext.trace. | Strategies record into the trace; pipeline remains sole finaliser/writer (trace-on-failure invariant preserved). |
+| 2026-06-24 | C RESOLVED: thinking OFF on the fast call. | Latency — fast = one pure-reasoning call, no tools. Temperature not sent (recorded as 1.0 default). |
+| 2026-06-24 | D RESOLVED: router classifier stays a stub in Phase 2. | Everything routes to fast; real Haiku classifier deferred to Phase 3 when react becomes a distinct target. |
+| 2026-06-24 | Cost pricing source RESOLVED: config/pricing.yaml. | Versioned companion with per-million-token rates; pricing_table_version recorded in every trace. Moved from CLAUDE.md §5 open decisions. |
 
 ---
 
@@ -462,6 +522,7 @@ ARCHITECTURE.md     full — you are about to finalise this; read it critically.
 | 2026-06-23 | 1 | Added demos/run_spine.py + demos/README.md (renamed from scripts/) and docs/phase/{phase1,trace-explained}.md. Human verified the spine and CONFIRMED Phase 1 COMPLETE. Did not start Phase 2. | Phase 2 (fast path) on go-ahead |
 | 2026-06-23 | 1 | Ran 3 parallel review subagents (ws1-invariants, python-reviewer, trace-builder) on the spine before Phase 2. All 9 invariants HOLD. Fixed: B1 path-traversal in stores (validate_identifier), B2 dead blobs_dir override removed, guarded trace finalise/write (no crash on IO failure), moved cost default so strategies can override, preserve user message on strategy error, blobs property returns a copy, register() rejects duplicate names, removed unused registry singletons. 92 tests, 100% cov, mypy strict + ruff clean. Deferred (noted): StrategyResult.next_state (Ph3/4), atomic write/TOCTOU (POC single-threaded), mutable-dict immutability, LLM-call convenience+ref auto-assign (early Ph2), access_mode/network/cross-ref enforcement (Ph3/4, some touch FROZEN schema → need decision). | Phase 2 (fast path) on go-ahead |
 | 2026-06-23 | 1→2 | Resolved the Phase-2 gating decisions (did NOT start Phase 2). D1 implemented: `StrategyResult.next_state` (defaulted IDLE), pipeline honours it. D3 implemented via trace-builder subagent: `TraceBuilder.record_llm_call_with_blob(...)` with auto `llm-N` refs. D2 accepted as-is. D4 deferred to Phase 4. Added CLAUDE.md §6 "Resolved decisions" + §7 "Come back to" ledgers. 99 tests, 100% cov. | Phase 2 (fast path) on go-ahead |
+| 2026-06-24 | 2 (2a) | Built milestone 2a: ModelResolver (3-level), Pricing (versioned config/pricing.yaml), AnthropicLLMClient (raw SDK, only touch point), real FastStrategy (one LLM call, records llm_call + cost, no skills yet), route validation (attachment+fast halts), shared summarise() helper, StrategyContext.trace (B1), pipeline wires fast-path deps + route checkpoint + _safe_error secret redaction, add_blob name guard. tests/helpers.py with FakeLLMClient (offline). Demos: chat.py (interactive REPL, multi-turn), show_traces.py (per-turn audit viewer). 4 subagent reviews (python-reviewer, trace-builder, security-reviewer, mle-reviewer); fixes applied: DRY summarise, `if system is not None`, YAML isinstance fail-fast guards, _safe_error redaction, client redacting __repr__, add_blob name guard, price-by-resolver-id fix. Decisions resolved: A (local skill store for POC), B1, C (thinking off), D (stub router for Ph2), cost-pricing-source. 118 tests, 98% cov, ruff + mypy --strict clean. | Milestone 2b: skills (3 tiers + composer + local store) |
 
 ---
 

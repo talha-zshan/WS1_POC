@@ -1,7 +1,7 @@
 # WS1 Tests Registry
 
 > Canonical list of every test in the WS1 suite, built from the actual test
-> files. 99 tests, 100% coverage. Updated when tests are added, deleted, or
+> files. 118 tests, 98% coverage. Updated when tests are added, deleted, or
 > change what behaviour they verify.
 
 ---
@@ -20,13 +20,28 @@ table with four columns:
 
 ---
 
+## tests/helpers.py
+
+Shared test doubles and factories (no tests). Provides:
+
+- `FakeLLMClient` -- deterministic, offline LLM client; supports `model_override`
+  to simulate the API echoing a dated model id. Records calls for assertions.
+- `build_fast_strategy` -- wires a FastStrategy with FakeLLMClient + real
+  config-driven ModelResolver and Pricing.
+- `make_principal` -- builds a Principal fixture.
+- `make_trace_builder` -- builds a standalone TraceBuilder for unit-testing
+  strategies in isolation.
+- `CANNED_ANSWER` -- the deterministic response string.
+
+---
+
 ## tests/conftest.py
 
 Shared fixtures only (no tests). Provides:
 
 - `principal` -- a reusable `Principal` fixture.
-- `make_pipeline` -- factory that builds a spine pipeline rooted at a temp dir
-  and returns `(pipeline, root)`.
+- `make_pipeline` -- factory that builds a pipeline rooted at a temp dir
+  and returns `(pipeline, root)`. Uses `FakeLLMClient` (offline).
 
 ---
 
@@ -87,22 +102,23 @@ Shared fixtures only (no tests). Provides:
 
 ## tests/unit/core/test_pipeline.py
 
-12 tests. Module under test: `chatbot.core.pipeline`
+13 tests. Module under test: `chatbot.core.pipeline`
 
 | Test name | What it checks | Type | Notes |
 |-----------|---------------|------|-------|
-| `test_happy_path_returns_response_and_marks_conversation_idle` | A normal request returns the strategy response and leaves the conversation IDLE with 2 history entries. | unit | |
+| `test_happy_path_returns_response_and_marks_conversation_idle` | A normal request returns the strategy response (canned LLM answer) and leaves the conversation IDLE with 2 history entries. | unit | |
 | `test_pipeline_honours_strategy_next_state` | The pipeline transitions to whatever `next_state` the strategy returns (not hardcoded IDLE). | unit | D1 |
 | `test_strategy_result_defaults_to_idle` | `StrategyResult.next_state` defaults to IDLE so existing strategies need no changes. | unit | D1 |
 | `test_every_request_writes_exactly_one_trace` | One request produces exactly one trace JSON file, named by trace ID. | unit | Invariant 1 |
 | `test_validation_failure_still_writes_a_trace` | A blank-input request writes a trace with status "failure", halted validation, and empty actions_taken. | unit | Trace-on-failure |
+| `test_attachment_routed_to_fast_is_halted_by_route_validation` | An attachment routed to fast (via the stub router) is halted by route validation with an honest failure; no LLM call is made. | unit | PRD 12.1, PRD 13 |
 | `test_unhandled_strategy_error_still_writes_a_trace_and_resets_idle` | An exception mid-strategy still writes a failure trace, resets to IDLE, and preserves the user message. | unit | Trace-on-failure |
 | `test_busy_conversation_is_rejected_and_traced` | A request to a BUSY conversation is rejected and a rejection trace is written. | unit | |
 | `test_turn_number_increments_across_turns` | Successive turns on the same conversation increment `turn_number` in the trace. | unit | |
 | `test_long_response_summary_is_truncated` | A response longer than the summary limit is truncated with "..." in `final_output_summary`. | unit | |
 | `test_router_accepting_without_a_strategy_is_handled_gracefully` | A corrupt router that accepts but names no strategy is caught by the top-level handler. | unit | |
 | `test_trace_write_failure_does_not_crash_the_request` | A disk/IO error in TraceStore.write does not crash the caller; the response is still returned. | unit | |
-| `test_build_pipeline_factory_wires_a_working_pipeline` | `build_pipeline` factory wires a fully functional pipeline from a settings object. | unit | |
+| `test_build_pipeline_factory_wires_a_working_pipeline` | `build_pipeline` factory wires a fully functional pipeline from a settings object (with FakeLLMClient injection seam). | unit | |
 
 ---
 
@@ -150,14 +166,59 @@ Shared fixtures only (no tests). Provides:
 
 ---
 
+## tests/unit/models/test_resolver.py
+
+6 tests. Module under test: `chatbot.models.resolver`
+
+| Test name | What it checks | Type | Notes |
+|-----------|---------------|------|-------|
+| `test_resolves_strategy_default` | Resolves the strategy-level default model with `source` "strategy:<name>". | unit | PRD 10 |
+| `test_falls_back_to_system_default_for_unknown_strategy` | An unconfigured strategy falls back to the system default. | unit | PRD 10 |
+| `test_agent_override_wins_over_strategy_default` | An agent-level override takes precedence over the strategy default. | unit | PRD 10 |
+| `test_unconfigured_agent_falls_back_to_strategy_default` | An unconfigured agent falls back to its strategy's default. | unit | PRD 10 |
+| `test_missing_system_default_is_rejected` | A config with no `default` key raises ValueError at construction time (fail-fast). | unit | |
+| `test_from_file_resolves_the_real_fast_model` | `from_file()` loads config/models.yaml and resolves the real fast model (claude-sonnet-4-6). | unit | PRD 10 |
+
+---
+
+## tests/unit/models/test_pricing.py
+
+4 tests. Module under test: `chatbot.models.pricing`
+
+| Test name | What it checks | Type | Notes |
+|-----------|---------------|------|-------|
+| `test_cost_is_computed_per_million_tokens` | Cost is computed correctly at per-million-token rates with total tokens and pricing version recorded. | unit | |
+| `test_cost_records_a_model_breakdown` | The returned Cost includes a model breakdown entry with model name and token counts. | unit | |
+| `test_unknown_model_raises` | Requesting cost for an unpriced model raises ValueError (fail-fast). | unit | |
+| `test_from_file_prices_the_real_fast_model` | `from_file()` loads config/pricing.yaml and prices the real fast model (claude-sonnet-4-6). | unit | |
+
+---
+
+## tests/unit/validation/test_route.py
+
+3 tests. Module under test: `chatbot.validation.route`
+
+| Test name | What it checks | Type | Notes |
+|-----------|---------------|------|-------|
+| `test_fast_without_attachment_passes` | A fast-routed request with no attachments passes route validation. | unit | PRD 13 |
+| `test_attachment_routed_to_fast_fails_and_halts` | An attachment routed to fast fails and halts (must go to react). | unit | PRD 12.1, PRD 13 |
+| `test_attachment_routed_to_react_passes` | An attachment routed to react passes route validation. | unit | PRD 13 |
+
+---
+
 ## tests/unit/strategies/test_fast.py
 
-2 tests. Module under test: `chatbot.strategies.fast.strategy`
+7 tests. Module under test: `chatbot.strategies.fast.strategy`
 
 | Test name | What it checks | Type | Notes |
 |-----------|---------------|------|-------|
 | `test_name_is_fast` | `FastStrategy.name` is "fast". | unit | |
-| `test_execute_echoes_the_user_message` | The Phase 1 stub echoes the user message with an "echo: " prefix. | unit | Phase 1 stub |
+| `test_execute_returns_the_model_answer` | The fast strategy returns the LLM's response text (canned answer from FakeLLMClient). | unit | Phase 2 |
+| `test_execute_records_one_llm_call_into_the_trace` | Exactly one `llm_call` is recorded in the trace with the correct agent, model_source, and token counts. | unit | Phase 2 |
+| `test_execute_records_real_cost_with_pricing_version` | The trace contains a non-zero cost with a pricing_table_version and correct output_tokens. | unit | Phase 2 |
+| `test_execute_does_not_resolve_skills_in_milestone_2a` | skills_resolved is None in 2a (no system prompt composed; skills land in 2b). | unit | Milestone 2a |
+| `test_cost_is_priced_by_resolver_id_even_if_api_echoes_a_dated_model` | Cost is priced by the resolver's configured model id, not the API-echoed dated variant; the trace still records the API-echoed id for audit fidelity. | unit | Phase 2 |
+| `test_execute_sends_the_conversation_history_as_messages` | Conversation history is threaded into the LLM call as messages; system prompt is None in 2a. | unit | Phase 2 |
 
 ---
 
@@ -259,7 +320,7 @@ Shared fixtures only (no tests). Provides:
 
 | Test name | What it checks | Type | Notes |
 |-----------|---------------|------|-------|
-| `test_spine_answers_a_simple_message_and_emits_a_complete_trace` | Full end-to-end: a message flows through the pipeline, returns a response, writes a complete well-formed trace (all required fields present, integrity hash valid), persists a blob, and leaves the conversation IDLE. Asserts the WS1 boundary invariant (`actions_taken == []`). | acceptance | Phase 1 gate |
+| `test_spine_answers_a_simple_message_and_emits_a_complete_trace` | Full end-to-end: a message flows through the pipeline, returns the canned LLM answer, writes a complete well-formed trace (all required fields present, integrity hash valid, one llm_call with model_source, non-zero cost with pricing_table_version, skills_resolved null in 2a, route validation checkpoint passes), persists a blob, and leaves the conversation IDLE. Asserts the WS1 boundary invariant (`actions_taken == []`). | acceptance | Phase 1+2 gate |
 | `test_spine_writes_a_trace_even_when_input_is_rejected` | A rejected input (empty message) still writes a failure trace with `actions_taken == []`. | acceptance | Trace-on-failure, WS1 boundary |
 
 ---
@@ -272,18 +333,21 @@ Shared fixtures only (no tests). Provides:
 | Core -- ConversationAgent | test_conversation_agent.py | 7 | Single writer of state (PRD 6) |
 | Core -- ConversationStore | test_conversation_store.py | 5 | Persistence round-trip, path traversal defence |
 | Core -- Dispatcher | test_dispatcher.py | 2 | Strategy resolution by name |
-| Core -- Pipeline | test_pipeline.py | 12 | Trace on every request, trace on failure, next_state (D1) |
+| Core -- Pipeline | test_pipeline.py | 13 | Trace on every request, trace on failure, next_state (D1), route validation halts attachment+fast |
 | Core -- Registries | test_registries.py | 6 | Register/get/list, duplicate rejection |
 | Core -- Router | test_router.py | 3 | State-gated routing, AWAITING_INPUT continuation |
 | Core -- State | test_state.py | 4 fn / 9 cases | Phase-to-state projection, recoverable vs terminal failure |
-| Strategies -- Fast | test_fast.py | 2 | Phase 1 echo stub |
+| Models -- Resolver | test_resolver.py | 6 | Three-level resolution (agent/strategy/system), fail-fast, from_file |
+| Models -- Pricing | test_pricing.py | 4 | Per-million-token math, model breakdown, fail-fast, from_file |
+| Strategies -- Fast | test_fast.py | 7 | Real LLM call, llm_call + cost recording, skills null in 2a, price-by-resolver-id, conversation history |
 | Tracing -- Hashing | test_hashing.py | 7 | SHA-256 determinism, key-order independence |
 | Tracing -- Schema | test_schema.py | 6 | Frozen dataclass, schema-order keys, explicit nulls |
 | Tracing -- Store | test_store.py | 7 | Write-once, blob persistence, path traversal defence |
 | Tracing -- Builder | test_trace.py | 22 | Integrity hash, actions_taken boundary, full recording surface, D3 convenience method |
 | Validation -- Input | test_input.py | 5 | Well-formed check, size cap, no type gate |
-| E2E -- Spine | test_spine.py | 2 | Full pipeline acceptance, WS1 boundary invariant |
-| **Total** | **15 files** | **99 tests** | |
+| Validation -- Route | test_route.py | 3 | Attachment+fast halts, attachment+react passes (PRD 12.1, PRD 13) |
+| E2E -- Spine | test_spine.py | 2 | Full pipeline acceptance, WS1 boundary invariant, Phase 2 llm_call + cost + route checkpoint |
+| **Total** | **18 files** | **118 tests** | |
 
 ---
 
