@@ -8,11 +8,11 @@ bot remembers earlier turns.
 Multiple conversations (like a chat sidebar) — switch between independent
 threads with slash commands:
 
-    /list            list conversations (* = active)
-    /new [id]        start a fresh conversation (auto id if omitted)
-    /switch <id>     load and continue an existing conversation
-    /help            show commands
-    /exit, /quit     leave
+    /list                  list conversations (* = active)
+    /new [id]              start a fresh conversation (auto id if omitted)
+    /switch <number|id>    load a conversation by its /list number (or id)
+    /help                  show commands
+    /exit, /quit           leave
 
 Each conversation keeps its own history; switching back reloads it. Inspect any
 conversation's traces afterwards with:
@@ -31,16 +31,22 @@ from datetime import datetime
 from pathlib import Path
 
 _HELP = """commands:
-  /list            list conversations (* = active)
-  /new [id]        start a fresh conversation (auto id if omitted)
-  /switch <id>     load and continue an existing conversation
-  /help            show this help
-  /exit, /quit     leave
+  /list                  list conversations (* = active)
+  /new [id]              start a fresh conversation (auto id if omitted)
+  /switch <number|id>    load a conversation by its /list number (or id)
+  /switch                show the numbered list to pick from
+  /help                  show this help
+  /exit, /quit           leave
 anything else is sent to the bot."""
 
 
 def _new_id() -> str:
     return f"chat-{datetime.now():%Y%m%d-%H%M%S}"
+
+
+def _conversation_ids(conversations_dir: Path) -> list[str]:
+    """Stable, sorted list of saved conversation ids (the /list ordering)."""
+    return [p.stem for p in sorted(conversations_dir.glob("*.json"))]
 
 
 def _footer(traces_dir: Path, trace_id: str) -> str:
@@ -60,22 +66,20 @@ def _footer(traces_dir: Path, trace_id: str) -> str:
     )
 
 
-def _list_conversations(store, conversations_dir: Path, active: str) -> None:
-    files = sorted(conversations_dir.glob("*.json"))
-    if not files:
+def _list_conversations(store, ids: list[str], active: str) -> None:
+    if not ids:
         print("  (none yet)")
         return
-    for path in files:
-        cid = path.stem
+    for number, cid in enumerate(ids, start=1):
         convo = store.get(cid)
         turns = convo.next_turn_number - 1 if convo else 0
         preview = ""
         if convo:
             preview = next(
                 (m.content for m in convo.history if m.role == "user"), ""
-            )[:48]
+            )[:40]
         marker = "*" if cid == active else " "
-        print(f"  {marker} {cid}  ({turns} turns)  {preview}")
+        print(f"  {marker} {number}. {cid}  ({turns} turns)  {preview}")
 
 
 def main() -> None:
@@ -131,17 +135,37 @@ def main() -> None:
                 print(_HELP)
             elif cmd == "list":
                 print("conversations:")
-                _list_conversations(store, settings.conversations_dir, conversation_id)
-            elif cmd in {"new", "switch"}:
-                if cmd == "switch" and not arg:
-                    print("usage: /switch <id>")
-                    continue
+                ids = _conversation_ids(settings.conversations_dir)
+                _list_conversations(store, ids, conversation_id)
+            elif cmd == "new":
                 target = arg or _new_id()
                 try:
                     validate_identifier(target, kind="conversation_id")
                 except ValueError as exc:
                     print(f"  {exc}")
                     continue
+                conversation_id = target
+                print(f"  started fresh conversation: {conversation_id}")
+            elif cmd == "switch":
+                ids = _conversation_ids(settings.conversations_dir)
+                if not arg:
+                    print("conversations:")
+                    _list_conversations(store, ids, conversation_id)
+                    print("usage: /switch <number|id>")
+                    continue
+                if arg.isdigit():
+                    index = int(arg) - 1
+                    if not 0 <= index < len(ids):
+                        print(f"  no conversation #{arg} (see /list)")
+                        continue
+                    target = ids[index]
+                else:
+                    target = arg
+                    try:
+                        validate_identifier(target, kind="conversation_id")
+                    except ValueError as exc:
+                        print(f"  {exc}")
+                        continue
                 conversation_id = target
                 existing = store.get(conversation_id)
                 if existing is None:
