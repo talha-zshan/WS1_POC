@@ -26,7 +26,6 @@ from chatbot.core.conversation import Conversation
 from chatbot.core.conversation_agent import ConversationAgent
 from chatbot.core.dispatcher import Dispatcher
 from chatbot.core.router import RouteDecision, Router
-from chatbot.core.state import ConversationState
 from chatbot.strategies.base import StrategyContext
 from chatbot.tracing.hashing import hash_text
 from chatbot.tracing.schema import (
@@ -192,7 +191,7 @@ class Pipeline:
         result = self._dispatcher.dispatch(strategy_name, context)
 
         conversation = self._agent.record_response(
-            conversation, result.response, state=ConversationState.IDLE
+            conversation, result.response, state=result.next_state
         )
         self._agent.save(conversation)
 

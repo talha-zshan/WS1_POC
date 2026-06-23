@@ -9,6 +9,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from chatbot.core.state import ConversationState
+
 
 @dataclass(frozen=True)
 class StrategyContext:
@@ -22,6 +24,11 @@ class StrategyContext:
 @dataclass(frozen=True)
 class StrategyResult:
     response: str
+    # The conversation state the pipeline should transition to after this
+    # strategy returns. Fast and ReAct always finish IDLE; the deep agent will
+    # return AWAITING_INPUT (needs the user) or BUSY (still running) in later
+    # phases. Defaulted so existing strategies need no change. (Decision D1)
+    next_state: ConversationState = ConversationState.IDLE
 
 
 class Strategy(Protocol):

@@ -42,6 +42,19 @@ class _LongStrategy:
         return StrategyResult(response="x" * 500)
 
 
+class _AwaitingStrategy:
+    """A strategy that returns control to the user (deep-agent-style pause)."""
+
+    @property
+    def name(self) -> str:
+        return "fast"
+
+    def execute(self, context: StrategyContext) -> StrategyResult:
+        return StrategyResult(
+            response="need more info", next_state=ConversationState.AWAITING_INPUT
+        )
+
+
 class _FailingTraceStore:
     """A trace store whose write always fails (simulates a disk/IO error)."""
 
@@ -81,6 +94,27 @@ def test_happy_path_returns_response_and_marks_conversation_idle(
     assert conversation is not None
     assert conversation.state is ConversationState.IDLE
     assert len(conversation.history) == 2
+
+
+def test_pipeline_honours_strategy_next_state(
+    make_pipeline: MakePipeline, principal: Principal
+) -> None:
+    # Decision D1 — the pipeline transitions to the state the strategy returns,
+    # not a hardcoded IDLE. A strategy can pause the conversation for the user.
+    pipeline, root = make_pipeline(strategy=_AwaitingStrategy())
+
+    pipeline.process(conversation_id="c-1", message="hello", principal=principal)
+
+    conversation = ConversationStore(root / "conversations").get("c-1")
+    assert conversation is not None
+    assert conversation.state is ConversationState.AWAITING_INPUT
+    # a non-IDLE return keeps the active strategy set (mid-flight)
+    assert conversation.active_strategy == "fast"
+
+
+def test_strategy_result_defaults_to_idle() -> None:
+    # Existing strategies need no change — the new field is defaulted.
+    assert StrategyResult(response="x").next_state is ConversationState.IDLE
 
 
 def test_every_request_writes_exactly_one_trace(

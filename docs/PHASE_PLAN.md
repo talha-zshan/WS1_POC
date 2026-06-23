@@ -203,24 +203,22 @@ ARCHITECTURE.md     full — understand the built spine you're adding into
 **Done:** —
 **Working:** —
 **Broken / in progress:** —
-**OPEN — must be resolved before starting Phase 2** (from the post-Phase-1 review):
-  - **D1. `StrategyResult.next_state`** — add the field now (forward-compat for
-    the deep agent's AWAITING_INPUT / BUSY returns) or defer to Phase 3/4? The
-    fast path returns IDLE either way.
-  - **D2. Frozen-dataclass mutable dict fields** (`ToolCall.input_params`,
-    `Environment.mcp_server_versions`) — accept as-is (`to_dict()` deep-copies,
-    so the persisted trace is safe) or harden with `MappingProxyType`?
-  - **D3. LLM-call ergonomics** — add a builder convenience method
-    (e.g. `record_llm_call_with_blob`) + auto-assigned `llm-N` refs BEFORE the
-    fast strategy makes its first real call? (Most directly Phase-2-relevant.)
-  - **D4. Trace-invariant enforcement in code** — `access_mode` never `"write"`,
-    `execution_events` network always `"none"`, agent-invocation cross-refs
-    exist, and `llm_call_ref` singular-vs-plural. NOTE: some of these touch the
-    FROZEN `TRACE_SCHEMA.md` and require a deliberate human decision.
+**Gating decisions — ALL RESOLVED 2026-06-23** (full record: CLAUDE.md §6/§7):
+  - **D1. `StrategyResult.next_state`** — RESOLVED: added the field now
+    (defaulted to IDLE); pipeline transitions to `result.next_state`.
+    Implemented + tested.
+  - **D2. Frozen-dataclass mutable dict fields** — RESOLVED: accept as-is.
+    `to_dict()` deep-copies on persist; single-threaded by design. No change.
+  - **D3. LLM-call ergonomics** — RESOLVED: added
+    `TraceBuilder.record_llm_call_with_blob(...)` with auto `llm-N` refs +
+    blob wiring, before the fast strategy's first real call. Implemented + tested.
+  - **D4. Trace-invariant enforcement in code** — DEFERRED (POC focus); revisit
+    in Phase 4 when the deep agent emits invocations/tool/execution events.
+    Detail + what's left to decide: CLAUDE.md §7 "Come back to".
   - RESOLVED: concurrency / atomic-write (TOCTOU) — permanently out of scope
     (ARCHITECTURE §13: single conversation, single-threaded by design).
-**Next step:** make decisions D1–D4 above, THEN begin with this phase's
-PHASE-START READ list.
+**Next step:** Phase 2 is unblocked. Begin with this phase's PHASE-START READ
+list, then build skills → resolver → fast strategy → route validation.
 
 ---
 
@@ -444,6 +442,10 @@ ARCHITECTURE.md     full — you are about to finalise this; read it critically.
 | 2026-06-23 | Identifiers used as filenames (conversation_id, trace_id) are validated against `^[A-Za-z0-9_-]+$` before touching the filesystem. | Prevents path traversal (e.g. "../../etc/...") found by the python-reviewer subagent. New leaf module chatbot/identifiers.py. |
 | 2026-06-23 | TraceStore takes only traces_dir; blobs always live at traces_dir/blobs. | The previous blobs_dir override was a dead path (write ignored it) and a separate dir would break the "blobs/..." refs stored in the trace. Refs must resolve against traces_dir. |
 | 2026-06-23 | Concurrency / atomic-write (TOCTOU) permanently out of scope. | WS1 is single-conversation, single-threaded by design (ARCHITECTURE §13). Not a concern now or later; the exists-then-write check is sufficient. No security-reviewer pass needed for the POC. |
+| 2026-06-23 | D1 RESOLVED: add `StrategyResult.next_state` now (defaulted IDLE); pipeline transitions to `result.next_state`. | Cheap forward-compat for the deep agent's AWAITING_INPUT/BUSY returns; removes a hardcoded IDLE from the pipeline. Fast/ReAct unchanged. Full record: CLAUDE.md §6. |
+| 2026-06-23 | D2 RESOLVED: accept frozen-dataclass mutable dict fields as-is (no MappingProxyType). | `to_dict()` deep-copies on persist so the written trace + integrity hash are safe; single-threaded by design. CLAUDE.md §6. |
+| 2026-06-23 | D3 RESOLVED: add `TraceBuilder.record_llm_call_with_blob(...)` with auto `llm-N` refs + blob wiring before the fast strategy's first real call. | Removes error-prone manual ref/blob assembly every strategy would otherwise repeat. CLAUDE.md §6. |
+| 2026-06-23 | D4 DEFERRED: trace-invariant enforcement in code. Revisit Phase 4. | POC focus; nothing in Phases 2–3 emits agent invocations/tool/execution events, and part (4) would touch the FROZEN schema → needs human sign-off. CLAUDE.md §7. |
 
 ---
 
@@ -459,6 +461,7 @@ ARCHITECTURE.md     full — you are about to finalise this; read it critically.
 | 2026-06-23 | 1 | Built the rest of the spine (TDD): state, conversation + store, conversation agent, router (stub → "fast"), dispatcher, pipeline (owns trace, written on every path), input validation, fast strategy (echo placeholder), build_pipeline factory. Decision: strategy named "fast" (not "echo"). 87 tests total, 100% cov on chatbot/, mypy strict + ruff clean. | Human verifies spine end to end → confirm Phase 1 complete → Phase 2 |
 | 2026-06-23 | 1 | Added demos/run_spine.py + demos/README.md (renamed from scripts/) and docs/phase/{phase1,trace-explained}.md. Human verified the spine and CONFIRMED Phase 1 COMPLETE. Did not start Phase 2. | Phase 2 (fast path) on go-ahead |
 | 2026-06-23 | 1 | Ran 3 parallel review subagents (ws1-invariants, python-reviewer, trace-builder) on the spine before Phase 2. All 9 invariants HOLD. Fixed: B1 path-traversal in stores (validate_identifier), B2 dead blobs_dir override removed, guarded trace finalise/write (no crash on IO failure), moved cost default so strategies can override, preserve user message on strategy error, blobs property returns a copy, register() rejects duplicate names, removed unused registry singletons. 92 tests, 100% cov, mypy strict + ruff clean. Deferred (noted): StrategyResult.next_state (Ph3/4), atomic write/TOCTOU (POC single-threaded), mutable-dict immutability, LLM-call convenience+ref auto-assign (early Ph2), access_mode/network/cross-ref enforcement (Ph3/4, some touch FROZEN schema → need decision). | Phase 2 (fast path) on go-ahead |
+| 2026-06-23 | 1→2 | Resolved the Phase-2 gating decisions (did NOT start Phase 2). D1 implemented: `StrategyResult.next_state` (defaulted IDLE), pipeline honours it. D3 implemented via trace-builder subagent: `TraceBuilder.record_llm_call_with_blob(...)` with auto `llm-N` refs. D2 accepted as-is. D4 deferred to Phase 4. Added CLAUDE.md §6 "Resolved decisions" + §7 "Come back to" ledgers. 99 tests, 100% cov. | Phase 2 (fast path) on go-ahead |
 
 ---
 

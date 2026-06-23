@@ -11,14 +11,14 @@
 
 ```
 PHASE:          2 — Fast path
-STATUS:         NOT_STARTED (Phase 1 complete & confirmed; post-review fixes applied)
-WORKING ON:     nothing — Phase 2 is GATED on resolving deferred decisions
-NEXT STEP:      resolve OPEN decisions D1–D4 (PHASE_PLAN § Phase 2) FIRST, then
-                build the fast path: skills (3 tiers + composer + source-agnostic
+STATUS:         NOT_STARTED (Phase 1 complete & confirmed; gating decisions resolved)
+WORKING ON:     nothing — Phase 2 is unblocked and ready to start (do not start
+                until told to move on)
+NEXT STEP:      build the fast path: skills (3 tiers + composer + source-agnostic
                 store), model resolver (3-level), real fast strategy (one LLM
                 call, composed prompt, no tools), route validation.
-BLOCKED ON:     OPEN deferred review decisions D1–D4 must be resolved before
-                starting Phase 2 (see PHASE_PLAN § "Phase 2 — Fast path")
+BLOCKED ON:     nothing — D1/D3 implemented, D2 accepted as-is, D4 deferred
+                (see §6 Resolved decisions and §7 Come back to)
 NOTE:           TRACE_SCHEMA.md is FROZEN (2026-06-22). Do not modify
                 without explicit human decision.
 PHASE DETAIL:   → read PHASE_PLAN.md § "Phase 2 — Fast path"
@@ -91,6 +91,8 @@ trace on failure         written even on unhandled failure — top-level handler
                          (PRD §15)
 single writer of state   conversation state: conversation agent only (PRD §6)
 lead owns plan store     only the lead reads/writes plans (PRD §7)
+documentation            never written by the main session or any Opus agent.
+                         always delegated to doc-keeper, no exceptions.
 
 git discipline        conventional commits after every completed step.
                       push to origin after every phase milestone.
@@ -116,7 +118,69 @@ Q1: user self-author?   policy — does not block POC build
 
 ---
 
-## 6. End-of-session update instructions
+## 6. Resolved decisions
+
+> Decisions we have made and locked in. Each says what the issue was and what we
+> decided. New resolved decisions go here (or, if narrowly phase-specific, the
+> PHASE_PLAN.md decision log).
+
+```
+D1 — StrategyResult.next_state          RESOLVED 2026-06-23
+  Issue:   the pipeline hardcoded the post-strategy conversation state to IDLE,
+           so a strategy had no way to pause (AWAITING_INPUT) or stay BUSY.
+  Decided: add a defaulted field next_state: ConversationState = IDLE to
+           StrategyResult; the pipeline now transitions to result.next_state.
+           Fast/ReAct are unchanged (default IDLE); the deep agent will return
+           AWAITING_INPUT / BUSY in later phases. Implemented + tested.
+
+D2 — frozen-dataclass mutable dict fields  RESOLVED 2026-06-23 (accept as-is)
+  Issue:   ToolCall.input_params and Environment.mcp_server_versions are dict
+           fields on frozen dataclasses; frozen=True does not freeze dict
+           CONTENTS, so they can be mutated in memory.
+  Decided: accept as-is, no hardening. to_dict() deep-copies on persist, so the
+           written trace and integrity hash are safe; the system is
+           single-threaded / single-conversation by design. No code change.
+
+D3 — LLM-call builder ergonomics         RESOLVED 2026-06-23
+  Issue:   recording an LLM call was fully manual (hand-pick the llm-N ref,
+           add_blob, wire output_ref, record) — error-prone and about to be
+           repeated by every strategy.
+  Decided: add TraceBuilder.record_llm_call_with_blob(...) — auto-assigns
+           sequential llm-N refs, stores the output blob, wires output_ref, and
+           returns the ref. Landed BEFORE the fast strategy's first real call.
+           Raw record_llm_call kept. Implemented + tested.
+```
+
+---
+
+## 7. Come back to (deferred — decide later)
+
+> Things we deliberately deferred to keep the POC moving. Each says what it is
+> and what still needs deciding. Revisit at the noted trigger. New deferrals go
+> here.
+
+```
+D4 — trace-invariant enforcement in code   DEFERRED 2026-06-23 (POC focus)
+  What it is: TRACE_SCHEMA invariants are documented but NOT enforced in the
+    dataclasses —
+      (1) access_mode never "write" (ToolCall / ExecutionEvent /
+          ExternalDataAccess),
+      (2) ResourceLimits.network always "none" for execution_events,
+      (3) AgentInvocation cross-refs (llm_call_ref / tool_call_refs /
+          execution_event_refs) must point at refs that actually exist,
+      (4) llm_call_ref singular vs plural — an agent can make multiple LLM
+          calls; this may need to become llm_call_refs (tuple).
+  Still to decide: whether to add __post_init__ guards for (1)-(3) (no
+    schema-SHAPE change, safe) and whether (4) warrants amending the FROZEN
+    TRACE_SCHEMA.md (requires explicit human sign-off).
+  Revisit when: the deep agent (Phase 4) starts emitting agent invocations /
+    tool calls / execution events — that is when these invariants first carry
+    real weight. Nothing in Phases 2–3 emits them.
+```
+
+---
+
+## 8. End-of-session update instructions
 
 ```
 step 1 — PHASE_PLAN.md (always):

@@ -39,6 +39,7 @@ from chatbot.tracing.schema import (
     Routing,
     SkillsResolved,
     Timing,
+    Tokens,
     ToolCall,
     Trace,
     ValidationCheckpoint,
@@ -107,6 +108,7 @@ class TraceBuilder:
         self._external_data_access: list[ExternalDataAccess] = []
         self._agent_invocations: list[AgentInvocation] = []
         self._blobs: dict[str, object] = {}
+        self._llm_call_seq: int = 0
 
     @classmethod
     def start(
@@ -174,6 +176,61 @@ class TraceBuilder:
 
     def record_llm_call(self, call: LLMCall) -> None:
         self._llm_calls.append(call)
+
+    def record_llm_call_with_blob(
+        self,
+        *,
+        agent: str,
+        model: str,
+        model_source: str,
+        system_prompt_hash: str,
+        input_messages_hash: str,
+        stop_reason: str,
+        tokens: Tokens,
+        latency_ms: int,
+        temperature: float,
+        output_summary: str,
+        output_content: object | None = None,
+    ) -> str:
+        """Record an LLM call with an auto-assigned ref and optional output blob.
+
+        This is a convenience wrapper around :meth:`record_llm_call` and
+        :meth:`add_blob`.  It assigns ``ref = "llm-{n}"`` where *n* is a
+        sequential counter incremented on each call (1-indexed, unique per
+        builder instance).  If *output_content* is not ``None``, the content
+        is stored as a blob under ``{ref}-output`` and the resulting blob path
+        is used as ``output_ref``; otherwise ``output_ref`` is ``None``.
+
+        Returns the assigned ref string (e.g. ``"llm-1"``) so callers can
+        cross-reference it from an :class:`AgentInvocation`.
+
+        Note: the sequential counter only governs refs assigned by this method.
+        Calls recorded via the raw :meth:`record_llm_call` are unaffected and
+        must supply their own ``ref``.
+        """
+        self._llm_call_seq += 1
+        ref = f"llm-{self._llm_call_seq}"
+
+        output_ref: str | None = None
+        if output_content is not None:
+            output_ref = self.add_blob(f"{ref}-output", output_content)
+
+        call = LLMCall(
+            ref=ref,
+            agent=agent,
+            model=model,
+            model_source=model_source,
+            system_prompt_hash=system_prompt_hash,
+            input_messages_hash=input_messages_hash,
+            stop_reason=stop_reason,
+            tokens=tokens,
+            latency_ms=latency_ms,
+            temperature=temperature,
+            output_summary=output_summary,
+            output_ref=output_ref,
+        )
+        self.record_llm_call(call)
+        return ref
 
     def record_tool_call(self, call: ToolCall) -> None:
         self._tool_calls.append(call)

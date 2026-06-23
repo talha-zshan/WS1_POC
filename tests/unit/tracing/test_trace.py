@@ -405,3 +405,92 @@ def test_builder_records_every_block_into_the_finalised_trace() -> None:
     assert trace.environment.codebase_ref == "sha:abc"
     # And the audit boundary holds even for a fully-populated trace
     assert trace.to_dict()["actions_taken"] == []
+
+
+# --- record_llm_call_with_blob convenience method -------------------------
+
+
+def _minimal_llm_kwargs() -> dict[str, object]:
+    """Keyword args for record_llm_call_with_blob, minus ref/output_ref."""
+    return {
+        "agent": "fast",
+        "model": "claude-haiku-3",
+        "model_source": "strategy",
+        "system_prompt_hash": "sha256:sys",
+        "input_messages_hash": "sha256:msgs",
+        "stop_reason": "end_turn",
+        "tokens": Tokens(input=20, output=10),
+        "latency_ms": 80,
+        "temperature": 0.0,
+        "output_summary": "answered",
+    }
+
+
+def test_record_llm_call_with_blob_assigns_sequential_refs() -> None:
+    builder = _start(trace_id="trace-seq")
+    kw = _minimal_llm_kwargs()
+
+    ref1 = builder.record_llm_call_with_blob(**kw)
+    ref2 = builder.record_llm_call_with_blob(**kw)
+
+    assert ref1 == "llm-1"
+    assert ref2 == "llm-2"
+
+
+def test_record_llm_call_with_blob_stores_blob_when_content_provided() -> None:
+    builder = _start(trace_id="trace-blob")
+    kw = _minimal_llm_kwargs()
+    content = {"text": "full model output here"}
+
+    ref = builder.record_llm_call_with_blob(**kw, output_content=content)
+
+    assert ref == "llm-1"
+    expected_blob_key = "blobs/trace-blob/llm-1-output.json"
+    assert expected_blob_key in builder.blobs
+    assert builder.blobs[expected_blob_key] == content
+
+
+def test_record_llm_call_with_blob_sets_output_ref_to_none_when_no_content() -> None:
+    builder = _start(trace_id="trace-none")
+    kw = _minimal_llm_kwargs()
+
+    builder.record_llm_call_with_blob(**kw, output_content=None)
+
+    trace = builder.finalise()
+    assert trace.llm_calls[0].output_ref is None
+    # No blob should have been added
+    assert len(builder.blobs) == 0
+
+
+def test_record_llm_call_with_blob_returns_the_assigned_ref() -> None:
+    builder = _start()
+    kw = _minimal_llm_kwargs()
+
+    result = builder.record_llm_call_with_blob(**kw)
+
+    assert result == "llm-1"
+    assert isinstance(result, str)
+
+
+def test_record_llm_call_with_blob_appears_in_finalised_trace() -> None:
+    builder = _start(trace_id="trace-final")
+    kw = _minimal_llm_kwargs()
+    content = {"raw": "model said hello"}
+
+    builder.record_llm_call_with_blob(**kw, output_content=content)
+
+    trace = builder.finalise()
+    assert len(trace.llm_calls) == 1
+    call = trace.llm_calls[0]
+    assert call.ref == "llm-1"
+    assert call.agent == "fast"
+    assert call.model == "claude-haiku-3"
+    assert call.model_source == "strategy"
+    assert call.system_prompt_hash == "sha256:sys"
+    assert call.input_messages_hash == "sha256:msgs"
+    assert call.stop_reason == "end_turn"
+    assert call.tokens == Tokens(input=20, output=10)
+    assert call.latency_ms == 80
+    assert call.temperature == 0.0
+    assert call.output_summary == "answered"
+    assert call.output_ref == "blobs/trace-final/llm-1-output.json"
