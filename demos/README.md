@@ -18,7 +18,7 @@ automated test suite (that lives in `tests/`). They write real output under
 |------|---------------|-------|---------------|
 | `run_spine.py` | Sends one message through the full spine and prints the response + the path to the trace it wrote. | 1 | No (placeholder) |
 | `run_fast.py` | Sends one message through the real fast path (one LLM call) and prints the response, trace id, and on-disk paths. | 2 | Yes |
-| `chat.py` | Interactive terminal chatbot REPL over the real pipeline. Multi-turn: conversation history is persisted per `--conversation-id` and threaded into each LLM call, so the bot remembers earlier turns. Prints a per-turn audit footer (trace id, route, model, tokens, cost). | 2 | Yes |
+| `chat.py` | Interactive terminal chatbot REPL over the real pipeline. Multi-turn with multiple independent conversations: switch between them via slash commands (`/new`, `/switch`, `/list`). Each conversation's history is persisted and threaded into each LLM call. Prints a per-turn audit footer (trace id, route, model, tokens, cost). | 2 | Yes |
 | `show_traces.py` | Scans `data/traces/` for a conversation and prints a per-turn audit summary (routing, validation, llm_call with model+source+tokens+latency, cost+pricing version, skills, outcome, the WS1 invariant `actions_taken==[]`, integrity hash) plus total cost. `--full N` dumps the complete JSON trace for turn N. | 2 | No (reads traces) |
 
 ## Utilities
@@ -76,8 +76,16 @@ placeholder).
 # One-shot fast-path call:
 .venv/bin/python demos/run_fast.py "explain the CAP theorem in two sentences"
 
-# Interactive multi-turn chat (conversation history persists per id):
+# Interactive multi-turn chat (starts with default conversation):
+.venv/bin/python demos/chat.py
+# Or start with a named conversation:
 .venv/bin/python demos/chat.py --conversation-id my-session
+# Inside the REPL, switch between independent conversations:
+#   /list            list conversations (* = active)
+#   /new [id]        start a fresh conversation (auto-id if omitted)
+#   /switch <id>     load and continue an existing conversation
+#   /help            show all commands
+#   /exit, /quit     leave
 
 # View traces for a conversation (no key needed — reads from disk):
 .venv/bin/python demos/show_traces.py my-session

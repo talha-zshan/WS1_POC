@@ -3,15 +3,24 @@
 A live, multi-turn conversation: each line you type goes through the full
 pipeline (validate -> route -> fast strategy -> one real Claude call) and the
 reply prints back. Conversation history is persisted per conversation id, so the
-bot remembers earlier turns. Every turn writes a complete trace under
-``data/traces/`` — inspect them afterwards with:
+bot remembers earlier turns.
+
+Multiple conversations (like a chat sidebar) — switch between independent
+threads with slash commands:
+
+    /list            list conversations (* = active)
+    /new [id]        start a fresh conversation (auto id if omitted)
+    /switch <id>     load and continue an existing conversation
+    /help            show commands
+    /exit, /quit     leave
+
+Each conversation keeps its own history; switching back reloads it. Inspect any
+conversation's traces afterwards with:
 
     .venv/bin/python demos/show_traces.py <conversation-id>
 
 Usage:
     .venv/bin/python demos/chat.py [--conversation-id NAME]
-
-Type 'exit' or 'quit' (or Ctrl-D) to leave.
 """
 from __future__ import annotations
 
@@ -20,6 +29,18 @@ import json
 import sys
 from datetime import datetime
 from pathlib import Path
+
+_HELP = """commands:
+  /list            list conversations (* = active)
+  /new [id]        start a fresh conversation (auto id if omitted)
+  /switch <id>     load and continue an existing conversation
+  /help            show this help
+  /exit, /quit     leave
+anything else is sent to the bot."""
+
+
+def _new_id() -> str:
+    return f"chat-{datetime.now():%Y%m%d-%H%M%S}"
 
 
 def _footer(traces_dir: Path, trace_id: str) -> str:
@@ -39,22 +60,43 @@ def _footer(traces_dir: Path, trace_id: str) -> str:
     )
 
 
+def _list_conversations(store, conversations_dir: Path, active: str) -> None:
+    files = sorted(conversations_dir.glob("*.json"))
+    if not files:
+        print("  (none yet)")
+        return
+    for path in files:
+        cid = path.stem
+        convo = store.get(cid)
+        turns = convo.next_turn_number - 1 if convo else 0
+        preview = ""
+        if convo:
+            preview = next(
+                (m.content for m in convo.history if m.role == "user"), ""
+            )[:48]
+        marker = "*" if cid == active else " "
+        print(f"  {marker} {cid}  ({turns} turns)  {preview}")
+
+
 def main() -> None:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
     parser = argparse.ArgumentParser(description="WS1 terminal chatbot")
     parser.add_argument(
         "--conversation-id",
-        default=f"chat-{datetime.now():%Y%m%d-%H%M%S}",
-        help="reuse an id to continue an existing conversation",
+        default=None,
+        help="start in this conversation (default: a fresh timestamped id)",
     )
     args = parser.parse_args()
 
+    from chatbot.core.conversation_store import ConversationStore
     from chatbot.core.pipeline import build_pipeline
+    from chatbot.identifiers import validate_identifier
     from chatbot.tracing.schema import Principal
     from config.settings import settings
 
     pipeline = build_pipeline(settings)
+    store = ConversationStore(settings.conversations_dir)
     principal = Principal(
         user_id="u-demo",
         org_id="org-demo",
@@ -63,32 +105,67 @@ def main() -> None:
         session_id="sess-demo",
     )
 
-    print(f"WS1 chat — conversation: {args.conversation_id}")
-    print("Type 'exit' or 'quit' to leave.\n")
+    conversation_id = args.conversation_id or _new_id()
+
+    print("WS1 chat — multiple conversations supported.")
+    print(_HELP)
+    print(f"\nactive conversation: {conversation_id}\n")
 
     while True:
         try:
-            message = input("you> ").strip()
+            line = input(f"[{conversation_id}] you> ").strip()
         except (EOFError, KeyboardInterrupt):
             print()
             break
-        if not message:
+        if not line:
             continue
-        if message.lower() in {"exit", "quit"}:
-            break
+
+        if line.startswith("/"):
+            parts = line[1:].split(maxsplit=1)
+            cmd = parts[0].lower() if parts else ""
+            arg = parts[1].strip() if len(parts) > 1 else ""
+
+            if cmd in {"exit", "quit"}:
+                break
+            if cmd == "help":
+                print(_HELP)
+            elif cmd == "list":
+                print("conversations:")
+                _list_conversations(store, settings.conversations_dir, conversation_id)
+            elif cmd in {"new", "switch"}:
+                if cmd == "switch" and not arg:
+                    print("usage: /switch <id>")
+                    continue
+                target = arg or _new_id()
+                try:
+                    validate_identifier(target, kind="conversation_id")
+                except ValueError as exc:
+                    print(f"  {exc}")
+                    continue
+                conversation_id = target
+                existing = store.get(conversation_id)
+                if existing is None:
+                    print(f"  started fresh conversation: {conversation_id}")
+                else:
+                    turns = existing.next_turn_number - 1
+                    print(f"  switched to: {conversation_id}  ({turns} prior turns)")
+            else:
+                print(f"  unknown command: /{cmd}  (try /help)")
+            print()
+            continue
 
         result = pipeline.process(
-            conversation_id=args.conversation_id,
-            message=message,
+            conversation_id=conversation_id,
+            message=line,
             principal=principal,
         )
         print(f"bot> {result.response}")
         print(f"     {_footer(settings.traces_dir, result.trace_id)}\n")
 
-    print(f"\nconversation id : {args.conversation_id}")
+    print(f"\nactive conversation : {conversation_id}")
     print(
-        "inspect traces  : "
-        f".venv/bin/python demos/show_traces.py {args.conversation_id}"
+        "inspect traces      : "
+        f".venv/bin/python demos/show_traces.py {conversation_id}"
     )
 
 
