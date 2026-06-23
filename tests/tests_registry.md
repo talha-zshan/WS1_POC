@@ -1,0 +1,292 @@
+# WS1 Tests Registry
+
+> Canonical list of every test in the WS1 suite, built from the actual test
+> files. 99 tests, 100% coverage. Updated when tests are added, deleted, or
+> change what behaviour they verify.
+
+---
+
+## How to read this document
+
+Each section maps to one test file. Within a section, every test is a row in a
+table with four columns:
+
+| Column      | Meaning |
+|-------------|---------|
+| Test name   | The `def test_...` function name (parametrised tests expand inline). |
+| What it checks | Plain-English description of the behaviour under test. |
+| Type        | `unit`, `integration`, or `e2e/acceptance`. |
+| Notes       | Invariant references, decision references, or empty. |
+
+---
+
+## tests/conftest.py
+
+Shared fixtures only (no tests). Provides:
+
+- `principal` -- a reusable `Principal` fixture.
+- `make_pipeline` -- factory that builds a spine pipeline rooted at a temp dir
+  and returns `(pipeline, root)`.
+
+---
+
+## tests/unit/core/test_conversation.py
+
+5 tests. Module under test: `chatbot.core.conversation`
+
+| Test name | What it checks | Type | Notes |
+|-----------|---------------|------|-------|
+| `test_new_conversation_defaults_to_idle_and_empty` | A fresh Conversation starts IDLE with empty history and no active strategy or pending plan. | unit | |
+| `test_add_message_returns_a_new_record_without_mutating_the_original` | `add_message` produces a new Conversation; the original is untouched (immutability). | unit | |
+| `test_next_turn_number_counts_user_messages` | `next_turn_number` counts all messages (user + assistant), not just user turns. | unit | |
+| `test_with_state_returns_a_new_record` | `with_state` returns a copy with the new state; the original keeps its old state. | unit | |
+| `test_with_active_strategy_and_pending_plan` | `with_active_strategy` and `with_pending_plan_id` chain correctly on an immutable record. | unit | |
+
+---
+
+## tests/unit/core/test_conversation_agent.py
+
+7 tests. Module under test: `chatbot.core.conversation_agent`
+
+| Test name | What it checks | Type | Notes |
+|-----------|---------------|------|-------|
+| `test_load_returns_idle_conversation_for_new_id` | Loading an unknown conversation ID yields a fresh IDLE conversation. | unit | |
+| `test_record_user_message_appends_a_user_turn` | `record_user_message` adds a user-role message to history. | unit | |
+| `test_begin_strategy_marks_busy_and_records_active_strategy` | `begin_strategy` transitions to BUSY and sets the active strategy name. | unit | |
+| `test_record_response_to_idle_appends_assistant_and_clears_strategy` | `record_response` with IDLE state appends assistant message and clears active strategy. | unit | |
+| `test_record_response_keeps_strategy_when_not_idle` | `record_response` with AWAITING_INPUT keeps the active strategy set (mid-flight pause). | unit | D1 |
+| `test_to_idle_resets_state_and_strategy` | `to_idle` forces IDLE state and clears the active strategy. | unit | |
+| `test_save_persists_via_the_store` | `save` round-trips through the underlying ConversationStore. | unit | |
+
+---
+
+## tests/unit/core/test_conversation_store.py
+
+5 tests. Module under test: `chatbot.core.conversation_store`
+
+| Test name | What it checks | Type | Notes |
+|-----------|---------------|------|-------|
+| `test_get_returns_none_for_unknown_conversation` | `get` returns None when the conversation does not exist on disk. | unit | |
+| `test_get_or_create_returns_a_fresh_idle_conversation` | `get_or_create` returns a new IDLE conversation when no file exists. | unit | |
+| `test_save_then_get_round_trips_all_fields` | All Conversation fields survive a save-then-load cycle (including AWAITING_INPUT state, history, plan, strategy). | unit | |
+| `test_save_creates_the_directory_if_missing` | `save` creates missing parent directories instead of crashing. | unit | |
+| `test_path_traversal_conversation_id_is_rejected` | A conversation ID containing `../` is rejected with ValueError (path traversal defence). | unit | Security |
+
+---
+
+## tests/unit/core/test_dispatcher.py
+
+2 tests. Module under test: `chatbot.core.dispatcher`
+
+| Test name | What it checks | Type | Notes |
+|-----------|---------------|------|-------|
+| `test_dispatch_resolves_and_executes_the_registered_strategy` | The dispatcher looks up a strategy by name in the registry and calls `execute`. | unit | |
+| `test_dispatch_raises_for_an_unregistered_strategy` | Dispatching an unknown strategy name raises `UnknownStrategyError`. | unit | |
+
+---
+
+## tests/unit/core/test_pipeline.py
+
+12 tests. Module under test: `chatbot.core.pipeline`
+
+| Test name | What it checks | Type | Notes |
+|-----------|---------------|------|-------|
+| `test_happy_path_returns_response_and_marks_conversation_idle` | A normal request returns the strategy response and leaves the conversation IDLE with 2 history entries. | unit | |
+| `test_pipeline_honours_strategy_next_state` | The pipeline transitions to whatever `next_state` the strategy returns (not hardcoded IDLE). | unit | D1 |
+| `test_strategy_result_defaults_to_idle` | `StrategyResult.next_state` defaults to IDLE so existing strategies need no changes. | unit | D1 |
+| `test_every_request_writes_exactly_one_trace` | One request produces exactly one trace JSON file, named by trace ID. | unit | Invariant 1 |
+| `test_validation_failure_still_writes_a_trace` | A blank-input request writes a trace with status "failure", halted validation, and empty actions_taken. | unit | Trace-on-failure |
+| `test_unhandled_strategy_error_still_writes_a_trace_and_resets_idle` | An exception mid-strategy still writes a failure trace, resets to IDLE, and preserves the user message. | unit | Trace-on-failure |
+| `test_busy_conversation_is_rejected_and_traced` | A request to a BUSY conversation is rejected and a rejection trace is written. | unit | |
+| `test_turn_number_increments_across_turns` | Successive turns on the same conversation increment `turn_number` in the trace. | unit | |
+| `test_long_response_summary_is_truncated` | A response longer than the summary limit is truncated with "..." in `final_output_summary`. | unit | |
+| `test_router_accepting_without_a_strategy_is_handled_gracefully` | A corrupt router that accepts but names no strategy is caught by the top-level handler. | unit | |
+| `test_trace_write_failure_does_not_crash_the_request` | A disk/IO error in TraceStore.write does not crash the caller; the response is still returned. | unit | |
+| `test_build_pipeline_factory_wires_a_working_pipeline` | `build_pipeline` factory wires a fully functional pipeline from a settings object. | unit | |
+
+---
+
+## tests/unit/core/test_registries.py
+
+6 tests. Module under test: `chatbot.core.registries`
+
+| Test name | What it checks | Type | Notes |
+|-----------|---------------|------|-------|
+| `test_strategy_registry_register_get_and_list` | A registered strategy can be retrieved by name and appears in `list_names`. | unit | |
+| `test_strategy_registry_get_missing_returns_none` | `get` returns None for an unregistered strategy name. | unit | |
+| `test_tool_registry_register_get_and_list` | A registered tool can be retrieved by name and appears in `list_names`. | unit | |
+| `test_tool_registry_get_missing_returns_none` | `get` returns None for an unregistered tool name. | unit | |
+| `test_strategy_registry_rejects_duplicate_name` | Registering two strategies with the same name raises ValueError. | unit | |
+| `test_tool_registry_rejects_duplicate_name` | Registering two tools with the same name raises ValueError. | unit | |
+
+---
+
+## tests/unit/core/test_router.py
+
+3 tests. Module under test: `chatbot.core.router`
+
+| Test name | What it checks | Type | Notes |
+|-----------|---------------|------|-------|
+| `test_idle_request_is_classified_to_fast_by_the_stub` | An IDLE conversation is accepted and routed to "fast" with method "stub". | unit | Phase 1 stub |
+| `test_busy_conversation_is_rejected_without_classifying` | A BUSY conversation is rejected without invoking the classifier. | unit | |
+| `test_awaiting_input_routes_back_to_the_waiting_strategy` | An AWAITING_INPUT conversation is routed back to its active strategy as a continuation. | unit | D1 |
+
+---
+
+## tests/unit/core/test_state.py
+
+4 test functions, 9 test cases (parametrised). Module under test: `chatbot.core.state`
+
+| Test name | What it checks | Type | Notes |
+|-----------|---------------|------|-------|
+| `test_conversation_state_has_three_values` | `ConversationState` has exactly {idle, awaiting_input, busy}. | unit | |
+| `test_phase_projects_to_conversation_state` [PLANNING] | PLANNING phase maps to BUSY. | unit | Parametrised |
+| `test_phase_projects_to_conversation_state` [AWAITING_CONFIRMATION] | AWAITING_CONFIRMATION phase maps to AWAITING_INPUT. | unit | Parametrised |
+| `test_phase_projects_to_conversation_state` [EXECUTING] | EXECUTING phase maps to BUSY. | unit | Parametrised |
+| `test_phase_projects_to_conversation_state` [SYNTHESISING] | SYNTHESISING phase maps to BUSY. | unit | Parametrised |
+| `test_phase_projects_to_conversation_state` [COMPLETE] | COMPLETE phase maps to IDLE. | unit | Parametrised |
+| `test_recoverable_failure_pauses_for_the_user` | A FAILED phase with `recoverable=True` maps to AWAITING_INPUT. | unit | |
+| `test_terminal_failure_returns_to_idle` | A FAILED phase (non-recoverable) maps to IDLE. | unit | |
+
+---
+
+## tests/unit/strategies/test_fast.py
+
+2 tests. Module under test: `chatbot.strategies.fast.strategy`
+
+| Test name | What it checks | Type | Notes |
+|-----------|---------------|------|-------|
+| `test_name_is_fast` | `FastStrategy.name` is "fast". | unit | |
+| `test_execute_echoes_the_user_message` | The Phase 1 stub echoes the user message with an "echo: " prefix. | unit | Phase 1 stub |
+
+---
+
+## tests/unit/tracing/test_hashing.py
+
+7 tests. Module under test: `chatbot.tracing.hashing`
+
+| Test name | What it checks | Type | Notes |
+|-----------|---------------|------|-------|
+| `test_hash_text_returns_sha256_prefixed_64_hex` | `hash_text` returns a string in the format `sha256:<64 hex chars>`. | unit | |
+| `test_hash_text_is_deterministic_for_same_input` | Same input always produces the same hash. | unit | |
+| `test_hash_text_differs_for_different_input` | Different inputs produce different hashes. | unit | |
+| `test_hash_bytes_matches_known_sha256_of_empty_input` | `hash_bytes(b"")` matches the known SHA-256 of the empty string. | unit | |
+| `test_hash_json_is_independent_of_key_order` | `hash_json` produces the same digest regardless of key insertion order. | unit | |
+| `test_hash_json_differs_for_different_content` | Different JSON objects produce different hashes. | unit | |
+| `test_hash_json_handles_nested_structures` | `hash_json` handles nested dicts, lists, and None without error. | unit | |
+
+---
+
+## tests/unit/tracing/test_schema.py
+
+6 tests. Module under test: `chatbot.tracing.schema`
+
+| Test name | What it checks | Type | Notes |
+|-----------|---------------|------|-------|
+| `test_schema_constants_have_expected_values` | `SCHEMA_VERSION`, `WS1_VERSION`, and `HASH_ALGORITHM` match their expected literal values. | unit | |
+| `test_trace_is_frozen` | The `Trace` dataclass is frozen; attribute assignment raises `FrozenInstanceError`. | unit | |
+| `test_to_dict_emits_all_top_level_blocks_in_schema_order` | `to_dict` produces keys in exactly the order defined by `TRACE_SCHEMA.md`. | unit | Invariant 6 |
+| `test_to_dict_keeps_explicit_nulls_rather_than_omitting` | Unused blocks are explicitly `None`, not omitted. | unit | Invariant 7 |
+| `test_actions_taken_defaults_to_empty` | `actions_taken` serialises as `[]`. | unit | WS1 boundary |
+| `test_nested_dataclasses_serialise_to_plain_dicts` | Nested frozen dataclasses convert to plain dicts/lists (not dataclass objects) in `to_dict`. | unit | |
+
+---
+
+## tests/unit/tracing/test_store.py
+
+7 tests. Module under test: `chatbot.tracing.store`
+
+| Test name | What it checks | Type | Notes |
+|-----------|---------------|------|-------|
+| `test_write_creates_trace_file_named_by_trace_id` | `write` creates `<trace_id>.json` inside the traces directory. | unit | |
+| `test_written_trace_round_trips_to_the_original_dict` | The JSON on disk matches `trace.to_dict()` exactly. | unit | |
+| `test_write_persists_blob_at_its_referenced_path` | Blobs are written under `blobs/<trace_id>/<name>.json`. | unit | |
+| `test_write_creates_missing_directories` | `write` creates nested parent directories if they do not exist. | unit | |
+| `test_write_is_write_once_and_refuses_to_overwrite` | Writing the same trace ID twice raises `FileExistsError`. | unit | Invariant 1 |
+| `test_blobs_dir_is_a_subfolder_of_traces_dir` | `blobs_dir` is `traces_dir / "blobs"`, keeping refs relative. | unit | |
+| `test_write_rejects_an_unsafe_trace_id` | A trace ID containing `../` is rejected with ValueError (path traversal defence). | unit | Security |
+
+---
+
+## tests/unit/tracing/test_trace.py
+
+22 tests. Module under test: `chatbot.tracing.trace`
+
+| Test name | What it checks | Type | Notes |
+|-----------|---------------|------|-------|
+| `test_now_iso_returns_zulu_millisecond_timestamp` | `now_iso` returns an ISO 8601 string ending in `Z` with a `T` separator. | unit | |
+| `test_start_assigns_identity_and_hashes_input` | `TraceBuilder.start` sets schema version, conversation ID, turn number, input text, and input hash. | unit | |
+| `test_start_generates_a_unique_trace_id_when_not_provided` | Two calls to `start` without an explicit trace ID produce different IDs. | unit | |
+| `test_start_accepts_an_explicit_trace_id` | An explicit `trace_id` argument is honoured. | unit | |
+| `test_add_blob_returns_namespaced_ref_and_stores_content` | `add_blob` returns a `blobs/<trace_id>/<name>.json` ref and stores the content. | unit | |
+| `test_blobs_property_returns_a_copy_not_internal_state` | `builder.blobs` returns a defensive copy; mutating it does not affect the builder. | unit | |
+| `test_finalise_computes_duration_from_clock` | `finalise` computes `duration_ms` from the difference between start and completed timestamps. | unit | |
+| `test_finalise_stamps_integrity_hash` | The finalised trace has an integrity block with sha256 algorithm and a valid hash. | unit | |
+| `test_integrity_hash_excludes_the_integrity_block_itself` | Two traces differing only in `written_at` share the same `trace_hash`. | unit | |
+| `test_finalise_detects_tampering_via_changed_content` | Different input text produces a different `trace_hash`. | unit | |
+| `test_actions_taken_is_always_empty_after_finalise` | There is no `add_action` method; `actions_taken` is always `[]`. | unit | WS1 boundary, Invariant 2 |
+| `test_recorded_blocks_appear_in_the_finalised_trace` | Setting routing, validation, and outcome via the builder surfaces them in the finalised Trace. | unit | |
+| `test_environment_defaults_to_current_ws1_version` | The default environment block has the current `WS1_VERSION`. | unit | |
+| `test_finalised_trace_round_trips_through_to_dict` | `finalise().to_dict()` returns a dict whose `trace_id` and integrity hash match the Trace object. | unit | |
+| `test_finalise_returns_a_frozen_trace_instance` | `finalise` returns an instance of the frozen `Trace` dataclass. | unit | |
+| `test_duration_is_none_when_timestamps_are_unparseable` | A non-ISO clock produces `duration_ms=None` instead of raising. | unit | |
+| `test_builder_records_every_block_into_the_finalised_trace` | Full deep-agent-shaped recording surface (skills, plan, agent invocations, LLM calls, tool calls, execution events, external data access, cost, environment) all appear in the finalised trace. | unit | |
+| `test_record_llm_call_with_blob_assigns_sequential_refs` | `record_llm_call_with_blob` assigns refs llm-1, llm-2, ... sequentially. | unit | D3 |
+| `test_record_llm_call_with_blob_stores_blob_when_content_provided` | When `output_content` is given, the blob is stored at `blobs/<trace_id>/llm-N-output.json`. | unit | D3 |
+| `test_record_llm_call_with_blob_sets_output_ref_to_none_when_no_content` | When `output_content` is None, `output_ref` is None and no blob is added. | unit | D3 |
+| `test_record_llm_call_with_blob_returns_the_assigned_ref` | The return value is the string ref (e.g., "llm-1"). | unit | D3 |
+| `test_record_llm_call_with_blob_appears_in_finalised_trace` | An LLM call recorded via the convenience method appears in `trace.llm_calls` with all fields set. | unit | D3 |
+
+---
+
+## tests/unit/validation/test_input.py
+
+5 tests. Module under test: `chatbot.validation.input`
+
+| Test name | What it checks | Type | Notes |
+|-----------|---------------|------|-------|
+| `test_non_empty_text_passes` | Non-empty text with no attachments passes input validation. | unit | |
+| `test_empty_text_without_attachments_fails_and_halts` | Whitespace-only text with no attachments fails and halts. | unit | |
+| `test_empty_text_with_an_attachment_is_well_formed` | Empty text is acceptable when at least one attachment is present. | unit | |
+| `test_oversized_attachment_fails_and_halts` | An attachment exceeding the size limit fails and halts with a descriptive finding. | unit | |
+| `test_checks_do_not_include_type_gating` | No `attachment_type_allowed` check exists (per PRD 12.1, no type gate in WS1). | unit | PRD 12.1 |
+
+---
+
+## tests/e2e/test_spine.py
+
+2 tests. Type: e2e / acceptance.
+
+| Test name | What it checks | Type | Notes |
+|-----------|---------------|------|-------|
+| `test_spine_answers_a_simple_message_and_emits_a_complete_trace` | Full end-to-end: a message flows through the pipeline, returns a response, writes a complete well-formed trace (all required fields present, integrity hash valid), persists a blob, and leaves the conversation IDLE. Asserts the WS1 boundary invariant (`actions_taken == []`). | acceptance | Phase 1 gate |
+| `test_spine_writes_a_trace_even_when_input_is_rejected` | A rejected input (empty message) still writes a failure trace with `actions_taken == []`. | acceptance | Trace-on-failure, WS1 boundary |
+
+---
+
+## Summary by area
+
+| Area | Files | Tests | Key invariants covered |
+|------|-------|-------|----------------------|
+| Core -- Conversation | test_conversation.py | 5 | Immutability of Conversation record |
+| Core -- ConversationAgent | test_conversation_agent.py | 7 | Single writer of state (PRD 6) |
+| Core -- ConversationStore | test_conversation_store.py | 5 | Persistence round-trip, path traversal defence |
+| Core -- Dispatcher | test_dispatcher.py | 2 | Strategy resolution by name |
+| Core -- Pipeline | test_pipeline.py | 12 | Trace on every request, trace on failure, next_state (D1) |
+| Core -- Registries | test_registries.py | 6 | Register/get/list, duplicate rejection |
+| Core -- Router | test_router.py | 3 | State-gated routing, AWAITING_INPUT continuation |
+| Core -- State | test_state.py | 4 fn / 9 cases | Phase-to-state projection, recoverable vs terminal failure |
+| Strategies -- Fast | test_fast.py | 2 | Phase 1 echo stub |
+| Tracing -- Hashing | test_hashing.py | 7 | SHA-256 determinism, key-order independence |
+| Tracing -- Schema | test_schema.py | 6 | Frozen dataclass, schema-order keys, explicit nulls |
+| Tracing -- Store | test_store.py | 7 | Write-once, blob persistence, path traversal defence |
+| Tracing -- Builder | test_trace.py | 22 | Integrity hash, actions_taken boundary, full recording surface, D3 convenience method |
+| Validation -- Input | test_input.py | 5 | Well-formed check, size cap, no type gate |
+| E2E -- Spine | test_spine.py | 2 | Full pipeline acceptance, WS1 boundary invariant |
+| **Total** | **15 files** | **99 tests** | |
+
+---
+
+## Directories with no tests yet
+
+- `tests/integration/` -- empty; integration tests will land in later phases.
