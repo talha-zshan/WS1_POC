@@ -17,16 +17,18 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from chatbot.core.conversation import Conversation
 from chatbot.core.conversation_agent import ConversationAgent
 from chatbot.core.dispatcher import Dispatcher
 from chatbot.core.router import RouteDecision, Router
 from chatbot.strategies.base import StrategyContext
+from chatbot.tracing.formatting import summarise
 from chatbot.tracing.hashing import hash_text
 from chatbot.tracing.schema import (
     Attachment,
@@ -38,9 +40,14 @@ from chatbot.tracing.schema import (
 from chatbot.tracing.store import TraceStore
 from chatbot.tracing.trace import TraceBuilder, now_iso
 
+if TYPE_CHECKING:
+    from chatbot.models.client import LLMClient
+    from chatbot.models.pricing import Pricing
+    from chatbot.models.resolver import ModelResolver
+
 logger = logging.getLogger(__name__)
 
-_SUMMARY_LIMIT = 120
+_SECRET_PATTERN = re.compile(r"sk-ant-[A-Za-z0-9_-]+")
 
 _BUSY_RESPONSE = (
     "I'm still working on your previous request. "
@@ -59,6 +66,7 @@ class PipelineSettings(Protocol):
     conversations_dir: Path
     traces_dir: Path
     attachment_max_bytes: int
+    anthropic_api_key: str
 
 
 class Pipeline:
@@ -109,7 +117,7 @@ class Pipeline:
                     final_output_summary="unhandled error",
                     final_output_ref=None,
                     human_facing_response_hash=hash_text(response),
-                    error=repr(exc),
+                    error=_safe_error(exc),
                 )
             )
             self._reset_to_idle(conversation_id)
@@ -134,6 +142,7 @@ class Pipeline:
         principal: Principal,
     ) -> str:
         from chatbot.validation.input import validate_input
+        from chatbot.validation.route import validate_route
 
         checkpoint = validate_input(
             input_text=message,
@@ -177,6 +186,27 @@ class Pipeline:
         if strategy_name is None:
             raise ValueError("router accepted the request but named no strategy")
 
+        route_check = validate_route(
+            strategy_name=strategy_name,
+            has_attachments=bool(attachments),
+            at=now_iso(),
+        )
+        builder.add_validation(route_check)
+        if route_check.halted:
+            self._agent.save(conversation)
+            reason = "; ".join(route_check.findings)
+            response = f"I couldn't route that request: {reason}"
+            builder.set_outcome(
+                Outcome(
+                    status="failure",
+                    final_output_summary="route validation failed",
+                    final_output_ref=None,
+                    human_facing_response_hash=hash_text(response),
+                    error=reason,
+                )
+            )
+            return response
+
         conversation = self._agent.begin_strategy(conversation, strategy_name)
         # persist the user message + BUSY before dispatch, so an error mid-strategy
         # does not lose the user's message from the conversation history
@@ -187,6 +217,7 @@ class Pipeline:
             conversation_history=_history_dicts(conversation),
             attachments=tuple(dict(a) for a in attachments),
             user_id=principal.user_id,
+            trace=builder,
         )
         result = self._dispatcher.dispatch(strategy_name, context)
 
@@ -199,7 +230,7 @@ class Pipeline:
         builder.set_outcome(
             Outcome(
                 status="success",
-                final_output_summary=_summarise(result.response),
+                final_output_summary=summarise(result.response),
                 final_output_ref=ref,
                 human_facing_response_hash=hash_text(result.response),
                 error=None,
@@ -214,14 +245,35 @@ class Pipeline:
             self._agent.save(self._agent.to_idle(conversation))
 
 
-def build_pipeline(settings: PipelineSettings) -> Pipeline:
-    """Wire the production pipeline from settings, registering spine strategies."""
+def build_pipeline(
+    settings: PipelineSettings,
+    *,
+    llm_client: LLMClient | None = None,
+    model_resolver: ModelResolver | None = None,
+    pricing: Pricing | None = None,
+) -> Pipeline:
+    """Wire the production pipeline from settings, registering spine strategies.
+
+    The fast-path collaborators are injectable so tests can supply a fake LLM
+    client (offline, deterministic) instead of the real Anthropic SDK. In
+    production they default to the config-driven resolver/pricing and a real
+    Anthropic client built from ``settings.anthropic_api_key``.
+    """
     from chatbot.core.conversation_store import ConversationStore
     from chatbot.core.registries import StrategyRegistry
+    from chatbot.models.client import AnthropicLLMClient
+    from chatbot.models.pricing import Pricing as _Pricing
+    from chatbot.models.resolver import ModelResolver as _ModelResolver
     from chatbot.strategies.fast.strategy import FastStrategy
 
+    resolver = model_resolver or _ModelResolver.from_file()
+    price_table = pricing or _Pricing.from_file()
+    client = llm_client or AnthropicLLMClient(api_key=settings.anthropic_api_key)
+
     registry = StrategyRegistry()
-    registry.register(FastStrategy())
+    registry.register(
+        FastStrategy(llm_client=client, model_resolver=resolver, pricing=price_table)
+    )
     return Pipeline(
         conversation_agent=ConversationAgent(ConversationStore(settings.conversations_dir)),
         router=Router(),
@@ -268,10 +320,14 @@ def _history_dicts(conversation: Conversation) -> tuple[dict[str, Any], ...]:
     )
 
 
-def _summarise(text: str) -> str:
-    if len(text) <= _SUMMARY_LIMIT:
-        return text
-    return text[:_SUMMARY_LIMIT] + "..."
+def _safe_error(exc: Exception) -> str:
+    """Exception summary safe to persist in a trace — no secrets.
+
+    Uses the type + message (not ``repr``, which can carry request/response
+    detail) and redacts anything resembling an Anthropic key, so an SDK error
+    can never leak a credential into the on-disk audit record.
+    """
+    return _SECRET_PATTERN.sub("<redacted>", f"{type(exc).__name__}: {exc}")
 
 
 def _zero_cost() -> Cost:

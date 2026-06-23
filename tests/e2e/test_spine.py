@@ -15,6 +15,7 @@ from chatbot.core.conversation_store import ConversationStore
 from chatbot.core.pipeline import Pipeline
 from chatbot.core.state import ConversationState
 from chatbot.tracing.schema import Principal
+from tests.helpers import CANNED_ANSWER
 
 MakePipeline = Callable[..., tuple[Pipeline, Path]]
 
@@ -32,8 +33,8 @@ def test_spine_answers_a_simple_message_and_emits_a_complete_trace(
         principal=principal,
     )
 
-    # Assert — response came back through the fast strategy
-    assert result.response == "echo: how many cm in 5 meters"
+    # Assert — response came back through the fast strategy (fake LLM, offline)
+    assert result.response == CANNED_ANSWER
 
     # A trace was written
     trace_path = root / "traces" / f"{result.trace_id}.json"
@@ -48,6 +49,17 @@ def test_spine_answers_a_simple_message_and_emits_a_complete_trace(
     assert trace["validation"][0]["result"] == "pass"
     assert trace["outcome"]["status"] == "success"
     assert trace["integrity"]["trace_hash"].startswith("sha256:")
+
+    # Phase 2 fast path: one LLM call and a real cost were recorded; no skills yet
+    assert len(trace["llm_calls"]) == 1
+    assert trace["llm_calls"][0]["model_source"] == "strategy:fast"
+    assert trace["cost"]["estimated_cost_usd"] > 0
+    assert trace["cost"]["pricing_table_version"]
+    assert trace["skills_resolved"] is None
+    # the route checkpoint ran and passed (no attachment)
+    assert any(
+        v["stage"] == "route" and v["result"] == "pass" for v in trace["validation"]
+    )
 
     # The WS1 boundary invariant: nothing was written to any real system
     assert trace["actions_taken"] == []

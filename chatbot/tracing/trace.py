@@ -246,6 +246,8 @@ class TraceBuilder:
 
     def add_blob(self, name: str, content: object) -> str:
         """Store bulk content and return its ``blobs/<trace_id>/<name>.json`` ref."""
+        if "/" in name or "\\" in name or ".." in name:
+            raise ValueError(f"unsafe blob name: {name!r}")
         ref = f"blobs/{self._trace_id}/{name}.json"
         self._blobs[ref] = content
         return ref

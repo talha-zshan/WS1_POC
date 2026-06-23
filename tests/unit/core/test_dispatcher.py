@@ -6,6 +6,7 @@ import pytest
 from chatbot.core.dispatcher import Dispatcher, UnknownStrategyError
 from chatbot.core.registries import StrategyRegistry
 from chatbot.strategies.base import StrategyContext, StrategyResult
+from tests.helpers import make_trace_builder
 
 
 class _StubStrategy:
@@ -24,6 +25,7 @@ def _context() -> StrategyContext:
         conversation_history=(),
         attachments=(),
         user_id="u-1",
+        trace=make_trace_builder(),
     )
 
 

@@ -15,9 +15,9 @@ from chatbot.core.registries import StrategyRegistry
 from chatbot.core.router import RouteDecision, Router
 from chatbot.core.state import ConversationState
 from chatbot.strategies.base import StrategyContext, StrategyResult
-from chatbot.strategies.fast.strategy import FastStrategy
 from chatbot.tracing.schema import Principal
 from chatbot.tracing.store import TraceStore
+from tests.helpers import CANNED_ANSWER, FakeLLMClient, build_fast_strategy
 
 MakePipeline = Callable[..., tuple[Pipeline, Path]]
 
@@ -89,7 +89,7 @@ def test_happy_path_returns_response_and_marks_conversation_idle(
         conversation_id="c-1", message="hello", principal=principal
     )
 
-    assert result.response == "echo: hello"
+    assert result.response == CANNED_ANSWER
     conversation = ConversationStore(root / "conversations").get("c-1")
     assert conversation is not None
     assert conversation.state is ConversationState.IDLE
@@ -142,6 +142,32 @@ def test_validation_failure_still_writes_a_trace(
     assert trace["outcome"]["status"] == "failure"  # type: ignore[index]
     assert trace["validation"][0]["halted"] is True  # type: ignore[index]
     assert trace["actions_taken"] == []
+
+
+def test_attachment_routed_to_fast_is_halted_by_route_validation(
+    make_pipeline: MakePipeline, principal: Principal
+) -> None:
+    # The stub router sends everything to fast; an attachment must not be served
+    # by fast (PRD §12.1). Route validation halts it with an honest failure.
+    pipeline, root = make_pipeline()
+
+    result = pipeline.process(
+        conversation_id="c-1",
+        message="summarise this",
+        principal=principal,
+        attachments=[{"name": "a.pdf", "size_bytes": 10}],
+    )
+
+    assert "couldn't route" in result.response
+    trace = _trace(root, result.trace_id)
+    assert trace["outcome"]["status"] == "failure"  # type: ignore[index]
+    assert trace["actions_taken"] == []
+    assert any(
+        v["stage"] == "route" and v["halted"] is True  # type: ignore[index]
+        for v in trace["validation"]  # type: ignore[index]
+    )
+    # no LLM call was made — we halted before dispatch
+    assert trace["llm_calls"] == []  # type: ignore[index]
 
 
 def test_unhandled_strategy_error_still_writes_a_trace_and_resets_idle(
@@ -222,7 +248,7 @@ def test_router_accepting_without_a_strategy_is_handled_gracefully(
 ) -> None:
     # Arrange — inject a router that accepts but names no strategy
     registry = StrategyRegistry()
-    registry.register(FastStrategy())
+    registry.register(build_fast_strategy())
     pipeline = Pipeline(
         conversation_agent=ConversationAgent(
             ConversationStore(tmp_path / "conversations")
@@ -249,7 +275,7 @@ def test_trace_write_failure_does_not_crash_the_request(
 ) -> None:
     # An audit-write failure must not crash the caller or lose the response.
     registry = StrategyRegistry()
-    registry.register(FastStrategy())
+    registry.register(build_fast_strategy())
     pipeline = Pipeline(
         conversation_agent=ConversationAgent(
             ConversationStore(tmp_path / "conversations")
@@ -264,7 +290,7 @@ def test_trace_write_failure_does_not_crash_the_request(
         conversation_id="c-1", message="hello", principal=principal
     )
 
-    assert result.response == "echo: hello"
+    assert result.response == CANNED_ANSWER
     assert result.trace_id  # we still know the id even though persistence failed
 
 
@@ -275,12 +301,14 @@ def test_build_pipeline_factory_wires_a_working_pipeline(
         conversations_dir=tmp_path / "conversations",
         traces_dir=tmp_path / "traces",
         attachment_max_bytes=_TEN_MB,
+        anthropic_api_key="not-used-fake-client",
     )
-    pipeline = build_pipeline(settings)  # type: ignore[arg-type]
+    # Inject a fake LLM client so the factory test stays offline.
+    pipeline = build_pipeline(settings, llm_client=FakeLLMClient())  # type: ignore[arg-type]
 
     result = pipeline.process(
         conversation_id="c-1", message="hello", principal=principal
     )
 
-    assert result.response == "echo: hello"
+    assert result.response == CANNED_ANSWER
     assert (tmp_path / "traces" / f"{result.trace_id}.json").exists()

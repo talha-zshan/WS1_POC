@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 
 from chatbot.core.state import ConversationState
+from chatbot.tracing.trace import TraceBuilder
 
 
 @dataclass(frozen=True)
@@ -19,6 +20,13 @@ class StrategyContext:
     conversation_history: tuple[dict[str, Any], ...]
     attachments: tuple[dict[str, Any], ...]
     user_id: str
+    # The pipeline's per-request trace builder (decision B1). A strategy records
+    # what only it knows (LLM calls, cost, resolved skills) directly into this
+    # builder; the pipeline remains the sole finaliser/writer, so the
+    # "one trace even on failure" invariant is unchanged and partial trace data
+    # recorded before a mid-run failure still gets persisted. The reference is
+    # frozen even though the builder it points at is mutable (cf. decision D2).
+    trace: TraceBuilder
 
 
 @dataclass(frozen=True)

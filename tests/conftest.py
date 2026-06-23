@@ -38,15 +38,17 @@ def make_pipeline(
     from chatbot.core.dispatcher import Dispatcher
     from chatbot.core.registries import StrategyRegistry
     from chatbot.core.router import Router
-    from chatbot.strategies.fast.strategy import FastStrategy
     from chatbot.tracing.store import TraceStore
+    from tests.helpers import build_fast_strategy
 
     def _make(
         strategy: Strategy | None = None,
         max_attachment_bytes: int = _TEN_MB,
     ) -> tuple[Pipeline, Path]:
         registry = StrategyRegistry()
-        registry.register(strategy if strategy is not None else FastStrategy())
+        registry.register(
+            strategy if strategy is not None else build_fast_strategy()
+        )
         agent = ConversationAgent(ConversationStore(tmp_path / "conversations"))
         pipeline = Pipeline(
             conversation_agent=agent,
