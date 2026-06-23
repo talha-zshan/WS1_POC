@@ -21,6 +21,26 @@ automated test suite (that lives in `tests/`). They write real output under
 | `chat.py` | Interactive terminal chatbot REPL over the real pipeline. Multi-turn: conversation history is persisted per `--conversation-id` and threaded into each LLM call, so the bot remembers earlier turns. Prints a per-turn audit footer (trace id, route, model, tokens, cost). | 2 | Yes |
 | `show_traces.py` | Scans `data/traces/` for a conversation and prints a per-turn audit summary (routing, validation, llm_call with model+source+tokens+latency, cost+pricing version, skills, outcome, the WS1 invariant `actions_taken==[]`, integrity hash) plus total cost. `--full N` dumps the complete JSON trace for turn N. | 2 | No (reads traces) |
 
+## Utilities
+
+Not demos — maintenance helpers that live here because they operate on the same
+`data/` directory the demos produce.
+
+| Script | What it does |
+|--------|--------------|
+| `reset_data.py` | Wipes the gitignored runtime data (conversation, plan, and trace stores — including trace blobs) so you get a clean `data/` directory. Reads paths from `config/settings`, nothing hardcoded. Refuses to touch anything outside the project's `data/` dir. Stores recreate their directories on the next write. |
+
+```bash
+# Preview what would be deleted (no changes):
+.venv/bin/python demos/reset_data.py --dry-run
+
+# Interactive — lists targets, then asks y/N:
+.venv/bin/python demos/reset_data.py
+
+# Wipe without prompting:
+.venv/bin/python demos/reset_data.py --force
+```
+
 ## Running a demo
 
 ### Phase 1 — spine (no real API key needed)
