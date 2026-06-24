@@ -1,0 +1,774 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>WS1 Foundation Chatbot -- Overview</title>
+<style>
+  /* ── Reset & Base ─────────────────────────────────────── */
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  html { scroll-behavior: smooth; font-size: 16px; }
+  body {
+    font-family: "Segoe UI", system-ui, -apple-system, Helvetica, Arial, sans-serif;
+    color: #1a1a2e; background: #fafbfd; line-height: 1.72;
+    display: flex; min-height: 100vh;
+  }
+
+  /* ── Sidebar / Table of Contents ──────────────────────── */
+  nav.toc {
+    position: sticky; top: 0; align-self: flex-start;
+    width: 280px; min-width: 220px; height: 100vh; overflow-y: auto;
+    background: #1a1a2e; color: #c7c9d3; padding: 2rem 1.25rem;
+    flex-shrink: 0;
+  }
+  nav.toc h2 { font-size: .85rem; text-transform: uppercase; letter-spacing: .12em;
+    color: #6c8aec; margin-bottom: 1.2rem; }
+  nav.toc ol { list-style: none; counter-reset: toc; }
+  nav.toc li { counter-increment: toc; margin-bottom: .55rem; }
+  nav.toc li::before { content: counter(toc) "."; color: #6c8aec;
+    font-weight: 600; margin-right: .45rem; font-size: .85rem; }
+  nav.toc a { color: #c7c9d3; text-decoration: none; font-size: .9rem;
+    transition: color .15s; }
+  nav.toc a:hover { color: #fff; }
+
+  /* ── Main content ─────────────────────────────────────── */
+  main { flex: 1; max-width: 860px; margin: 0 auto; padding: 3rem 2.5rem 5rem; }
+
+  h1 { font-size: 2rem; font-weight: 700; color: #1a1a2e; margin-bottom: .3rem; }
+  .subtitle { font-size: 1.05rem; color: #555; margin-bottom: 2.5rem; }
+  h2 { font-size: 1.4rem; font-weight: 700; color: #1a1a2e;
+    margin-top: 3rem; margin-bottom: 1rem; padding-bottom: .4rem;
+    border-bottom: 2px solid #6c8aec; }
+  h3 { font-size: 1.1rem; font-weight: 600; color: #2b2d42; margin-top: 1.8rem; margin-bottom: .6rem; }
+  p { margin-bottom: 1rem; }
+
+  /* ── Accent callout boxes ─────────────────────────────── */
+  .callout {
+    background: #eef1fb; border-left: 4px solid #6c8aec;
+    padding: 1rem 1.25rem; margin: 1.2rem 0; border-radius: 0 6px 6px 0;
+  }
+  .callout.warn {
+    background: #fef6e4; border-left-color: #d4a843;
+  }
+  .callout p { margin-bottom: .4rem; }
+  .callout p:last-child { margin-bottom: 0; }
+
+  /* ── Tables ───────────────────────────────────────────── */
+  table { width: 100%; border-collapse: collapse; margin: 1.2rem 0; font-size: .92rem; }
+  th { background: #1a1a2e; color: #fff; text-align: left;
+    padding: .6rem .8rem; font-weight: 600; }
+  td { padding: .55rem .8rem; border-bottom: 1px solid #e0e2ea; vertical-align: top; }
+  tr:nth-child(even) td { background: #f5f6fa; }
+
+  /* ── Code / JSON blocks ───────────────────────────────── */
+  pre {
+    background: #1e1e2e; color: #cdd6f4; padding: 1.1rem 1.3rem;
+    border-radius: 6px; overflow-x: auto; font-size: .84rem;
+    line-height: 1.55; margin: 1rem 0 1.2rem;
+  }
+  code { font-family: "Cascadia Code", "Fira Code", "JetBrains Mono", Consolas, monospace; }
+  p code, td code, li code {
+    background: #e8eaf0; padding: .15em .35em; border-radius: 3px;
+    font-size: .88em; color: #333;
+  }
+
+  /* ── Flow diagram (pure CSS boxes) ────────────────────── */
+  .flow { display: flex; align-items: center; flex-wrap: wrap;
+    gap: .5rem; margin: 1.4rem 0; }
+  .flow .box {
+    background: #fff; border: 2px solid #6c8aec; border-radius: 6px;
+    padding: .5rem 1rem; font-size: .88rem; font-weight: 600;
+    color: #1a1a2e; text-align: center; min-width: 110px;
+  }
+  .flow .box.muted { border-color: #bbb; color: #777; background: #f8f8f8; }
+  .flow .arrow { font-size: 1.3rem; color: #6c8aec; font-weight: 700; user-select: none; }
+
+  /* ── Vertical pipeline diagram ────────────────────────── */
+  .pipeline { display: flex; flex-direction: column; align-items: center; gap: 0; margin: 1.4rem auto; max-width: 480px; }
+  .pipeline .pbox {
+    background: #fff; border: 2px solid #6c8aec; border-radius: 6px;
+    padding: .55rem 1.4rem; font-size: .88rem; font-weight: 600;
+    color: #1a1a2e; text-align: center; width: 100%; max-width: 380px;
+    position: relative;
+  }
+  .pipeline .pbox.highlight { background: #eef1fb; border-color: #3a5bd9; }
+  .pipeline .pbox.muted { border-color: #bbb; color: #777; background: #f8f8f8; }
+  .pipeline .pbox .note {
+    display: block; font-weight: 400; font-size: .78rem; color: #666; margin-top: 2px;
+  }
+  .pipeline .parrow { color: #6c8aec; font-size: 1.4rem; line-height: 1; user-select: none; }
+
+  /* ── Roadmap phase list ───────────────────────────────── */
+  .phases { list-style: none; margin: 1rem 0; }
+  .phases li { display: flex; align-items: center; gap: .7rem; padding: .45rem 0;
+    border-bottom: 1px solid #eee; font-size: .92rem; }
+  .phases .badge {
+    display: inline-block; font-size: .72rem; font-weight: 700; text-transform: uppercase;
+    padding: .2rem .55rem; border-radius: 3px; min-width: 90px; text-align: center;
+  }
+  .badge.done { background: #d4edda; color: #155724; }
+  .badge.current { background: #fff3cd; color: #856404; }
+  .badge.future { background: #e8eaf0; color: #555; }
+
+  /* ── Print styles ─────────────────────────────────────── */
+  @media print {
+    body { display: block; }
+    nav.toc { display: none; }
+    main { max-width: 100%; padding: 1.5rem; }
+    pre { white-space: pre-wrap; word-break: break-word; }
+    h2 { page-break-after: avoid; }
+  }
+  @media (max-width: 900px) {
+    nav.toc { display: none; }
+    main { padding: 2rem 1.2rem; }
+  }
+</style>
+</head>
+<body>
+
+<!-- ════════════════════════════════════════════════════════
+     SIDEBAR / TABLE OF CONTENTS
+     ════════════════════════════════════════════════════════ -->
+<nav class="toc">
+  <h2>Contents</h2>
+  <ol>
+    <li><a href="#ch1">What WS1 Is</a></li>
+    <li><a href="#ch2">Architecture at a Glance</a></li>
+    <li><a href="#ch3">The Request Lifecycle</a></li>
+    <li><a href="#ch4">Strategies &amp; the Black-Box Approach</a></li>
+    <li><a href="#ch5">Skills</a></li>
+    <li><a href="#ch6">The Trace</a></li>
+    <li><a href="#ch7">Worked Example</a></li>
+    <li><a href="#ch8">Status &amp; Roadmap</a></li>
+  </ol>
+</nav>
+
+<!-- ════════════════════════════════════════════════════════
+     MAIN CONTENT
+     ════════════════════════════════════════════════════════ -->
+<main>
+
+<h1>WS1 -- Foundation Chatbot</h1>
+<p class="subtitle">High-level overview for stakeholders and reviewers &middot; June 2026</p>
+
+<!-- ───────────── 1. WHAT WS1 IS ───────────── -->
+<h2 id="ch1">1. What WS1 Is</h2>
+
+<p>
+WS1 is a Python proof-of-concept chatbot built for an internal AI trial inside a regulated
+(bank) environment. It routes each user request to the right execution strategy -- a quick
+single-call answer, a tool-using reasoning loop, or a multi-step agent that plans,
+confirms with the user, and executes through specialist sub-agents. It reads from
+external systems and can run code in a sealed sandbox, but it <strong>never changes
+anything in the real world</strong>. Every response is a suggestion a human applies.
+</p>
+
+<div class="callout">
+<p><strong>The observe-and-propose stance.</strong> WS1 observes, reasons, and proposes.
+It does not act. The trace carries a dedicated <code>actions_taken</code> block that is
+<em>always empty</em> -- enforced by construction (there is no code path that writes to
+it) and verified by an acceptance test. WS2, a separate workstream, is the actor;
+WS1 proves the advisory foundation it will build on.</p>
+</div>
+
+<p>
+WS1 exists so that every other workstream has something concrete to use: WS2 (developer
+efficiency) extends this codebase, WS3 (blueprint) documents these patterns, WS4
+(model-risk validation) builds its MRV framework around these traces, and WS5
+(modernisation) uses WS1 as the migration target. Three constraints shaped every
+decision: the system must be <strong>understandable in 30 minutes</strong>,
+<strong>traceable enough for a bank's model-risk reviewer</strong>, and
+<strong>self-contained enough to extend and migrate cleanly</strong>.
+</p>
+
+<!-- ───────────── 2. ARCHITECTURE AT A GLANCE ───────────── -->
+<h2 id="ch2">2. Architecture at a Glance</h2>
+
+<p>
+The architecture is a simple pipeline. A user message enters the conversation agent
+(which owns state and history), passes through a router that decides which strategy
+should handle it, and then the chosen strategy does the work. One immutable, tamper-evident
+trace is written at the end of every request -- even on failure. The system uses the
+<strong>raw Anthropic SDK</strong>; there is no LangChain or agent framework. Every LLM
+call is an explicit SDK call; all orchestration is plain Python the team owns.
+</p>
+
+<h3>Pipeline Flow</h3>
+<div class="pipeline">
+  <div class="pbox">User Message</div>
+  <div class="parrow">&#x25BC;</div>
+  <div class="pbox">Conversation Agent<span class="note">Owns state + history; single writer of state; not an LLM</span></div>
+  <div class="parrow">&#x25BC;</div>
+  <div class="pbox">Router<span class="note">Reads state first; classifies only when IDLE</span></div>
+  <div class="parrow">&#x25BC;</div>
+  <div class="pbox">Dispatcher<span class="note">Resolves strategy from the registry</span></div>
+  <div class="parrow">&#x25BC;</div>
+  <div class="pbox highlight">Strategy.execute()<span class="note">fast | react | deep_agent -- the work happens here</span></div>
+  <div class="parrow">&#x25BC;</div>
+  <div class="pbox">Trace Written<span class="note">One complete record to data/traces/&lt;id&gt;.json + blobs</span></div>
+  <div class="parrow">&#x25BC;</div>
+  <div class="pbox">Response to User</div>
+</div>
+
+<h3>Key Structural Properties</h3>
+<table>
+  <tr><th>Property</th><th>Detail</th></tr>
+  <tr><td>Plug-and-play strategies</td><td>Strategies are a registry of self-contained units. Adding a strategy does not touch the router or pipeline.</td></tr>
+  <tr><td>Three extension seams</td><td>Strategy registry, tool registry, and (within a strategy) the agent roster. All additions, no rewrites.</td></tr>
+  <tr><td>Stateless API</td><td>The Anthropic API has no memory between calls. WS1 stores conversation history and replays it -- this is why the stores exist.</td></tr>
+  <tr><td>Read + execute only</td><td>Reads external systems and runs code in a sealed sandbox. <code>write</code> mode does not exist in WS1.</td></tr>
+  <tr><td>Single-threaded</td><td>One conversation at a time, sequential. No concurrency concerns in the POC.</td></tr>
+</table>
+
+<h3>Source Layout</h3>
+<table>
+  <tr><th>Directory</th><th>Contains</th></tr>
+  <tr><td><code>chatbot/core/</code></td><td>Pipeline, conversation agent, router, dispatcher, registries, state definitions</td></tr>
+  <tr><td><code>chatbot/strategies/</code></td><td>fast/, react/, deep_agent/ -- each self-contained</td></tr>
+  <tr><td><code>chatbot/skills/</code></td><td>Skill loader, composer, source-agnostic store interface</td></tr>
+  <tr><td><code>chatbot/tools/</code></td><td>Tool interface, registry, file reader, sandbox, external API</td></tr>
+  <tr><td><code>chatbot/models/</code></td><td>Three-level model resolver, pricing, LLM client</td></tr>
+  <tr><td><code>chatbot/tracing/</code></td><td>Trace dataclasses, builder, write-once store, blob handling</td></tr>
+  <tr><td><code>chatbot/validation/</code></td><td>Input, route, tool-schema, plan, action checkpoints</td></tr>
+  <tr><td><code>config/</code></td><td>Settings, models.yaml, pricing.yaml</td></tr>
+  <tr><td><code>data/</code></td><td>conversations/, plans/, traces/ -- runtime state (flat JSON for POC)</td></tr>
+</table>
+
+<!-- ───────────── 3. THE REQUEST LIFECYCLE ───────────── -->
+<h2 id="ch3">3. The Request Lifecycle</h2>
+
+<p>
+Walking one turn end to end -- for example, a user asking
+<em>"In one word, what is the capital of France?"</em>:
+</p>
+
+<ol style="margin-left: 1.2rem; margin-bottom: 1rem;">
+  <li><strong>Message arrives.</strong> The pipeline receives the user's text and a conversation identifier.</li>
+  <li><strong>Conversation agent loads state.</strong> It reads or creates the conversation record. It is the single writer of conversation state -- no other component may change it.</li>
+  <li><strong>Input validation.</strong> A checkpoint verifies the message is well-formed and any attachments are within the 10 MB size cap. Findings and pass/fail are recorded in the trace.</li>
+  <li><strong>Router reads state.</strong> The router checks the conversation state <em>before</em> doing anything else. If <code>IDLE</code>, it classifies the message to a strategy. If <code>AWAITING_INPUT</code>, it routes the reply back to the paused strategy (no reclassification). If <code>BUSY</code>, it rejects.</li>
+  <li><strong>Route validation.</strong> A second checkpoint enforces structural rules (e.g., attachments must route to react, not fast).</li>
+  <li><strong>Dispatcher resolves the strategy</strong> from the registry by name.</li>
+  <li><strong>Strategy executes.</strong> The chosen strategy receives a context object and does its work -- in the fast-path case, one LLM call with no tools. It records its LLM call(s) and cost into the trace builder.</li>
+  <li><strong>Pipeline finalises the trace.</strong> The pipeline (not the strategy) owns the trace. It computes the integrity hash over all fields, writes the trace JSON and any blob files to <code>data/traces/</code>, and stores the conversation state update. This happens on <em>every</em> code path -- success, validation failure, busy-reject, or unhandled error.</li>
+  <li><strong>Response returned.</strong> The conversation agent applies the state transition and returns the response to the user.</li>
+</ol>
+
+<div class="callout">
+<p><strong>Trace on failure.</strong> A failed request produces a trace as complete as a
+successful one. Failures are the most important traces for model-risk review. The pipeline
+guarantees this with a top-level error handler.</p>
+</div>
+
+<!-- ───────────── 4. STRATEGIES & THE BLACK-BOX APPROACH ───────────── -->
+<h2 id="ch4">4. Strategies and the Black-Box Approach</h2>
+
+<p>
+The central design idea: every strategy is a <strong>black box</strong> behind a common
+contract. The pipeline hands in a <code>StrategyContext</code> (the user's message,
+conversation history, principal, and a trace builder) and receives a
+<code>StrategyResult</code> (the response text, a next-state transition, and recorded
+cost). The pipeline never sees inside a strategy. The <em>trace</em> is how you see
+inside after the fact.
+</p>
+
+<p>
+Each strategy is a closed unit that owns its own skills (prompt fragments defining its
+behaviour), hooks (side-effect functions around tool execution), agents (deep agent only),
+and model configuration. Adding or modifying a strategy never touches the pipeline,
+router, or other strategies.
+</p>
+
+<h3>The Three Strategies</h3>
+
+<table>
+  <tr><th>Strategy</th><th>What It Does</th><th>When It Is Used</th><th>Turns</th></tr>
+  <tr>
+    <td><strong>Fast</strong></td>
+    <td>One LLM call, no tools, pure reasoning.</td>
+    <td>Question answerable without fetching anything.</td>
+    <td>1</td>
+  </tr>
+  <tr>
+    <td><strong>ReAct</strong></td>
+    <td>One agent in a reason-act-observe tool loop until it can answer or hits a step limit.</td>
+    <td>Answer requires fetching or reading from external systems; path discovered as it goes.</td>
+    <td>1</td>
+  </tr>
+  <tr>
+    <td><strong>Deep Agent</strong></td>
+    <td>A lead plus specialist sub-agents; plans, confirms with the user, then executes.</td>
+    <td>Multi-step task with dependent steps whose structure is known up front.</td>
+    <td>2+</td>
+  </tr>
+</table>
+
+<p>
+The two routing distinctions are simple: <strong>fast vs. react</strong> -- does
+answering require fetching something? (No = fast, yes = react.) <strong>React vs.
+deep agent</strong> -- does the agent decide each step as it goes (react), or plan the
+whole task up front (deep agent)?
+</p>
+
+<h3>Fast Strategy (built, operational)</h3>
+<p>
+The fast strategy makes exactly one LLM call with the composed system prompt.
+No tools. No plan. Returns immediately. In the current build (Phase 2, milestone 2a),
+the fast strategy uses <code>claude-sonnet-4-6</code>, records the call with full
+token counts and cost, and writes a complete trace. Skills composition (milestone 2b) will
+add the system prompt; today the system prompt is empty and the
+<code>skills_resolved</code> field in the trace is <code>null</code>.
+</p>
+
+<h3>ReAct Strategy (not yet built -- Phase 3)</h3>
+<p>
+The ReAct strategy will implement a single-run tool loop: reason, call a tool, observe
+the result, repeat -- until the agent can answer or hits the step limit. It will use
+MCP integrations (Jira, Confluence) and the file reader. The loop is internal machinery;
+the router never sees individual tool calls. This strategy is not yet implemented.
+</p>
+
+<h3>Deep Agent Strategy (not yet built -- Phases 4-5)</h3>
+<p>
+The deep agent will implement plan-then-confirm across multiple turns: a lead agent builds
+a plan, the user approves (or revises), then the lead delegates execution to stateless
+specialists. The plan is stored as ground truth (not re-derived from conversation context)
+-- the anti-hallucination guarantee. This strategy is not yet implemented.
+</p>
+
+<!-- ───────────── 5. SKILLS ───────────── -->
+<h2 id="ch5">5. Skills</h2>
+
+<p>
+Skills are plain <code>.md</code> text fragments that define the instructions a model
+receives in its system prompt. They are composed in a fixed order into one prompt,
+producing a hash for auditability.
+</p>
+
+<h3>Three Tiers</h3>
+<table>
+  <tr><th>Tier</th><th>What It Contains</th><th>Who Controls It</th><th>Where It Lives</th></tr>
+  <tr>
+    <td>1. Strategy</td>
+    <td>How the strategy operates (its core behaviour)</td>
+    <td>Dev-controlled (ships with code)</td>
+    <td><code>strategies/&lt;name&gt;/skills/</code></td>
+  </tr>
+  <tr>
+    <td>2. Org</td>
+    <td>Organisation-wide conventions (coding standards, data-handling policies)</td>
+    <td>Dev-controlled for POC (team owns org conventions)</td>
+    <td><code>skills/org/</code></td>
+  </tr>
+  <tr>
+    <td>3. User</td>
+    <td>Individual user conventions and preferences</td>
+    <td>Externally sourced (read at request time)</td>
+    <td>External store, via source-agnostic interface</td>
+  </tr>
+</table>
+
+<p>
+Composition order is fixed: strategy, then org, then user (later appended after earlier).
+If a user skill conflicts with a strategy skill, strategy wins -- it is structurally
+required. The trace records which skills from each tier were active, the composition
+order, and a hash of the final resolved system prompt.
+</p>
+
+<div class="callout">
+<p><strong>Source-agnostic store.</strong> User skills are read through a clean interface
+(<code>store.get_user_skills(user_id)</code>), never by hardcoding a specific source. For
+the POC, the user-skill store is a <strong>local source</strong> behind this interface --
+no external Bitbucket dependency (resolved decision A, 2026-06-24). The interface means
+the contribution method can change later without touching WS1's read path.</p>
+</div>
+
+<div class="callout warn">
+<p><strong>Current status.</strong> Skills are milestone 2b (next, not yet built). Today the
+fast strategy runs with an empty system prompt and <code>skills_resolved</code> is
+<code>null</code> in the trace.</p>
+</div>
+
+<!-- ───────────── 6. THE TRACE ───────────── -->
+<h2 id="ch6">6. The Trace</h2>
+
+<p>
+The trace is the centrepiece of WS1's value proposition. Every request writes exactly one
+trace -- a tamper-evident, machine-readable audit record that lets a model-risk reviewer
+reconstruct <em>exactly</em> what happened, what the model was told, what it produced,
+what it touched, and what it changed (nothing, in WS1). The guiding question behind every
+field: <em>can a reviewer who has never seen the running system reconstruct the decision
+path from this record alone?</em>
+</p>
+
+<h3>Design Principles</h3>
+<ol style="margin-left: 1.2rem; margin-bottom: 1rem;">
+  <li><strong>Reconstructable.</strong> A reviewer can replay the decision path end to end.</li>
+  <li><strong>Attributable.</strong> Every decision records what made it and on what basis.</li>
+  <li><strong>Tamper-evident.</strong> Hashes throughout turn "logs" into "evidence." A final hash covers the whole record.</li>
+  <li><strong>Complete on failure.</strong> A failed request produces a trace as complete as a successful one.</li>
+  <li><strong>No silent gaps.</strong> If a stage was skipped, the trace says so explicitly (explicit <code>null</code>, <code>[]</code>, or <code>not_applicable</code>) rather than omitting the field.</li>
+  <li><strong>Index, not dump.</strong> Full prompt/response/tool-output content lives in referenced blob files. The trace itself is a readable audit index that points to them via hashes and refs.</li>
+  <li><strong>Provable boundaries.</strong> Separate blocks for different risk categories (<code>execution_events</code> vs. <code>actions_taken</code>) so that "this system ran code but changed nothing real" is machine-checkable, not merely claimed.</li>
+</ol>
+
+<h3>Top-Level Blocks</h3>
+
+<p>
+Every trace is a JSON file with the following top-level keys. Each block has a specific
+purpose in the audit story.
+</p>
+
+<table>
+  <tr><th>Block</th><th>Purpose</th><th>Why It Matters</th></tr>
+  <tr>
+    <td><code>schema_version</code></td>
+    <td>Ties the trace to a schema version.</td>
+    <td>Old traces stay interpretable when the schema evolves.</td>
+  </tr>
+  <tr>
+    <td><code>trace_id</code></td>
+    <td>Unique identifier for this request's trace (UUID v4).</td>
+    <td>Identity. Every trace is individually addressable.</td>
+  </tr>
+  <tr>
+    <td><code>parent_trace_id</code></td>
+    <td>Links a continuation turn to the one before it.</td>
+    <td>Multi-turn stitching: deep agent spans turns; these fields reconstruct the flow.</td>
+  </tr>
+  <tr>
+    <td><code>conversation_id</code> / <code>turn_number</code></td>
+    <td>Which conversation and which turn within it.</td>
+    <td>Stitching and ordering across a conversation's lifetime.</td>
+  </tr>
+  <tr>
+    <td><code>timing</code></td>
+    <td>Start time, end time, duration in milliseconds.</td>
+    <td>When it ran, how long it took.</td>
+  </tr>
+  <tr>
+    <td><code>principal</code></td>
+    <td>Who initiated it: user_id, org_id, team_id, roles, session_id.</td>
+    <td>Authorisation audit: "was this user authorised to do this via this system?"</td>
+  </tr>
+  <tr>
+    <td><code>request</code></td>
+    <td>Raw input text, its SHA-256 hash, attachments (with per-file hash, size, processor), channel.</td>
+    <td>Tamper-evidence on the input. What exactly was asked?</td>
+  </tr>
+  <tr>
+    <td><code>routing</code></td>
+    <td>The routing decision, reason, confidence, method, classifier model, alternatives considered.</td>
+    <td>Why this request took the path it did. Reviewers evaluate routing correctness.</td>
+  </tr>
+  <tr>
+    <td><code>skills_resolved</code></td>
+    <td>Which skills from each tier were active, composition order, hash of the resolved system prompt.</td>
+    <td>"What was the model told to do?" -- the exact instructions that shaped behaviour.</td>
+  </tr>
+  <tr>
+    <td><code>validation</code></td>
+    <td>Every checkpoint (input, route, plan, action): result, checks run, findings, whether it halted execution.</td>
+    <td>The validation audit trail. Did any check stop execution?</td>
+  </tr>
+  <tr>
+    <td><code>plan</code></td>
+    <td>Deep agent only: plan_id, origin, status, revision trail with per-version hashes, per-step status.</td>
+    <td>Anti-hallucination guarantee. The executed plan is byte-identical to the one confirmed.</td>
+  </tr>
+  <tr>
+    <td><code>execution</code> (agent_invocations)</td>
+    <td>The delegation trail: which agent did what, when, linked to LLM calls, tool calls, and execution events.</td>
+    <td>Multi-agent flow is traceable -- who ran what step.</td>
+  </tr>
+  <tr>
+    <td><code>llm_calls</code></td>
+    <td>Every model call: agent, model, model_source, prompt/message hashes, tokens, latency, temperature, stop reason.</td>
+    <td>Full LLM audit: which model, what it cost, how it stopped. Content in referenced blobs.</td>
+  </tr>
+  <tr>
+    <td><code>tool_calls</code></td>
+    <td>Every tool execution: tool name, type, source, access_mode (always <code>read</code> in WS1), validated params, result.</td>
+    <td>What external systems were touched and how. <code>access_mode</code> is never <code>write</code> in WS1.</td>
+  </tr>
+  <tr>
+    <td><code>execution_events</code></td>
+    <td>Every sandboxed code execution: sandbox details, resource limits (always <code>network: none</code>), command, exit code.</td>
+    <td>Code ran, but in a sealed sandbox. Distinct from tool_calls (arbitrary code vs. structured API call) and from actions_taken (nothing changed in any real system).</td>
+  </tr>
+  <tr>
+    <td><code>external_data_access</code></td>
+    <td>Every time the system touched data outside itself: system, access_mode, scope, data classification.</td>
+    <td>A dedicated data-access register. Reviewers look here first -- legible without parsing tool calls.</td>
+  </tr>
+  <tr>
+    <td><code>actions_taken</code></td>
+    <td>Writes to real systems. <strong>Always empty <code>[]</code> in WS1.</strong></td>
+    <td>Machine-checkable proof that WS1 changed nothing real. The dedicated block is why this is evidence, not a claim. An acceptance test asserts this is always empty.</td>
+  </tr>
+  <tr>
+    <td><code>outcome</code></td>
+    <td>Success or failure, output summary, ref to full output, hash of the human-facing response.</td>
+    <td>What the user actually saw, and whether it worked.</td>
+  </tr>
+  <tr>
+    <td><code>cost</code></td>
+    <td>Total tokens, estimated cost in USD, per-model breakdown, pricing table version.</td>
+    <td>Cost accounting and reproducibility. The pricing table is versioned because pricing changes.</td>
+  </tr>
+  <tr>
+    <td><code>environment</code></td>
+    <td>Codebase git SHA, MCP server versions, model config version, skills version, WS1 version.</td>
+    <td>Lineage anchors. This is the seam WS2 extends: when WS2 makes a PR, the lineage chain starts here.</td>
+  </tr>
+  <tr>
+    <td><code>integrity</code></td>
+    <td>SHA-256 hash over all other fields, hash algorithm, write timestamp.</td>
+    <td>Tamper-evidence. For a bank, this is the difference between "logs" and "evidence."</td>
+  </tr>
+</table>
+
+<h3>What Is Empty in Phase 2 (and Why)</h3>
+<table>
+  <tr><th>Block</th><th>Current State</th><th>Reason</th></tr>
+  <tr><td><code>skills_resolved</code></td><td><code>null</code></td><td>Skills composition is milestone 2b (next). No system prompt is composed yet.</td></tr>
+  <tr><td><code>plan</code></td><td><code>null</code></td><td>The fast strategy has no plan -- plans are a deep agent concept (Phases 4-5).</td></tr>
+  <tr><td><code>execution.agent_invocations</code></td><td><code>[]</code></td><td>No agent delegation on the fast path.</td></tr>
+  <tr><td><code>tool_calls</code></td><td><code>[]</code></td><td>The fast strategy uses no tools.</td></tr>
+  <tr><td><code>execution_events</code></td><td><code>[]</code></td><td>No sandboxed execution on the fast path.</td></tr>
+  <tr><td><code>external_data_access</code></td><td><code>[]</code></td><td>The fast strategy reads no external systems.</td></tr>
+  <tr><td><code>actions_taken</code></td><td><code>[]</code></td><td>Always empty in WS1 -- by design and by construction.</td></tr>
+  <tr><td><code>routing.method</code></td><td><code>"stub"</code></td><td>The router classifier is a stub in Phase 2 (everything routes to fast). The real Haiku classifier arrives in Phase 3.</td></tr>
+  <tr><td><code>environment</code> fields</td><td>Several <code>null</code></td><td><code>model_config_version</code>, <code>skills_version</code>, <code>codebase_ref</code> not yet populated (deferred decisions D5 and others).</td></tr>
+</table>
+
+<!-- ───────────── 7. WORKED EXAMPLE ───────────── -->
+<h2 id="ch7">7. Worked Example -- The Capital of France</h2>
+
+<p>
+Below is a real trace from the fast path, showing the system handling the request
+<em>"In one word, what is the capital of France?"</em>. The values below are quoted
+directly from the trace file.
+</p>
+
+<h3>Identity and Timing</h3>
+<pre><code>"trace_id":        "92081914-ce82-422d-bd86-25c2e9e96683"
+"conversation_id": "local-fast-run"
+"turn_number":     2
+"parent_trace_id": null
+
+"timing": {
+  "started_at":   "2026-06-23T21:02:41.516Z",
+  "completed_at": "2026-06-23T21:02:42.940Z",
+  "duration_ms":  1424
+}</code></pre>
+<p>
+This was turn 2 of the <code>local-fast-run</code> conversation. The entire request
+completed in 1,424 ms. No parent trace (this is not a continuation of a paused task).
+</p>
+
+<h3>Principal and Request</h3>
+<pre><code>"principal": {
+  "user_id":    "u-local",
+  "org_id":     "org-local",
+  "team_id":    "team-local",
+  "roles":      ["analyst"],
+  "session_id": "sess-local"
+}
+
+"request": {
+  "input_text": "In one word, what is the capital of France?",
+  "input_hash": "sha256:91df1f9b1a129b2d17e91aa1108faa1fcb88a12ef15c091163d06772b2b605f4",
+  "attachments": [],
+  "channel":    "api"
+}</code></pre>
+<p>
+The principal identifies who asked (a local test user with the <code>analyst</code> role).
+The request records the exact input text and its SHA-256 hash for tamper-evidence. No
+attachments.
+</p>
+
+<h3>Routing</h3>
+<pre><code>"routing": {
+  "decision":              "fast",
+  "reason":                "stub classifier routes all new requests to the fast strategy",
+  "confidence":            1.0,
+  "method":                "stub",
+  "classifier_model":      null,
+  "alternatives_considered": [],
+  "deterministic_override": null,
+  "low_confidence_action":  null,
+  "is_continuation":       false,
+  "pending_plan_id":       null
+}</code></pre>
+<p>
+The router used the stub classifier (Phase 2 -- everything goes to fast).
+<code>method: "stub"</code> makes this honest: a reviewer can see that no real classification
+happened. The real Haiku-based classifier will arrive in Phase 3, at which point
+<code>method</code> becomes <code>"llm_classifier"</code>, <code>classifier_model</code>
+is populated, and <code>alternatives_considered</code> shows the scores for each route.
+</p>
+
+<h3>Validation</h3>
+<pre><code>"validation": [
+  {
+    "stage": "input",  "result": "pass",
+    "checks": ["well_formed", "attachment_size_ok"],
+    "halted": false
+  },
+  {
+    "stage": "route",  "result": "pass",
+    "checks": ["attachment_routes_to_react"],
+    "halted": false
+  }
+]</code></pre>
+<p>
+Two checkpoints ran and passed. The input checkpoint verified the message is well-formed
+and any attachments are within the size cap. The route checkpoint verified that an
+attachment-bearing request is not routed to fast (no attachment here, so it passes
+trivially). Neither halted execution.
+</p>
+
+<h3>The LLM Call</h3>
+<pre><code>"llm_calls": [
+  {
+    "ref":                  "llm-1",
+    "agent":                "fast",
+    "model":                "claude-sonnet-4-6",
+    "model_source":         "strategy:fast",
+    "system_prompt_hash":   "sha256:e3b0c44298fc1c149afbf4c8996fb924...",
+    "input_messages_hash":  "sha256:9cedde3ed61c704fc115f7581fb5d2d7...",
+    "stop_reason":          "end_turn",
+    "tokens":               { "input": 68, "output": 5 },
+    "latency_ms":           1422,
+    "temperature":          1.0,
+    "output_summary":       "Paris.",
+    "output_ref":           "blobs/92081914-.../llm-1-output.json"
+  }
+]</code></pre>
+<p>
+Exactly one LLM call. The model was <code>claude-sonnet-4-6</code>, selected at the
+strategy level (<code>model_source: "strategy:fast"</code>). It consumed 68 input tokens
+and produced 5 output tokens with a latency of 1,422 ms. The output summary is
+<em>"Paris."</em> -- the full response content lives in the referenced blob file (index,
+not dump). The <code>system_prompt_hash</code> is the SHA-256 of the empty string because
+skills have not yet been built (milestone 2b).
+</p>
+
+<h3>Empty Blocks (by Design)</h3>
+<pre><code>"skills_resolved":      null        // skills not yet built (milestone 2b)
+"plan":                 null        // fast has no plan
+"execution":            { "agent_invocations": [] }  // no delegation
+"tool_calls":           []          // fast uses no tools
+"execution_events":     []          // no sandbox runs
+"external_data_access": []          // no external reads
+"actions_taken":        []          // ALWAYS empty in WS1</code></pre>
+<p>
+Every block is present -- there are no silent gaps. Empty blocks are explicit
+<code>null</code> or <code>[]</code>, not omitted. This is a design principle: a reviewer
+should never have to wonder whether a missing field means "didn't happen" or "wasn't
+recorded."
+</p>
+
+<h3>Outcome</h3>
+<pre><code>"outcome": {
+  "status":                      "success",
+  "final_output_summary":        "Paris.",
+  "final_output_ref":            "blobs/92081914-.../final.json",
+  "human_facing_response_hash":  "sha256:bdff8c417ab50e95e95cce16035a3799...",
+  "error":                       null
+}</code></pre>
+<p>
+The request succeeded. The user saw <em>"Paris."</em> and the hash of that exact response
+is recorded for tamper-evidence.
+</p>
+
+<h3>Cost</h3>
+<pre><code>"cost": {
+  "total_input_tokens":    68,
+  "total_output_tokens":   5,
+  "estimated_cost_usd":    0.000279,
+  "pricing_table_version": "2026-06-23",
+  "model_breakdown": [
+    { "model": "claude-sonnet-4-6", "input_tokens": 68, "output_tokens": 5 }
+  ]
+}</code></pre>
+<p>
+Cost is computed from <code>config/pricing.yaml</code> (version <code>2026-06-23</code>).
+The pricing table version is recorded in every trace because pricing changes over time --
+the cost is reproducible from this record. One model was used; multi-model breakdowns
+appear when the router and strategy use different models.
+</p>
+
+<h3>Environment and Integrity</h3>
+<pre><code>"environment": {
+  "codebase_ref":          null,
+  "mcp_server_versions":   {},
+  "model_config_version":  null,
+  "skills_version":        null,
+  "ws1_version":           "0.1.0"
+}
+
+"integrity": {
+  "trace_hash":     "sha256:85a25732c5175b42d544fee5f88fd1532acbb1ce445e2fe897293ec365910f5f",
+  "hash_algorithm": "sha256",
+  "written_at":     "2026-06-23T21:02:42.940Z"
+}</code></pre>
+<p>
+The environment block records lineage anchors. Several are <code>null</code> in the
+current build (deferred decisions). The <code>integrity.trace_hash</code> is a SHA-256
+computed over all other fields (canonical JSON, sorted keys). It is computed last, after
+everything else is finalised. Changing any content in the trace would change this hash --
+that is the tamper-evidence guarantee.
+</p>
+
+<!-- ───────────── 8. STATUS & ROADMAP ───────────── -->
+<h2 id="ch8">8. Status and Roadmap</h2>
+
+<ul class="phases">
+  <li>
+    <span class="badge done">Complete</span>
+    <span><strong>Phase 0 -- Freeze &amp; Scaffold.</strong> Trace schema frozen; repo skeleton, config, empty registries.</span>
+  </li>
+  <li>
+    <span class="badge done">Complete</span>
+    <span><strong>Phase 1 -- The Spine.</strong> A message flows through the full pipeline and a trace comes out. 87 tests, 100% coverage. Trivial echo strategy proves the architecture works.</span>
+  </li>
+  <li>
+    <span class="badge current">Current</span>
+    <span><strong>Phase 2 -- Fast Path.</strong> Ask a simple question, get a real answer, with a complete trace. Milestone 2a done (model resolver, pricing, LLM client, real fast strategy, route validation, demos; 118 tests, 98% coverage). Milestone 2b next (skills: three tiers + composer + local store).</span>
+  </li>
+  <li>
+    <span class="badge future">Planned</span>
+    <span><strong>Phase 3 -- ReAct Path.</strong> Tool-using questions work end to end. Tools, MCP integrations, hooks.</span>
+  </li>
+  <li>
+    <span class="badge future">Planned</span>
+    <span><strong>Phase 4 -- Deep Agent Core.</strong> Multi-step requests: plan, confirm, execute, synthesise (happy path).</span>
+  </li>
+  <li>
+    <span class="badge future">Planned</span>
+    <span><strong>Phase 5 -- Deep Agent Depth.</strong> Plan negotiation, failure recovery, capped fix-and-verify, codified workflows.</span>
+  </li>
+  <li>
+    <span class="badge future">Planned</span>
+    <span><strong>Phase 6 -- Journeys &amp; Polish.</strong> All four E2E journeys pass; coverage 85%+; architecture doc finalised; 30-minute comprehension verified.</span>
+  </li>
+</ul>
+
+<div class="callout">
+<p><strong>Build approach.</strong> WS1 is built in vertical slices. Each phase ends in something
+runnable, tested, and committed. Tests are written with each slice (never retrofitted).
+Phase completion is human-confirmed -- the system never self-promotes to the next phase.
+Verification gates between phases catch errors against a known-good baseline.</p>
+</div>
+
+<hr style="margin-top: 3rem; border: none; border-top: 1px solid #ddd;">
+<p style="font-size: .82rem; color: #888; margin-top: 1rem;">
+WS1 Foundation Chatbot &middot; POC Overview &middot; Generated June 2026 &middot;
+Schema version 1.0.0 &middot; Trace schema frozen 2026-06-22
+</p>
+
+</main>
+</body>
+</html>
