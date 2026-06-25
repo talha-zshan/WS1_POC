@@ -352,7 +352,7 @@ Three mutually exclusive modes. This vocabulary spans WS1 (advisory) and WS2 (ac
 
 **`routing`** — why the request took the path it did. Records the decision, human-readable reason, confidence, the classifier model used, and the alternatives with their scores. `deterministic_override` records if a hard rule forced the route. `low_confidence_action` records what happened if confidence was below threshold (e.g. `asked_for_clarification`). `is_continuation` + `pending_plan_id` are how a turn-2+ message is recognised as resuming a paused deep agent rather than a fresh request.
 
-**`skills_resolved`** — the exact instructions the model received. Records which skills from each tier (strategy/org/team) were active, the order they were composed in, and a hash of the final composed system prompt. `conflicts_detected` flags any skill conflicts. This is the block that answers "what was the model told to do."
+**`skills_resolved`** — the exact instructions the model received. Records which skills from each tier (strategy/org/user) were active, the order they were composed in, and a hash of the final composed system prompt. `conflicts_detected` flags any skill conflicts. This is the block that answers "what was the model told to do."
 
 **`validation`** — every checkpoint (input, route, tool schema, plan, action), its result, its findings, and explicitly whether it `halted` execution. The `halted` flag distinguishes a stop-execution failure from a logged-and-continued finding. The `action` stage is `not_applicable` in WS1 (no writes).
 

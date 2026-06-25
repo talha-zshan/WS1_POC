@@ -273,8 +273,8 @@ authored by the WS1 team and shipped with the code (org conventions are owned by
 the team for the POC). **User skills are externally sourced** — read at request
 time from an external store through a **source-agnostic interface**
 (`store.get_user_skills(user_id)`), so the contribution method can change later
-without touching WS1's read path. POC store = a Bitbucket test repo. (See PRD
-§11.1–§11.3.)
+without touching WS1's read path. POC store = a local store behind the same
+interface, with no Bitbucket dependency (Decision A). (See PRD §11.1–§11.3.)
 
 **Models** (`models/resolver.py`) — static, config-driven, three-level
 resolution: agent → strategy → system default. Only the strategy level is
