@@ -11,13 +11,12 @@
 
 ```
 PHASE:          2 — Fast path
-STATUS:         IN_PROGRESS (milestone 2a complete; milestone 2b next)
-WORKING ON:     nothing right now — 2a landed; 2b ready to start on go-ahead
-NEXT STEP:      milestone 2b — skills: three tiers (strategy/org/user) +
-                composer (fixed-order, returns hash) + source-agnostic LOCAL
-                store (no Bitbucket for POC — decision A). Fast strategy
-                composes the system prompt. Trace gains skills_resolved +
-                system_prompt_hash.
+STATUS:         IN_PROGRESS (milestone 2b COMPLETE — Stage 1 + Stage 2 done;
+                157 tests/98% cov/ruff/mypy clean; awaiting human confirmation
+                to close Phase 2)
+WORKING ON:     nothing in progress
+NEXT STEP:      await human confirmation that Phase 2 is complete.
+                Do not self-promote to Phase 3.
 BLOCKED ON:     nothing
 NOTE:           TRACE_SCHEMA.md is FROZEN (2026-06-22). Do not modify
                 without explicit human decision.
@@ -180,6 +179,54 @@ Cost pricing source                        RESOLVED 2026-06-24
   Decided: config/pricing.yaml — a versioned companion to models.yaml with
            per-million-token rates and a version string recorded in every
            trace's cost block. Fail-fast on unpriced model. Implemented.
+
+E — user-skill scope is user-scoped / cross-conversation  RESOLVED 2026-06-24
+  Issue:   clarify whether user skills are session-scoped or user-scoped.
+  Decided: user skills are keyed by user_id (store.get_user_skills(user_id)),
+           available across ALL of that user's conversations, read fresh at
+           each request. NOT session-scoped. Session-scoped data is the
+           conversation history in the conversation store — a separate,
+           already-built thing. Strategy + org skills are always-on
+           (dev-controlled, ship with code); user skills are always-on for
+           that user across all conversations.
+
+F — milestone 2b split into two stages    RESOLVED 2026-06-24
+  Issue:   scope creep risk if user-skill ingestion mixed with the core
+           three-tier composition build.
+  Decided: Stage 1 — dev-controlled tiers: build fragment loader, composer,
+           registry, store interface (LocalSkillStore returns empty user tuple
+           from day one). Wire FastStrategy. Full three-tier composition live.
+           Stage 2 — user-skill ingestion: a write-path helper OUTSIDE the
+           request pipeline (copy + parse-check .md into
+           data/user_skills/<user_id>/). Zero change to Stage 1 read path.
+           Demonstrates source-agnostic additive write-path (PRD §11.2).
+           Minimal — no validation/security gate (POC; Q1 deferred).
+
+G — skills_resolved populates existing FROZEN block  RESOLVED 2026-06-24
+  Issue:   confirm whether 2b requires a trace schema change.
+  Decided: no schema change. The SkillRef, SkillsResolved dataclasses and
+           TraceBuilder.set_skills_resolved / finalise wiring were already
+           built in 2a. Milestone 2b POPULATES the frozen skills_resolved
+           block; it invents nothing new in the schema.
+
+H — doc reconciliation (Bitbucket→LOCAL; trace prose team→user)  RESOLVED 2026-06-24
+  Issue:   PRD §11.2/§11.3 and ARCHITECTURE.md §10 still described Bitbucket
+           as the POC user-skill source (superseded by decision A). TRACE_SCHEMA.md
+           prose (~lines 349, 355) said "team" skills where the frozen JSON keys
+           say "user_skills" — prose/key mismatch.
+  Decided: PRD and ARCHITECTURE updated to describe LOCAL directory store.
+           TRACE_SCHEMA.md prose-only correction (team→user); NO schema shape
+           change; freeze intact. Human explicitly authorised the frozen-file
+           prose touch.
+
+I — ingest write path + user_skill_dir containment helper  RESOLVED 2026-06-24
+  Issue:   user-skill ingestion needed a shared containment guard (empty user_id
+           was resolving to the store root — a real bug found by python-reviewer).
+  Decided: extracted user_skill_dir(root, user_id) helper into store_interface.py;
+           returns None for empty or traversal user_ids. LocalSkillStore returns
+           empty tuple; ingest raises ValueError. add_user_skill writes
+           <store_root>/<user_id>/<name>.md entirely outside the request pipeline.
+           Fixed + covered by new tests on both read and write sides.
 ```
 
 ---

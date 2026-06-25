@@ -44,7 +44,7 @@ against a known-good baseline.
 |-------|--------|-------|
 | 0 — Freeze & scaffold | COMPLETE | Schema frozen 2026-06-22; scaffold in place |
 | 1 — The spine | COMPLETE | Spine done end to end; 87 tests, 100% cov; human-confirmed 2026-06-23 |
-| 2 — Fast path | IN_PROGRESS | Milestone 2a done (model resolver, pricing, LLM client, fast strategy, route validation, demos); 2b (skills) next |
+| 2 — Fast path | IN_PROGRESS | Milestone 2a done; milestone 2b COMPLETE (Stage 1: three-tier read path; Stage 2: user-skill ingest write path; 157 tests/98% cov); awaiting human confirmation to close phase |
 | 3 — ReAct path | NOT_STARTED | |
 | 4 — Deep agent core | NOT_STARTED | |
 | 5 — Deep agent depth | NOT_STARTED | |
@@ -167,7 +167,7 @@ printed `data/traces/<id>.json`.
 **Goal:** ask a simple question, get a real answer, with a complete trace.
 First genuinely useful slice. Exercises most of the spine with real intelligence.
 
-**Status:** IN_PROGRESS (milestone 2a complete; milestone 2b next)
+**Status:** IN_PROGRESS (milestone 2a complete; milestone 2b COMPLETE — both stages done; awaiting human confirmation to close phase)
 
 **PRD build-order steps:** 9 (skills), 10 (model resolver), 11 (fast strategy),
 12 (route validation)
@@ -240,12 +240,77 @@ ARCHITECTURE.md     full — understand the built spine you're adding into
 
 **Working:** —
 **Broken / in progress:** —
-**Next (milestone 2b — skills):** build skills/registry.py (three tiers),
-skills/composer.py (fixed-order composition, returns hash),
-skills/store_interface.py (source-agnostic interface; POC store = LOCAL, not
-Bitbucket — decision A), at least one org skill and one strategy skill fragment.
-Fast strategy composes the system prompt. Trace gains skills_resolved +
-system_prompt_hash.
+**Done (milestone 2b Stage 1 — dev-controlled skill tiers, read path; 2026-06-24):**
+
+Stage 1 — COMPLETE:
+  - chatbot/skills/fragment.py — SkillFragment(name, version, body) frozen
+    dataclass + load_fragment() (.md frontmatter loader) + load_fragments()
+    (sorted by filename, empty tuple if dir absent)
+  - chatbot/skills/composer.py — pure compose(): fixed order strategy→org→user,
+    concatenates with blank-line separator, returns (composed_prompt,
+    SkillsResolved); name-collision conflict detection (higher tier wins; dropped
+    fragment excluded from composed prompt and its tier's SkillRef list, recorded
+    in conflicts_detected); resolved_system_prompt_hash = hash_text(composed)
+  - chatbot/skills/store_interface.py — SkillStore Protocol
+    (get_user_skills(user_id)) + LocalSkillStore (reads
+    <root>/<user_id>/*.md; empty tuple for unknown user; user_id path-escape
+    treated as no skills — security finding from python-reviewer, fixed + tested)
+  - chatbot/skills/registry.py — SkillRegistry: three-tier assembly (strategy
+    dir, org dir, user via store); with_defaults() resolves shipped
+    dev-controlled paths relative to the package module (not CWD)
+  - skill fragments: chatbot/strategies/fast/skills/direct-answer.md (strategy
+    tier, v1.0.0) and chatbot/skills/org/communication-standard.md (org tier,
+    v1.0.0)
+  - chatbot/strategies/fast/strategy.py — now injects SkillRegistry, composes
+    system prompt (strategy+org; user tier empty by default), passes
+    system=composed_prompt to LLM call, records skills_resolved, assigns
+    system_prompt_hash directly from resolved_system_prompt_hash (equal by
+    construction — no recompute); removed dead _NO_SYSTEM_PROMPT_HASH constant
+  - chatbot/core/pipeline.py — build_pipeline gained injectable skill_registry
+    param; defaults to SkillRegistry.with_defaults over a LocalSkillStore at
+    settings.user_skills_dir; PipelineSettings Protocol gained user_skills_dir
+  - config/settings.py — new user_skills_dir path field (LOCAL user-skill store,
+    Decision A), keyed by user_id; pre-existing skills_store_url/token noted as
+    reserved for a future remote source (unused in POC)
+  - tests/helpers.py — build_skill_registry() helper + build_fast_strategy()
+    wires a registry over real shipped strategy+org skills with empty user store
+  - canary tests flipped: test_fast.py asserts skills resolve and LLM call's
+    system_prompt_hash == hash_text(system sent); e2e spine test asserts
+    populated three-tier skills_resolved block and hash match
+  - demos/chat.py: pre-existing encodings= → encoding= typo fixed (real TypeError)
+  - Verification: 139 tests pass, 98% coverage, ruff clean, mypy strict clean;
+    flow verified offline with FakeLLMClient (no API key needed)
+  - Reviews: ws1-invariants PASS (all invariants hold — frozen schema only
+    populated, hash equal-by-construction, source-agnostic store, actions_taken
+    == [] intact, pipeline sole finaliser, fixed deterministic compose order);
+    python-reviewer "good for POC" — MEDIUM finding (user_id path escape in
+    LocalSkillStore) fixed + covered by new test before completion
+
+**Done (milestone 2b Stage 2 — user-skill ingestion write path; 2026-06-24):**
+
+Stage 2 — COMPLETE:
+  - chatbot/skills/ingest.py (NEW) — add_user_skill(*, source, user_id,
+    store_root) -> SkillFragment: the POC write path. Validates source parses
+    as a skill (FileNotFoundError if missing, ValueError if malformed), guards
+    user_id containment, writes <store_root>/<user_id>/<name>.md (named by
+    skill name — re-adding updates in place). Lives OUTSIDE the request
+    pipeline; never touches the LLM or trace.
+  - chatbot/skills/store_interface.py — extracted shared user_skill_dir(root,
+    user_id) containment helper (returns the per-user dir or None if user_id
+    is empty or escapes root); used by both LocalSkillStore (empty tuple) and
+    ingest (raises). Fixed an empty-user_id bug (was resolving to store root).
+  - demos/add_user_skill.py (NEW) — CLI: `python demos/add_user_skill.py
+    <user_id> <path.md> [--store-root DIR]`; derives store root from project
+    layout; runs offline (no API key needed).
+  - Verification: 148 tests pass, 98% coverage, ruff clean, mypy strict clean.
+    Demonstrated offline end-to-end with FakeLLMClient-based read path: an
+    ingested user skill appears in composition_order as user:<name> with zero
+    read-path change.
+  - Reviews: ws1-invariants PASS (write path isolated from request flow, no
+    trace contact, actions_taken==[] intact, frozen schema untouched, pipeline
+    still sole finaliser); python-reviewer "good for POC" — fixed one real bug
+    (empty user_id resolved to store root in containment helper), locked with
+    new tests on both read and write sides.
 
 **Gating decisions — ALL RESOLVED 2026-06-23** (full record: CLAUDE.md §6/§7):
   - **D1. `StrategyResult.next_state`** — RESOLVED: added the field now
@@ -506,6 +571,10 @@ ARCHITECTURE.md     full — you are about to finalise this; read it critically.
 | 2026-06-24 | C RESOLVED: thinking OFF on the fast call. | Latency — fast = one pure-reasoning call, no tools. Temperature not sent (recorded as 1.0 default). |
 | 2026-06-24 | D RESOLVED: router classifier stays a stub in Phase 2. | Everything routes to fast; real Haiku classifier deferred to Phase 3 when react becomes a distinct target. |
 | 2026-06-24 | Cost pricing source RESOLVED: config/pricing.yaml. | Versioned companion with per-million-token rates; pricing_table_version recorded in every trace. Moved from CLAUDE.md §5 open decisions. |
+| 2026-06-24 | E RESOLVED: user skills are user-scoped (keyed by user_id), available across ALL conversations, read fresh per request. Not session-scoped. | Clarifies that session-scoped data is the conversation history (already built); user skills are always-on for that user across conversations. Full record: CLAUDE.md §6. |
+| 2026-06-24 | F RESOLVED: milestone 2b split into Stage 1 (dev-controlled tiers: fragment loader, composer, registry, local store, wire FastStrategy) and Stage 2 (user-skill ingestion write-path helper, additive, zero read-path change). | Reduces scope risk; Stage 1 delivers full three-tier composition; Stage 2 is independently verifiable. CLAUDE.md §6. |
+| 2026-06-24 | G RESOLVED: 2b populates the existing FROZEN skills_resolved block — no schema change needed. | SkillRef, SkillsResolved, TraceBuilder.set_skills_resolved + finalise wiring already built in 2a. 2b fills them in. |
+| 2026-06-24 | H RESOLVED: doc reconciliation — PRD §11.2/§11.3 + ARCHITECTURE §10 updated Bitbucket→LOCAL (superseded by decision A); TRACE_SCHEMA.md prose corrected "team"→"user" (prose-only, freeze intact, human-authorised). | Keeps written docs consistent with locked decisions and the frozen JSON keys (user_skills). |
 
 ---
 
@@ -523,6 +592,12 @@ ARCHITECTURE.md     full — you are about to finalise this; read it critically.
 | 2026-06-23 | 1 | Ran 3 parallel review subagents (ws1-invariants, python-reviewer, trace-builder) on the spine before Phase 2. All 9 invariants HOLD. Fixed: B1 path-traversal in stores (validate_identifier), B2 dead blobs_dir override removed, guarded trace finalise/write (no crash on IO failure), moved cost default so strategies can override, preserve user message on strategy error, blobs property returns a copy, register() rejects duplicate names, removed unused registry singletons. 92 tests, 100% cov, mypy strict + ruff clean. Deferred (noted): StrategyResult.next_state (Ph3/4), atomic write/TOCTOU (POC single-threaded), mutable-dict immutability, LLM-call convenience+ref auto-assign (early Ph2), access_mode/network/cross-ref enforcement (Ph3/4, some touch FROZEN schema → need decision). | Phase 2 (fast path) on go-ahead |
 | 2026-06-23 | 1→2 | Resolved the Phase-2 gating decisions (did NOT start Phase 2). D1 implemented: `StrategyResult.next_state` (defaulted IDLE), pipeline honours it. D3 implemented via trace-builder subagent: `TraceBuilder.record_llm_call_with_blob(...)` with auto `llm-N` refs. D2 accepted as-is. D4 deferred to Phase 4. Added CLAUDE.md §6 "Resolved decisions" + §7 "Come back to" ledgers. 99 tests, 100% cov. | Phase 2 (fast path) on go-ahead |
 | 2026-06-24 | 2 (2a) | Built milestone 2a: ModelResolver (3-level), Pricing (versioned config/pricing.yaml), AnthropicLLMClient (raw SDK, only touch point), real FastStrategy (one LLM call, records llm_call + cost, no skills yet), route validation (attachment+fast halts), shared summarise() helper, StrategyContext.trace (B1), pipeline wires fast-path deps + route checkpoint + _safe_error secret redaction, add_blob name guard. tests/helpers.py with FakeLLMClient (offline). Demos: chat.py (interactive REPL, multi-turn), show_traces.py (per-turn audit viewer). 4 subagent reviews (python-reviewer, trace-builder, security-reviewer, mle-reviewer); fixes applied: DRY summarise, `if system is not None`, YAML isinstance fail-fast guards, _safe_error redaction, client redacting __repr__, add_blob name guard, price-by-resolver-id fix. Decisions resolved: A (local skill store for POC), B1, C (thinking off), D (stub router for Ph2), cost-pricing-source. 118 tests, 98% cov, ruff + mypy --strict clean. | Milestone 2b: skills (3 tiers + composer + local store) |
+| 2026-06-24 | 2 (2b plan) | Planning and doc-reconciliation session before coding 2b. Doc reconciliation applied: PRD §11.2/§11.3 + ARCHITECTURE §10 updated Bitbucket→LOCAL (decision A); TRACE_SCHEMA.md prose corrected "team"→"user" (prose-only, freeze intact, human-authorised — decision H). Planner-agent review of 2b plan: verdict "fits with adjustments", no structural issues. Confirmed trace layer is already built for skills (SkillRef, SkillsResolved, set_skills_resolved, finalise wiring) — 2b populates it, invents nothing (decision G). Resolved: user skills are user-scoped / cross-conversation, not session-scoped (decision E). 2b split into Stage 1 (dev-controlled strategy+org tiers, full three-tier composition from day one via LocalSkillStore empty-user-tuple) and Stage 2 (user-skill ingestion write-path helper, additive — decision F). Two skill fragments created: fast/skills/direct-answer.md (strategy tier, v1.0.0) and chatbot/skills/org/communication-standard.md (org tier, v1.0.0). | 2b Stage 1 build (fragment loader → composer → registry → store interface → wire FastStrategy → flip canaries) |
+| 2026-06-24 | 2 (2b Stage 1) | Built milestone 2b Stage 1 (TDD, RED→GREEN throughout): fragment.py (SkillFragment frozen dataclass, .md frontmatter loader, load_fragments sorted + empty-on-absent), composer.py (fixed-order strategy→org→user compose, blank-line separator, name-collision conflict detection — higher tier wins — dropped fragment excluded from composed prompt and tier SkillRef list, recorded in conflicts_detected), store_interface.py (SkillStore Protocol + LocalSkillStore reading <root>/<user_id>/*.md, empty tuple for unknown user, user_id path-escape → no-skills), registry.py (three-tier assembly, with_defaults() package-relative paths). Wired into FastStrategy: SkillRegistry injected, system prompt composed from strategy+org tiers, system_prompt_hash assigned directly from resolved_system_prompt_hash (equal by construction). build_pipeline updated (injectable skill_registry, user_skills_dir in PipelineSettings). config/settings.py: user_skills_dir field added. tests/helpers.py: build_skill_registry() and updated build_fast_strategy(). Canary tests flipped (test_fast.py, e2e spine). Fixed pre-existing demos/chat.py encodings= → encoding= TypeError. Verification: 139 tests, 98% coverage, ruff clean, mypy strict clean. Reviews: ws1-invariants PASS on all invariants; python-reviewer "good for POC" — MEDIUM path-escape finding fixed + covered by new test. | 2b Stage 2 (user-skill ingestion write-path helper) — human-gated |
+| 2026-06-24 | 2 (2b Stage 2) | Built milestone 2b Stage 2 (additive write path, zero read-path change): ingest.py (add_user_skill: validates source parses as a skill, guards user_id containment, writes <store_root>/<user_id>/<name>.md — re-adding updates in place); store_interface.py: extracted user_skill_dir() containment helper shared by read store (empty tuple) and ingest (raises); fixed empty-user_id bug (was resolving to store root, now raises). demos/add_user_skill.py CLI (offline, no API key). Verification: 148 tests, 98% coverage, ruff clean, mypy strict clean; offline end-to-end demonstrated. Reviews: ws1-invariants PASS (write path isolated from pipeline, no trace contact); python-reviewer — empty-user_id bug fixed and covered by new tests on both sides. Milestone 2b COMPLETE. Phase 2 awaits human confirmation. | Await human confirmation to close Phase 2 |
+| 2026-06-25 | 2 (post-2b) | Small follow-on after milestone 2b: demos/chat.py gained /skills (view skills by tier — prompts strategy/org/user, lists name+version, allows viewing a skill body; empty tier prints "No skills.") and /add-skill (prompts for a .md path, ingests via add_user_skill; offline, no LLM). SkillRegistry refactored: added three public per-tier accessors — strategy_skills(strategy), org_skills(), user_skills(user_id) — and resolve() now composes from them (DRY; behaviour unchanged). Verification: 149 tests, 98% coverage, ruff clean, mypy strict clean. Phase 2 status and milestone 2b completeness unchanged. | Await human confirmation to close Phase 2 |
+| 2026-06-25 | 2 (post-2b) | Additive follow-on: remove_user_skill(*, name, user_id, store_root) -> bool added to chatbot/skills/ingest.py — mirrors add_user_skill, uses the shared user_skill_dir() containment guard (raises ValueError on empty or escaping user_id), deletes <store_root>/<user_id>/<name>.md, returns True if removed / False if absent. Write-path only; zero read-path change (the read path simply stops seeing the deleted fragment on the next request). demos/chat.py gained /remove-skill (alias /removeskill): lists the current user's skills numbered, removes the chosen one; offline, no LLM. 5 new unit tests in tests/unit/skills/test_ingest.py (removes existing → True + file gone; absent → False + unrelated skill untouched; end-to-end read path stops composing it; rejects escaping user_id; rejects empty user_id); ingest.py is 100% covered. Verification: 154 tests (was 149), 98% coverage, ruff clean, mypy strict clean. Phase 2 status unchanged; milestone 2b completeness unchanged; still awaiting human confirmation to close Phase 2. | Await human confirmation to close Phase 2 |
+| 2026-06-25 | 2 (2b rebuild + hardening) | Milestone 2b was rebuilt on this workstation to match the spec docs; ran python-reviewer + ws1-invariants; ws1-invariants all PASS; python-reviewer caught a CRITICAL path-traversal via skill `name` (frontmatter for add, caller arg for remove) — FIXED with is_valid_skill_name() validation at the parse boundary in fragment.py plus a remove-path guard in ingest.py, locked by 4 new tests (name-traversal on fragment + ingest add + ingest remove, and an intra-tier collision test on composer). Also fixed HIGHs: empty composition now sends system=None not ""; demo shares one SkillRegistry with the pipeline; frontmatter regex admits an empty block. Validated live with one real Anthropic call: a user skill composed into the system prompt, trace skills_resolved populated across all three tiers, system_prompt_hash == resolved_system_prompt_hash, actions_taken == []. 157 tests, 98% cov, ruff + mypy --strict clean. | Await human confirmation to close Phase 2 |
 
 ---
 

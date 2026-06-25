@@ -50,12 +50,25 @@ def test_spine_answers_a_simple_message_and_emits_a_complete_trace(
     assert trace["outcome"]["status"] == "success"
     assert trace["integrity"]["trace_hash"].startswith("sha256:")
 
-    # Phase 2 fast path: one LLM call and a real cost were recorded; no skills yet
+    # Phase 2 fast path: one LLM call and a real cost were recorded
     assert len(trace["llm_calls"]) == 1
     assert trace["llm_calls"][0]["model_source"] == "strategy:fast"
     assert trace["cost"]["estimated_cost_usd"] > 0
     assert trace["cost"]["pricing_table_version"]
-    assert trace["skills_resolved"] is None
+
+    # Milestone 2b: the three-tier skills_resolved block is populated and the
+    # llm_call's system_prompt_hash matches the resolved system prompt hash.
+    skills = trace["skills_resolved"]
+    assert skills is not None
+    resolved_names = [r["name"] for r in skills["strategy_skills"]] + [
+        r["name"] for r in skills["org_skills"]
+    ]
+    assert "direct-answer" in resolved_names
+    assert "communication-standard" in resolved_names
+    assert (
+        trace["llm_calls"][0]["system_prompt_hash"]
+        == skills["resolved_system_prompt_hash"]
+    )
     # the route checkpoint ran and passed (no attachment)
     assert any(
         v["stage"] == "route" and v["result"] == "pass" for v in trace["validation"]

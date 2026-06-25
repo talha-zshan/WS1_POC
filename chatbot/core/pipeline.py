@@ -44,6 +44,7 @@ if TYPE_CHECKING:
     from chatbot.models.client import LLMClient
     from chatbot.models.pricing import Pricing
     from chatbot.models.resolver import ModelResolver
+    from chatbot.skills.registry import SkillRegistry
 
 logger = logging.getLogger(__name__)
 
@@ -67,6 +68,7 @@ class PipelineSettings(Protocol):
     traces_dir: Path
     attachment_max_bytes: int
     anthropic_api_key: str
+    user_skills_dir: Path
 
 
 class Pipeline:
@@ -251,28 +253,41 @@ def build_pipeline(
     llm_client: LLMClient | None = None,
     model_resolver: ModelResolver | None = None,
     pricing: Pricing | None = None,
+    skill_registry: SkillRegistry | None = None,
 ) -> Pipeline:
     """Wire the production pipeline from settings, registering spine strategies.
 
     The fast-path collaborators are injectable so tests can supply a fake LLM
     client (offline, deterministic) instead of the real Anthropic SDK. In
-    production they default to the config-driven resolver/pricing and a real
-    Anthropic client built from ``settings.anthropic_api_key``.
+    production they default to the config-driven resolver/pricing, a real
+    Anthropic client built from ``settings.anthropic_api_key``, and a skill
+    registry over the LOCAL user-skill store at ``settings.user_skills_dir``
+    (Decision A).
     """
     from chatbot.core.conversation_store import ConversationStore
     from chatbot.core.registries import StrategyRegistry
     from chatbot.models.client import AnthropicLLMClient
     from chatbot.models.pricing import Pricing as _Pricing
     from chatbot.models.resolver import ModelResolver as _ModelResolver
+    from chatbot.skills.registry import SkillRegistry as _SkillRegistry
+    from chatbot.skills.store_interface import LocalSkillStore
     from chatbot.strategies.fast.strategy import FastStrategy
 
     resolver = model_resolver or _ModelResolver.from_file()
     price_table = pricing or _Pricing.from_file()
     client = llm_client or AnthropicLLMClient(api_key=settings.anthropic_api_key)
+    skills = skill_registry or _SkillRegistry.with_defaults(
+        LocalSkillStore(settings.user_skills_dir)
+    )
 
     registry = StrategyRegistry()
     registry.register(
-        FastStrategy(llm_client=client, model_resolver=resolver, pricing=price_table)
+        FastStrategy(
+            llm_client=client,
+            model_resolver=resolver,
+            pricing=price_table,
+            skill_registry=skills,
+        )
     )
     return Pipeline(
         conversation_agent=ConversationAgent(ConversationStore(settings.conversations_dir)),

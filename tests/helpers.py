@@ -12,6 +12,7 @@ from typing import Any
 from chatbot.models.client import LLMClient, LLMResult
 from chatbot.models.pricing import Pricing
 from chatbot.models.resolver import ModelResolver
+from chatbot.skills.registry import SkillRegistry
 from chatbot.strategies.fast.strategy import FastStrategy
 from chatbot.tracing.schema import Principal
 from chatbot.tracing.trace import TraceBuilder
@@ -61,12 +62,23 @@ class FakeLLMClient:
         )
 
 
+def build_skill_registry() -> SkillRegistry:
+    """A registry over the shipped dev-controlled skill fragments.
+
+    Uses ``with_defaults`` (the real strategy + org skill directories) with no
+    user store, so the user tier is always empty — exactly what a factory test
+    needs to compose the three tiers without wiring per-user files.
+    """
+    return SkillRegistry.with_defaults()
+
+
 def build_fast_strategy(llm_client: LLMClient | None = None) -> FastStrategy:
     """A FastStrategy wired to a fake client + the real config-driven deps."""
     return FastStrategy(
         llm_client=llm_client or FakeLLMClient(),
         model_resolver=ModelResolver.from_file(),
         pricing=Pricing.from_file(),
+        skill_registry=build_skill_registry(),
     )
 
 

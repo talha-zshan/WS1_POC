@@ -1,7 +1,7 @@
 # WS1 Tests Registry
 
 > Canonical list of every test in the WS1 suite, built from the actual test
-> files. 118 tests, 98% coverage. Updated when tests are added, deleted, or
+> files. 157 tests, 98% coverage. Updated when tests are added, deleted, or
 > change what behaviour they verify.
 
 ---
@@ -27,7 +27,11 @@ Shared test doubles and factories (no tests). Provides:
 - `FakeLLMClient` -- deterministic, offline LLM client; supports `model_override`
   to simulate the API echoing a dated model id. Records calls for assertions.
 - `build_fast_strategy` -- wires a FastStrategy with FakeLLMClient + real
-  config-driven ModelResolver and Pricing.
+  config-driven ModelResolver, Pricing, and SkillRegistry (shipped strategy+org
+  skills, empty user store).
+- `build_skill_registry` -- builds a SkillRegistry over the shipped dev-controlled
+  skill fragments with an empty LocalSkillStore; used by factory tests that need a
+  registry without also constructing a full strategy.
 - `make_principal` -- builds a Principal fixture.
 - `make_trace_builder` -- builds a standalone TraceBuilder for unit-testing
   strategies in isolation.
@@ -118,7 +122,7 @@ Shared fixtures only (no tests). Provides:
 | `test_long_response_summary_is_truncated` | A response longer than the summary limit is truncated with "..." in `final_output_summary`. | unit | |
 | `test_router_accepting_without_a_strategy_is_handled_gracefully` | A corrupt router that accepts but names no strategy is caught by the top-level handler. | unit | |
 | `test_trace_write_failure_does_not_crash_the_request` | A disk/IO error in TraceStore.write does not crash the caller; the response is still returned. | unit | |
-| `test_build_pipeline_factory_wires_a_working_pipeline` | `build_pipeline` factory wires a fully functional pipeline from a settings object (with FakeLLMClient injection seam). | unit | |
+| `test_build_pipeline_factory_wires_a_working_pipeline` | `build_pipeline` factory wires a fully functional pipeline from a settings object (with FakeLLMClient + `build_skill_registry` injection seam, stays offline). | unit | |
 
 ---
 
@@ -151,7 +155,7 @@ Shared fixtures only (no tests). Provides:
 
 ## tests/unit/core/test_state.py
 
-4 test functions, 9 test cases (parametrised). Module under test: `chatbot.core.state`
+4 test functions, 8 test cases (parametrised). Module under test: `chatbot.core.state`
 
 | Test name | What it checks | Type | Notes |
 |-----------|---------------|------|-------|
@@ -216,9 +220,93 @@ Shared fixtures only (no tests). Provides:
 | `test_execute_returns_the_model_answer` | The fast strategy returns the LLM's response text (canned answer from FakeLLMClient). | unit | Phase 2 |
 | `test_execute_records_one_llm_call_into_the_trace` | Exactly one `llm_call` is recorded in the trace with the correct agent, model_source, and token counts. | unit | Phase 2 |
 | `test_execute_records_real_cost_with_pricing_version` | The trace contains a non-zero cost with a pricing_table_version and correct output_tokens. | unit | Phase 2 |
-| `test_execute_does_not_resolve_skills_in_milestone_2a` | skills_resolved is None in 2a (no system prompt composed; skills land in 2b). | unit | Milestone 2a |
+| `test_execute_resolves_and_records_skills_into_the_trace` | skills_resolved is populated with strategy and org tier refs (direct-answer, communication-standard), user tier is empty, and no conflicts are detected. Flipped from the 2a canary that asserted skills_resolved was None. | unit | Milestone 2b |
 | `test_cost_is_priced_by_resolver_id_even_if_api_echoes_a_dated_model` | Cost is priced by the resolver's configured model id, not the API-echoed dated variant; the trace still records the API-echoed id for audit fidelity. | unit | Phase 2 |
-| `test_execute_sends_the_conversation_history_as_messages` | Conversation history is threaded into the LLM call as messages; system prompt is None in 2a. | unit | Phase 2 |
+| `test_execute_sends_history_as_messages_and_composed_prompt_as_system` | Conversation history is sent as messages and the composed skill prompt is passed as the system argument; the recorded system_prompt_hash equals hash_text(system). Flipped from the 2a canary that asserted system prompt is None. | unit | Milestone 2b |
+
+---
+
+## tests/unit/skills/test_fragment.py
+
+6 tests. Module under test: `chatbot.skills.fragment`
+
+| Test name | What it checks | Type | Notes |
+|-----------|---------------|------|-------|
+| `test_loads_name_version_and_body` | `load_fragment` parses a well-formed .md file and returns a SkillFragment with the correct name, version, and stripped body. | unit | |
+| `test_body_is_stripped_of_surrounding_whitespace` | Leading and trailing whitespace around the body is stripped. | unit | |
+| `test_raises_when_frontmatter_is_missing` | A file with no YAML frontmatter block raises ValueError. | unit | |
+| `test_raises_when_name_is_missing` | A frontmatter block missing the `name` key raises ValueError. | unit | |
+| `test_raises_when_version_is_missing` | A frontmatter block missing the `version` key raises ValueError. | unit | |
+| `test_raises_when_name_is_an_unsafe_path_segment` | A traversal-style name (e.g. `../escape`) is rejected at the parse boundary so it can't become an unsafe filename or trace token. | unit | Security |
+
+---
+
+## tests/unit/skills/test_composer.py
+
+7 tests. Module under test: `chatbot.skills.composer`
+
+| Test name | What it checks | Type | Notes |
+|-----------|---------------|------|-------|
+| `test_composes_bodies_in_fixed_strategy_org_user_order` | Bodies are concatenated in fixed strategy→org→user order, separated by blank lines. | unit | |
+| `test_populates_refs_and_composition_order_per_tier` | `SkillsResolved` contains per-tier SkillRef tuples and a `composition_order` tuple naming each skill by tier prefix. | unit | |
+| `test_resolved_hash_matches_hash_of_composed_prompt` | `resolved_system_prompt_hash` equals `hash_text(composed_prompt)`. | unit | |
+| `test_no_conflicts_when_names_are_distinct` | No conflicts are recorded when all skill names are distinct across tiers. | unit | |
+| `test_strategy_wins_when_a_user_skill_collides_by_name` | When a user skill shares a name with a strategy skill, the strategy fragment stays, the user one is dropped from the composed prompt and from `user_skills` refs, and one conflict is recorded. | unit | PRD §11 |
+| `test_intra_tier_collision_keeps_first_and_records_conflict` | Two fragments with the same name in one tier: the first wins, the second is dropped from the prompt and refs, and one conflict is recorded. | unit | |
+| `test_empty_tiers_compose_to_empty_prompt_and_no_refs` | Three empty tiers compose to an empty string prompt, empty `composition_order`, and a hash of the empty string. | unit | |
+
+---
+
+## tests/unit/skills/test_store.py
+
+7 tests. Module under test: `chatbot.skills.store_interface`
+
+| Test name | What it checks | Type | Notes |
+|-----------|---------------|------|-------|
+| `test_returns_empty_when_user_has_no_directory` | `get_user_skills` returns an empty tuple for a user whose directory does not exist. | unit | |
+| `test_returns_empty_when_user_directory_is_empty` | An existing but empty user directory returns an empty tuple. | unit | |
+| `test_loads_all_user_fragments_sorted_by_filename` | All .md files in the user directory are loaded and sorted by filename for deterministic composition order. | unit | |
+| `test_ignores_non_markdown_files` | Non-.md files in the user directory are ignored. | unit | |
+| `test_users_are_isolated_by_id` | Skills for one user_id are never returned for a different user_id. | unit | |
+| `test_user_id_that_escapes_the_root_reads_nothing` | A traversal-style user_id (e.g. `../secret`) is treated as no skills rather than reading outside the store root. | unit | Security |
+| `test_empty_user_id_reads_nothing` | An empty user_id is treated as no skills and does not resolve to the store root. | unit | Security |
+
+---
+
+## tests/unit/skills/test_registry.py
+
+4 tests. Module under test: `chatbot.skills.registry`
+
+| Test name | What it checks | Type | Notes |
+|-----------|---------------|------|-------|
+| `test_resolves_strategy_and_org_with_empty_user_tier` | `resolve` assembles strategy and org skills correctly; the user tier is empty when no user skills exist. | unit | |
+| `test_includes_user_skills_from_the_store` | A user skill present in the store appears in the composition and in `composition_order` as `user:<name>`. | unit | |
+| `test_unknown_strategy_has_no_strategy_skills` | A strategy name with no matching skills directory contributes an empty strategy tier; org skills still compose. | unit | |
+| `test_default_paths_resolve_the_shipped_fast_and_org_skills` | `SkillRegistry.with_defaults()` resolves the package-shipped `direct-answer` (strategy) and `communication-standard` (org) fragments without any fixture wiring. | unit | |
+
+---
+
+## tests/unit/skills/test_ingest.py
+
+15 tests. Module under test: `chatbot.skills.ingest`
+
+| Test name | What it checks | Type | Notes |
+|-----------|---------------|------|-------|
+| `test_copies_a_valid_skill_into_the_users_store` | `add_user_skill` copies a valid .md file into `<store_root>/<user_id>/<skill-name>.md` and returns the parsed SkillFragment. | unit | |
+| `test_ingested_skill_is_read_back_by_the_store` | After ingestion, `LocalSkillStore.get_user_skills` returns the ingested fragment (read path is unchanged). | unit | |
+| `test_ingested_skill_is_composed_by_the_registry` | End-to-end Stage 2 property: an ingested skill appears in `composition_order` as `user:<name>` via the unchanged Stage 1 read path. | unit | |
+| `test_re_adding_a_skill_updates_it` | Ingesting a skill whose name already exists overwrites the stored file (re-adding updates in place). | unit | |
+| `test_rejects_a_malformed_skill_file` | A source file with no valid frontmatter raises ValueError before any write occurs. | unit | |
+| `test_rejects_a_missing_source_file` | A source path that does not exist raises FileNotFoundError. | unit | |
+| `test_rejects_a_user_id_that_escapes_the_root` | A traversal-style user_id (e.g. `../escape`) raises ValueError; nothing is written. | unit | Security |
+| `test_rejects_an_empty_user_id` | An empty user_id raises ValueError; nothing is written. | unit | Security |
+| `test_rejects_a_skill_whose_name_escapes_the_user_dir` | A fragment whose frontmatter `name` is a traversal path is rejected before any write; nothing lands outside the user dir. | unit | Security |
+| `test_remove_deletes_an_existing_skill` | After `add_user_skill` then `remove_user_skill(name=...)`, returns True and the stored `<user_id>/<name>.md` file is gone. | unit | |
+| `test_remove_returns_false_when_skill_is_absent` | `remove_user_skill` on a non-existent name returns False and leaves any unrelated existing skill untouched. | unit | |
+| `test_remove_makes_the_read_path_stop_seeing_the_skill` | End-to-end: after removal the unchanged read path (`SkillRegistry.resolve`) no longer composes the user skill (not in `composition_order`; `user_skills == ()`). | unit | write-path/read-path separation |
+| `test_remove_rejects_a_user_id_that_escapes_the_root` | `remove_user_skill` with user_id `"../escape"` raises ValueError. | unit | user_skill_dir containment guard |
+| `test_remove_rejects_an_empty_user_id` | `remove_user_skill` with empty user_id raises ValueError. | unit | user_skill_dir containment guard |
+| `test_remove_rejects_an_unsafe_skill_name` | `remove_user_skill` rejects a traversal-style `name` (caller input) before it becomes a path segment; nothing is deleted. | unit | Security |
 
 ---
 
@@ -320,7 +408,7 @@ Shared fixtures only (no tests). Provides:
 
 | Test name | What it checks | Type | Notes |
 |-----------|---------------|------|-------|
-| `test_spine_answers_a_simple_message_and_emits_a_complete_trace` | Full end-to-end: a message flows through the pipeline, returns the canned LLM answer, writes a complete well-formed trace (all required fields present, integrity hash valid, one llm_call with model_source, non-zero cost with pricing_table_version, skills_resolved null in 2a, route validation checkpoint passes), persists a blob, and leaves the conversation IDLE. Asserts the WS1 boundary invariant (`actions_taken == []`). | acceptance | Phase 1+2 gate |
+| `test_spine_answers_a_simple_message_and_emits_a_complete_trace` | Full end-to-end: a message flows through the pipeline, returns the canned LLM answer, writes a complete well-formed trace (all required fields present, integrity hash valid, one llm_call with model_source, non-zero cost with pricing_table_version, populated three-tier skills_resolved block with direct-answer and communication-standard, system_prompt_hash on the llm_call equals skills_resolved.resolved_system_prompt_hash, route validation checkpoint passes), persists a blob, and leaves the conversation IDLE. Asserts the WS1 boundary invariant (`actions_taken == []`). | acceptance | Phase 1+2 gate |
 | `test_spine_writes_a_trace_even_when_input_is_rejected` | A rejected input (empty message) still writes a failure trace with `actions_taken == []`. | acceptance | Trace-on-failure, WS1 boundary |
 
 ---
@@ -336,18 +424,23 @@ Shared fixtures only (no tests). Provides:
 | Core -- Pipeline | test_pipeline.py | 13 | Trace on every request, trace on failure, next_state (D1), route validation halts attachment+fast |
 | Core -- Registries | test_registries.py | 6 | Register/get/list, duplicate rejection |
 | Core -- Router | test_router.py | 3 | State-gated routing, AWAITING_INPUT continuation |
-| Core -- State | test_state.py | 4 fn / 9 cases | Phase-to-state projection, recoverable vs terminal failure |
+| Core -- State | test_state.py | 4 fn / 8 cases | Phase-to-state projection, recoverable vs terminal failure |
 | Models -- Resolver | test_resolver.py | 6 | Three-level resolution (agent/strategy/system), fail-fast, from_file |
 | Models -- Pricing | test_pricing.py | 4 | Per-million-token math, model breakdown, fail-fast, from_file |
-| Strategies -- Fast | test_fast.py | 7 | Real LLM call, llm_call + cost recording, skills null in 2a, price-by-resolver-id, conversation history |
+| Skills -- Fragment | test_fragment.py | 6 | .md frontmatter parsing, missing/malformed key rejection, unsafe name rejection |
+| Skills -- Composer | test_composer.py | 7 | Fixed-order composition, per-tier SkillRefs, hash-equals-composed, name-collision (strategy wins), intra-tier collision |
+| Skills -- Store | test_store.py (skills) | 7 | Empty user handling, sorted load, non-.md ignored, user isolation, traversal + empty id → no skills |
+| Skills -- Registry | test_registry.py | 4 | Three-tier assembly, with_defaults loads shipped fragments |
+| Skills -- Ingest | test_ingest.py | 15 | Write-path copies + validates, read-path unchanged, update-in-place, traversal + empty id rejected, name-containment guard covers both user_id AND skill name; remove_user_skill write-path/read-path separation + unsafe name rejection |
+| Strategies -- Fast | test_fast.py | 7 | Real LLM call, llm_call + cost recording, skills populated in 2b, price-by-resolver-id, composed system prompt + hash |
 | Tracing -- Hashing | test_hashing.py | 7 | SHA-256 determinism, key-order independence |
 | Tracing -- Schema | test_schema.py | 6 | Frozen dataclass, schema-order keys, explicit nulls |
-| Tracing -- Store | test_store.py | 7 | Write-once, blob persistence, path traversal defence |
+| Tracing -- Store | test_store.py (tracing) | 7 | Write-once, blob persistence, path traversal defence |
 | Tracing -- Builder | test_trace.py | 22 | Integrity hash, actions_taken boundary, full recording surface, D3 convenience method |
 | Validation -- Input | test_input.py | 5 | Well-formed check, size cap, no type gate |
 | Validation -- Route | test_route.py | 3 | Attachment+fast halts, attachment+react passes (PRD 12.1, PRD 13) |
-| E2E -- Spine | test_spine.py | 2 | Full pipeline acceptance, WS1 boundary invariant, Phase 2 llm_call + cost + route checkpoint |
-| **Total** | **18 files** | **118 tests** | |
+| E2E -- Spine | test_spine.py | 2 | Full pipeline acceptance, WS1 boundary invariant, Phase 2 llm_call + cost + route checkpoint + 2b skills block |
+| **Total** | **23 files** | **157 tests** | |
 
 ---
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import Any
 
 from chatbot.strategies.base import StrategyContext
+from chatbot.tracing.hashing import hash_text
 from chatbot.tracing.trace import TraceBuilder
 from tests.helpers import (
     CANNED_ANSWER,
@@ -60,11 +61,18 @@ def test_execute_records_real_cost_with_pricing_version() -> None:
     assert trace.cost.total_output_tokens == 8
 
 
-def test_execute_does_not_resolve_skills_in_milestone_2a() -> None:
-    # 2a sends no system prompt; skills land in 2b.
+def test_execute_resolves_and_records_skills_into_the_trace() -> None:
+    # 2b composes the three tiers and records the resolved block. The shipped
+    # strategy + org fragments are present; the user tier is empty by default.
     builder = make_trace_builder()
     build_fast_strategy().execute(_context(builder))
-    assert builder.finalise().skills_resolved is None
+
+    skills = builder.finalise().skills_resolved
+    assert skills is not None
+    assert [r.name for r in skills.strategy_skills] == ["direct-answer"]
+    assert [r.name for r in skills.org_skills] == ["communication-standard"]
+    assert skills.user_skills == ()
+    assert skills.conflicts_detected == ()
 
 
 def test_cost_is_priced_by_resolver_id_even_if_api_echoes_a_dated_model() -> None:
@@ -81,10 +89,15 @@ def test_cost_is_priced_by_resolver_id_even_if_api_echoes_a_dated_model() -> Non
     assert trace.llm_calls[0].model == "claude-sonnet-4-6-20250514"  # audit fidelity
 
 
-def test_execute_sends_the_conversation_history_as_messages() -> None:
+def test_execute_sends_history_as_messages_and_composed_prompt_as_system() -> None:
     fake = FakeLLMClient()
     history = ({"role": "user", "content": "how many cm in 5 meters"},)
-    build_fast_strategy(fake).execute(_context(make_trace_builder(), history))
+    builder = make_trace_builder()
+    build_fast_strategy(fake).execute(_context(builder, history))
 
+    # history threads through as messages; the composed skill prompt is the system
     assert fake.calls[0]["messages"] == list(history)
-    assert fake.calls[0]["system"] is None
+    system = fake.calls[0]["system"]
+    assert system  # non-empty — strategy + org skills composed
+    # the recorded hash is exactly the hash of the system string sent
+    assert builder.finalise().llm_calls[0].system_prompt_hash == hash_text(system)

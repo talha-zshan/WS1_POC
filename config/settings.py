@@ -2,8 +2,9 @@
 WS1 configuration — loaded from environment + .env file.
 All limits and paths live here; nothing is hardcoded elsewhere.
 """
-from pydantic_settings import BaseSettings
 from pathlib import Path
+
+from pydantic_settings import BaseSettings
 
 ROOT_DIR = Path(__file__).parent.parent
 
@@ -24,7 +25,12 @@ class Settings(BaseSettings):
     traces_dir: Path = ROOT_DIR / "data" / "traces"
     blobs_dir: Path = ROOT_DIR / "data" / "traces" / "blobs"
 
-    # External skills store (source-agnostic — PRD §11.2)
+    # Local user-skill store (source-agnostic — PRD §11.2, Decision A). Keyed by
+    # user_id: <user_skills_dir>/<user_id>/*.md, read fresh at each request.
+    user_skills_dir: Path = ROOT_DIR / "data" / "user_skills"
+
+    # Reserved for a future remote skill source (e.g. a repo / service) behind the
+    # same source-agnostic interface — unused in the POC (local store only).
     skills_store_url: str = ""
     skills_store_token: str = ""
 

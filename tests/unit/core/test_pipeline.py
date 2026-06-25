@@ -17,7 +17,12 @@ from chatbot.core.state import ConversationState
 from chatbot.strategies.base import StrategyContext, StrategyResult
 from chatbot.tracing.schema import Principal
 from chatbot.tracing.store import TraceStore
-from tests.helpers import CANNED_ANSWER, FakeLLMClient, build_fast_strategy
+from tests.helpers import (
+    CANNED_ANSWER,
+    FakeLLMClient,
+    build_fast_strategy,
+    build_skill_registry,
+)
 
 MakePipeline = Callable[..., tuple[Pipeline, Path]]
 
@@ -302,9 +307,15 @@ def test_build_pipeline_factory_wires_a_working_pipeline(
         traces_dir=tmp_path / "traces",
         attachment_max_bytes=_TEN_MB,
         anthropic_api_key="not-used-fake-client",
+        user_skills_dir=tmp_path / "user_skills",
     )
-    # Inject a fake LLM client so the factory test stays offline.
-    pipeline = build_pipeline(settings, llm_client=FakeLLMClient())  # type: ignore[arg-type]
+    # Inject a fake LLM client + a registry over the shipped skills so the
+    # factory test stays offline.
+    pipeline = build_pipeline(
+        settings,  # type: ignore[arg-type]
+        llm_client=FakeLLMClient(),
+        skill_registry=build_skill_registry(),
+    )
 
     result = pipeline.process(
         conversation_id="c-1", message="hello", principal=principal
