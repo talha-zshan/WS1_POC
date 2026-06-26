@@ -227,6 +227,46 @@ I — ingest write path + user_skill_dir containment helper  RESOLVED 2026-06-24
            empty tuple; ingest raises ValueError. add_user_skill writes
            <store_root>/<user_id>/<name>.md entirely outside the request pipeline.
            Fixed + covered by new tests on both read and write sides.
+
+J — router classification rubric            RESOLVED 2026-06-26
+  Issue:   the router needs a concrete, reliable basis to classify a request
+           into fast / react / deep that is skill-blind (per D10) and minimises
+           misroutes.
+  Decided: a layered rubric. FIRST, deterministic pre-checks in code (before
+           the model): a paused deep agent for this conversation
+           (is_continuation + pending_plan_id) -> deep (resume); an attachment
+           present -> react. THEN a cheap Haiku classifier answers two yes/no
+           questions:
+             Q1 — Does answering require fetching external data or taking any
+                   action beyond pure reasoning?  No -> fast.  Yes -> Q2.
+             Q2 — Is the work substantial enough to warrant showing a plan and
+                   getting the user's confirmation before executing?
+                   No -> react.  Yes -> deep.
+             (Soft guidance inside Q2: a plan that would be pure guesswork
+             leans react; a big decomposable task whose plan can be sketched
+             and revised leans deep — an input to the judgment, not a separate
+             gate.)
+           Low confidence on either question -> ask for clarification (the
+           defaulted low_confidence_action).
+  Mapping: fast = no external data (pure reasoning, one call); react = needs
+           data but not plan-worthy; deep = needs data AND a confirmable plan
+           is worth it (deep's defining plan-and-confirm behaviour).
+  Why this shape: collapsed from an earlier three-question form — a separate
+           "are the steps knowable upfront?" question folded into Q2 because
+           the deep agent can re-plan (PlanRevision), so predictability is a
+           soft input to plan-worthiness, not a hard gate; avoids mis-routing
+           substantial-but-exploratory work to react. Biases toward the cheaper
+           tier under ambiguity (matches misroute-cost asymmetry — over-routing
+           to deep is the expensive mistake). The react/deep boundary (Q2) is
+           the consciously-accepted fuzzy seam; misroutes there are recoverable
+           via clarification and continuation.
+  Architecture fit: stays skill-blind (D10); records into the FROZEN Routing
+           trace block field-for-field (decision; reason = the branch path;
+           confidence; classifier_model = haiku; deterministic_override = the
+           pre-checks; low_confidence_action; is_continuation / pending_plan_id)
+           with NO schema change. Build: Phase 3, replacing the stub (Decision
+           D). Treat as a refinable starting rubric — validate/tune once react
+           and deep actually run.
 ```
 
 ---
@@ -319,6 +359,18 @@ D10 — how user skills are delivered across strategies  DECIDED 2026-06-26
     unchanged and correct. The skill tool (and on-demand delivery) is additive
     and lands when react/deep are built (Phase 3+). Revisit when building the
     second strategy.
+
+D11 — cross-strategy escalation mid-run    DEFERRED 2026-06-26
+  What it is: a strategy handing off when it discovers the work exceeds its
+    shape (e.g. react hits its step cap or realises it needs decomposition ->
+    hand to deep; or fast -> react). Considered during the routing design and
+    deliberately left OUT of POC scope.
+  Consequence of deferring: without it, a misroute degrades rather than
+    self-heals — e.g. a deep-sized task mis-routed to react hits react's step
+    cap and returns a partial answer instead of recovering. Acceptable for the
+    POC (misroutes are recoverable via clarification / a fresh turn).
+  Revisit when: hardening beyond the POC, once react and deep both exist and
+    graceful misroute-recovery matters.
 ```
 
 ---

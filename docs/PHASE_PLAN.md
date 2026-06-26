@@ -362,6 +362,11 @@ ARCHITECTURE.md     full — understand the fast path you're building on top of
 
 **What needs to happen:**
 ```
+- core/router.py: replace the stub classifier (Decision D) with the real
+  Haiku classifier using the layered rubric (Decision J): deterministic
+  pre-checks first (paused deep agent -> deep; attachment -> react), then
+  two-question Haiku classification (Q1 external-data? Q2 plan-worthy?).
+  Low confidence -> clarify.
 - tools/interface.py: name, input_schema, call(params), access_mode
 - tools/registry.py: register/resolve tools
 - tools/file_reader.py: accepts attachment ≤10MB, passes to model,
@@ -576,6 +581,7 @@ ARCHITECTURE.md     full — you are about to finalise this; read it critically.
 | 2026-06-24 | G RESOLVED: 2b populates the existing FROZEN skills_resolved block — no schema change needed. | SkillRef, SkillsResolved, TraceBuilder.set_skills_resolved + finalise wiring already built in 2a. 2b fills them in. |
 | 2026-06-24 | H RESOLVED: doc reconciliation — PRD §11.2/§11.3 + ARCHITECTURE §10 updated Bitbucket→LOCAL (superseded by decision A); TRACE_SCHEMA.md prose corrected "team"→"user" (prose-only, freeze intact, human-authorised). | Keeps written docs consistent with locked decisions and the frozen JSON keys (user_skills). |
 | 2026-06-26 | D10 DECIDED: user-skill delivery differs by strategy. Fast = always-on (composed into system prompt). React/deep = on-demand via a skill tool (agent pulls user skills as needed; loads are trace tool_calls — audit for free). Org + strategy tiers always code-injected unconditionally. No router-level skill selector. Nothing to build now; skill tool lands at Phase 3+. | Defines the fast vs react/deep delivery split for user skills. CLAUDE.md §7 D10. |
+| 2026-06-26 | J RESOLVED: router classification rubric — layered: deterministic pre-checks first (paused deep agent -> deep resume; attachment -> react), then cheap Haiku classifier with two yes/no questions: Q1 external-data-needed? (no -> fast, yes -> Q2); Q2 plan-worthy? (no -> react, yes -> deep). Low confidence -> clarify. Skill-blind (D10). Maps field-for-field to the frozen Routing trace block — no schema change. Build: Phase 3, replacing the stub (Decision D). Also: D11 DEFERRED — cross-strategy escalation mid-run (strategy hands off when work exceeds its shape) left out of POC scope; misroutes degrade rather than self-heal, acceptable for POC. | Concrete rubric for the real router classifier (Phase 3). CLAUDE.md §6 J + §7 D11. |
 
 ---
 
