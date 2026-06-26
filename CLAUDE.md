@@ -287,6 +287,38 @@ D9 — cache tokens ignored in cost          DEFERRED 2026-06-24
   What it is: prompt caching is not used; cache_creation_input_tokens and
     cache_read_input_tokens are intentionally ignored in cost computation.
   Revisit when: if prompt caching is ever enabled.
+
+D10 — how user skills are delivered across strategies  DECIDED 2026-06-26
+  What it is: user skills are user-scoped and strategy-agnostic (cross-strategy)
+    — keyed by user_id, never by strategy (builds on decision E). The
+    store/registry are shared; any strategy resolves the same user skills.
+    DELIVERY differs by strategy, and that difference is the defining line
+    between fast and react/deep:
+      - fast = skills are ALWAYS-ON: composed into the single system prompt
+        (exactly what is built today). Fast is one pure-reasoning call with no
+        moment to pull skills on demand — it injects the user's skills always-on
+        and the model uses what is relevant. Fast is intentionally tool-less.
+      - react / deep agent = user skills are pulled ON DEMAND by the agent
+        itself, via a skill tool (list available user skills / read a skill body)
+        backed by the registry accessors that already exist (user_skills(user_id)
+        + the per-tier accessors). Relevance can only be known once the model
+        engages the request (and in the deep agent it emerges mid-execution), so
+        the agent pulls as the need surfaces rather than anything pre-selecting.
+        These loads are tool calls, so they are recorded in the trace's
+        tool_calls block — the "which user skills were used, and when" audit
+        comes for free, with no schema change.
+      - org + strategy tiers are ALWAYS code-injected, unconditionally — never
+        the agent's choice. Org conventions/guardrails and the strategy's own
+        instructions must always apply; only the user tier is agent-pulled
+        (in react/deep) or always-on (in fast).
+      - NO pre-dispatch / router-level skill selector. The router stays
+        skill-blind and dumb (it classifies work-shape, not skill relevance);
+        pre-selecting skills before the model engages the request was considered
+        and rejected.
+  Revisit when: nothing to build now — today's fast always-on composition is
+    unchanged and correct. The skill tool (and on-demand delivery) is additive
+    and lands when react/deep are built (Phase 3+). Revisit when building the
+    second strategy.
 ```
 
 ---

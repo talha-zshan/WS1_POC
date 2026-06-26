@@ -575,6 +575,7 @@ ARCHITECTURE.md     full — you are about to finalise this; read it critically.
 | 2026-06-24 | F RESOLVED: milestone 2b split into Stage 1 (dev-controlled tiers: fragment loader, composer, registry, local store, wire FastStrategy) and Stage 2 (user-skill ingestion write-path helper, additive, zero read-path change). | Reduces scope risk; Stage 1 delivers full three-tier composition; Stage 2 is independently verifiable. CLAUDE.md §6. |
 | 2026-06-24 | G RESOLVED: 2b populates the existing FROZEN skills_resolved block — no schema change needed. | SkillRef, SkillsResolved, TraceBuilder.set_skills_resolved + finalise wiring already built in 2a. 2b fills them in. |
 | 2026-06-24 | H RESOLVED: doc reconciliation — PRD §11.2/§11.3 + ARCHITECTURE §10 updated Bitbucket→LOCAL (superseded by decision A); TRACE_SCHEMA.md prose corrected "team"→"user" (prose-only, freeze intact, human-authorised). | Keeps written docs consistent with locked decisions and the frozen JSON keys (user_skills). |
+| 2026-06-26 | D10 DECIDED: user-skill delivery differs by strategy. Fast = always-on (composed into system prompt). React/deep = on-demand via a skill tool (agent pulls user skills as needed; loads are trace tool_calls — audit for free). Org + strategy tiers always code-injected unconditionally. No router-level skill selector. Nothing to build now; skill tool lands at Phase 3+. | Defines the fast vs react/deep delivery split for user skills. CLAUDE.md §7 D10. |
 
 ---
 
