@@ -11,8 +11,10 @@ from __future__ import annotations
 from typing import Any
 
 from chatbot.tools.interface import AccessMode
+from chatbot.tracing.schema import ExternalDataAccess
 
 _NAME = "jira_search_issues"
+_SYSTEM = "jira"
 
 # Fixed sample results — this is a stub, not a real backend.
 _CANNED_ISSUES: tuple[dict[str, str], ...] = (
@@ -46,6 +48,14 @@ class JiraSearchIssuesStub:
         return AccessMode.READ
 
     @property
+    def tool_type(self) -> str:
+        return "mcp"
+
+    @property
+    def source(self) -> str:
+        return _SYSTEM
+
+    @property
     def input_schema(self) -> dict[str, Any]:
         return {
             "type": "object",
@@ -70,3 +80,18 @@ class JiraSearchIssuesStub:
             "total": len(_CANNED_ISSUES),
             "stub": True,
         }
+
+    def describe_access(
+        self, *, params: dict[str, Any], result: dict[str, Any], at: str
+    ) -> ExternalDataAccess:
+        """Describe this read for the trace's external_data_access block."""
+        issues = result.get("issues", [])
+        records = len(issues) if isinstance(issues, list) else 0
+        return ExternalDataAccess(
+            system=_SYSTEM,
+            access_mode=self.access_mode.value,
+            scope=str(params.get("jql", "")),
+            records_accessed=records,
+            data_classification="internal",
+            at=at,
+        )

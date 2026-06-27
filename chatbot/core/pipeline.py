@@ -264,13 +264,15 @@ def build_pipeline(
     (Decision A).
     """
     from chatbot.core.conversation_store import ConversationStore
-    from chatbot.core.registries import StrategyRegistry
+    from chatbot.core.registries import StrategyRegistry, ToolRegistry
     from chatbot.models.client import AnthropicLLMClient
     from chatbot.models.pricing import Pricing as _Pricing
     from chatbot.models.resolver import ModelResolver as _ModelResolver
     from chatbot.skills.registry import SkillRegistry as _SkillRegistry
     from chatbot.skills.store_interface import LocalSkillStore
     from chatbot.strategies.fast.strategy import FastStrategy
+    from chatbot.strategies.react.strategy import ReactStrategy
+    from chatbot.tools.jira_stub import JiraSearchIssuesStub
 
     resolver = model_resolver or _ModelResolver.from_file()
     price_table = pricing or _Pricing.from_file()
@@ -279,6 +281,9 @@ def build_pipeline(
         LocalSkillStore(settings.user_skills_dir)
     )
 
+    tools = ToolRegistry()
+    tools.register(JiraSearchIssuesStub())
+
     registry = StrategyRegistry()
     registry.register(
         FastStrategy(
@@ -286,6 +291,15 @@ def build_pipeline(
             model_resolver=resolver,
             pricing=price_table,
             skill_registry=skills,
+        )
+    )
+    registry.register(
+        ReactStrategy(
+            llm_client=client,
+            model_resolver=resolver,
+            pricing=price_table,
+            skill_registry=skills,
+            tool_registry=tools,
         )
     )
     return Pipeline(

@@ -64,3 +64,13 @@ class SkillRegistry:
             self.org_skills(),
             self.user_skills(user_id),
         )
+
+    def resolve_always_on(self, strategy: str) -> tuple[str, SkillsResolved]:
+        """Compose only the always-on tiers (strategy + org).
+
+        react/deep pull user skills on demand via the skill tool (D10), so the
+        user tier is intentionally empty here — ``user_skills`` in the resulting
+        ``SkillsResolved`` is ``()``. Fast, by contrast, uses :meth:`resolve` to
+        inject all three tiers always-on.
+        """
+        return compose(self.strategy_skills(strategy), self.org_skills(), ())

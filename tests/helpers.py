@@ -10,11 +10,14 @@ from collections import deque
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from chatbot.core.registries import ToolRegistry
 from chatbot.models.client import LLMClient, LLMResult, LLMToolResult
 from chatbot.models.pricing import Pricing
 from chatbot.models.resolver import ModelResolver
 from chatbot.skills.registry import SkillRegistry
 from chatbot.strategies.fast.strategy import FastStrategy
+from chatbot.strategies.react.strategy import ReactStrategy
+from chatbot.tools.jira_stub import JiraSearchIssuesStub
 from chatbot.tracing.schema import Principal
 from chatbot.tracing.trace import TraceBuilder
 
@@ -123,6 +126,30 @@ def build_fast_strategy(llm_client: LLMClient | None = None) -> FastStrategy:
         model_resolver=ModelResolver.from_file(),
         pricing=Pricing.from_file(),
         skill_registry=build_skill_registry(),
+    )
+
+
+def build_tool_registry() -> ToolRegistry:
+    """A tool registry holding the POC's external tools (the Jira stub)."""
+    registry = ToolRegistry()
+    registry.register(JiraSearchIssuesStub())
+    return registry
+
+
+def build_react_strategy(
+    llm_client: LLMClient | None = None,
+    *,
+    tool_registry: ToolRegistry | None = None,
+    step_limit: int = 10,
+) -> ReactStrategy:
+    """A ReactStrategy wired to a fake client + real config-driven deps."""
+    return ReactStrategy(
+        llm_client=llm_client or FakeLLMClient(),
+        model_resolver=ModelResolver.from_file(),
+        pricing=Pricing.from_file(),
+        skill_registry=build_skill_registry(),
+        tool_registry=tool_registry or build_tool_registry(),
+        step_limit=step_limit,
     )
 
 

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 from enum import Enum
-from typing import Any, Protocol
+from typing import Any, Protocol, runtime_checkable
+
+from chatbot.tracing.schema import ExternalDataAccess
 
 
 class AccessMode(Enum):
@@ -23,4 +25,26 @@ class Tool(Protocol):
     @property
     def access_mode(self) -> AccessMode: ...
 
+    # Trace metadata: what the trace's tool_calls block records for this tool.
+    @property
+    def tool_type(self) -> str: ...
+
+    @property
+    def source(self) -> str: ...
+
     def call(self, params: dict[str, Any]) -> dict[str, Any]: ...
+
+
+@runtime_checkable
+class ExternalDataTool(Protocol):
+    """A Tool that reads from an external system.
+
+    The react loop records an ``ExternalDataAccess`` for each such call so the
+    audit shows which system was touched and how much was read. Local tools (e.g.
+    the skill tool) do not implement this, so ``isinstance(tool, ExternalDataTool)``
+    is the loop's test for "should I also record external access?".
+    """
+
+    def describe_access(
+        self, *, params: dict[str, Any], result: dict[str, Any], at: str
+    ) -> ExternalDataAccess: ...

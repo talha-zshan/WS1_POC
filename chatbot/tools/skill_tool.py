@@ -54,6 +54,14 @@ class SkillTool:
         return AccessMode.READ
 
     @property
+    def tool_type(self) -> str:
+        return "builtin"
+
+    @property
+    def source(self) -> str:
+        return "user_skills"
+
+    @property
     def input_schema(self) -> dict[str, Any]:
         return {
             "type": "object",
