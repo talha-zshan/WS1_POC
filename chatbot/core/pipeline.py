@@ -32,13 +32,12 @@ from chatbot.tracing.formatting import summarise
 from chatbot.tracing.hashing import hash_text
 from chatbot.tracing.schema import (
     Attachment,
-    Cost,
     Outcome,
     Principal,
     Routing,
 )
 from chatbot.tracing.store import TraceStore
-from chatbot.tracing.trace import TraceBuilder, now_iso
+from chatbot.tracing.trace import TraceBuilder, now_iso, zero_cost
 
 if TYPE_CHECKING:
     from chatbot.models.client import LLMClient
@@ -106,7 +105,7 @@ class Pipeline:
             channel=channel,
         )
 
-        builder.set_cost(_zero_cost())  # default; a strategy may override later
+        builder.set_cost(zero_cost())  # default; a strategy may override later
 
         response = _ERROR_RESPONSE
         try:
@@ -343,13 +342,3 @@ def _safe_error(exc: Exception) -> str:
     can never leak a credential into the on-disk audit record.
     """
     return _SECRET_PATTERN.sub("<redacted>", f"{type(exc).__name__}: {exc}")
-
-
-def _zero_cost() -> Cost:
-    return Cost(
-        total_input_tokens=0,
-        total_output_tokens=0,
-        estimated_cost_usd=0.0,
-        pricing_table_version=None,
-        model_breakdown=(),
-    )

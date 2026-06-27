@@ -32,6 +32,7 @@ from chatbot.tracing.schema import (
     ExternalDataAccess,
     Integrity,
     LLMCall,
+    ModelBreakdown,
     Outcome,
     Plan,
     Principal,
@@ -61,6 +62,63 @@ def _duration_ms(start: str, end: str) -> int | None:
     except ValueError:
         return None
     return int((ended - started).total_seconds() * 1000)
+
+
+def zero_cost() -> Cost:
+    """A zero-token, no-version baseline Cost.
+
+    The canonical empty cost: seeded by the pipeline before dispatch and used by
+    :meth:`TraceBuilder.add_cost` as the accumulation baseline for the first
+    call. Defined here because the tracing layer owns the ``Cost`` shape.
+    """
+    return Cost(
+        total_input_tokens=0,
+        total_output_tokens=0,
+        estimated_cost_usd=0.0,
+        pricing_table_version=None,
+        model_breakdown=(),
+    )
+
+
+def _merge_cost(existing: Cost, incoming: Cost) -> Cost:
+    """Sum two costs, collapsing the model_breakdown to one entry per model.
+
+    ``pricing_table_version``: the incoming version is adopted. All costs within
+    one request are expected to come from a single pricing table, so a genuine
+    mismatch (both versions present and different) is a config/wiring bug and
+    raises rather than silently mis-attributing tokens to the wrong table. A
+    ``None`` baseline (the zero-cost seed) is not a mismatch.
+    """
+    if (
+        existing.pricing_table_version is not None
+        and incoming.pricing_table_version is not None
+        and existing.pricing_table_version != incoming.pricing_table_version
+    ):
+        raise ValueError(
+            "pricing_table_version mismatch in add_cost: "
+            f"{existing.pricing_table_version!r} vs "
+            f"{incoming.pricing_table_version!r}"
+        )
+    breakdown: dict[str, ModelBreakdown] = {}
+    for entry in (*existing.model_breakdown, *incoming.model_breakdown):
+        prev = breakdown.get(entry.model)
+        if prev is None:
+            breakdown[entry.model] = entry
+        else:
+            breakdown[entry.model] = ModelBreakdown(
+                model=entry.model,
+                input_tokens=prev.input_tokens + entry.input_tokens,
+                output_tokens=prev.output_tokens + entry.output_tokens,
+            )
+    return Cost(
+        total_input_tokens=existing.total_input_tokens + incoming.total_input_tokens,
+        total_output_tokens=existing.total_output_tokens + incoming.total_output_tokens,
+        estimated_cost_usd=round(
+            existing.estimated_cost_usd + incoming.estimated_cost_usd, 6
+        ),
+        pricing_table_version=incoming.pricing_table_version,
+        model_breakdown=tuple(breakdown.values()),
+    )
 
 
 def _default_environment() -> Environment:
@@ -165,6 +223,21 @@ class TraceBuilder:
 
     def set_cost(self, cost: Cost) -> None:
         self._cost = cost
+
+    def add_cost(self, cost: Cost) -> None:
+        """Accumulate one LLM call's cost into the running total (D6).
+
+        ``set_cost`` is last-writer-wins — correct for the single-call fast path.
+        Multi-call strategies (react, deep) instead call ``add_cost`` once per
+        LLM call: token totals and USD are summed, and ``model_breakdown`` is
+        merged so each model keeps exactly one entry with its summed tokens.
+        The first call accumulates onto a :func:`zero_cost` baseline so rounding
+        and the version policy apply uniformly whether or not the pipeline
+        pre-seeded a baseline — the method is self-contained. The incoming
+        ``Cost`` is never mutated; a new ``Cost`` is built each time.
+        """
+        baseline = self._cost if self._cost is not None else zero_cost()
+        self._cost = _merge_cost(baseline, cost)
 
     def set_environment(self, environment: Environment) -> None:
         self._environment = environment

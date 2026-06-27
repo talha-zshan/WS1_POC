@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 
+import pytest
+
 from chatbot.tracing.hashing import hash_text
 from chatbot.tracing.schema import (
     SCHEMA_VERSION,
@@ -28,7 +30,7 @@ from chatbot.tracing.schema import (
     Trace,
     ValidationCheckpoint,
 )
-from chatbot.tracing.trace import TraceBuilder, now_iso
+from chatbot.tracing.trace import TraceBuilder, now_iso, zero_cost
 
 
 def _principal() -> Principal:
@@ -494,3 +496,161 @@ def test_record_llm_call_with_blob_appears_in_finalised_trace() -> None:
     assert call.temperature == 0.0
     assert call.output_summary == "answered"
     assert call.output_ref == "blobs/trace-final/llm-1-output.json"
+
+
+# --- add_cost: multi-call cost accumulation (D6) -----------------------
+
+
+def _cost(
+    *,
+    model: str,
+    input_tokens: int,
+    output_tokens: int,
+    usd: float,
+    version: str = "2026-06",
+) -> Cost:
+    return Cost(
+        total_input_tokens=input_tokens,
+        total_output_tokens=output_tokens,
+        estimated_cost_usd=usd,
+        pricing_table_version=version,
+        model_breakdown=(
+            ModelBreakdown(
+                model=model, input_tokens=input_tokens, output_tokens=output_tokens
+            ),
+        ),
+    )
+
+
+def test_add_cost_on_empty_builder_sets_the_cost() -> None:
+    builder = _start()
+    builder.add_cost(_cost(model="m-a", input_tokens=10, output_tokens=5, usd=0.001))
+
+    trace = builder.finalise()
+    assert trace.cost is not None
+    assert trace.cost.total_input_tokens == 10
+    assert trace.cost.total_output_tokens == 5
+    assert trace.cost.estimated_cost_usd == 0.001
+    assert trace.cost.model_breakdown == (
+        ModelBreakdown(model="m-a", input_tokens=10, output_tokens=5),
+    )
+
+
+def test_add_cost_sums_totals_and_usd_across_calls() -> None:
+    builder = _start()
+    builder.add_cost(_cost(model="m-a", input_tokens=10, output_tokens=5, usd=0.001))
+    builder.add_cost(_cost(model="m-a", input_tokens=20, output_tokens=7, usd=0.002))
+
+    trace = builder.finalise()
+    assert trace.cost is not None
+    assert trace.cost.total_input_tokens == 30
+    assert trace.cost.total_output_tokens == 12
+    assert trace.cost.estimated_cost_usd == 0.003
+
+
+def test_add_cost_merges_repeated_model_into_one_breakdown_entry() -> None:
+    builder = _start()
+    builder.add_cost(_cost(model="m-a", input_tokens=10, output_tokens=5, usd=0.001))
+    builder.add_cost(_cost(model="m-a", input_tokens=20, output_tokens=7, usd=0.002))
+
+    trace = builder.finalise()
+    assert trace.cost is not None
+    assert trace.cost.model_breakdown == (
+        ModelBreakdown(model="m-a", input_tokens=30, output_tokens=12),
+    )
+
+
+def test_add_cost_keeps_distinct_models_as_separate_entries() -> None:
+    builder = _start()
+    builder.add_cost(_cost(model="m-a", input_tokens=10, output_tokens=5, usd=0.001))
+    builder.add_cost(_cost(model="m-b", input_tokens=4, output_tokens=2, usd=0.0005))
+
+    trace = builder.finalise()
+    assert trace.cost is not None
+    # insertion order preserved: first-seen model first
+    assert trace.cost.model_breakdown == (
+        ModelBreakdown(model="m-a", input_tokens=10, output_tokens=5),
+        ModelBreakdown(model="m-b", input_tokens=4, output_tokens=2),
+    )
+
+
+def test_add_cost_accumulates_on_top_of_a_zero_baseline() -> None:
+    # The pipeline seeds set_cost(zero) before dispatch; add_cost must build on it.
+    builder = _start()
+    builder.set_cost(
+        Cost(
+            total_input_tokens=0,
+            total_output_tokens=0,
+            estimated_cost_usd=0.0,
+            pricing_table_version="2026-06",
+            model_breakdown=(),
+        )
+    )
+    builder.add_cost(_cost(model="m-a", input_tokens=10, output_tokens=5, usd=0.001))
+
+    trace = builder.finalise()
+    assert trace.cost is not None
+    assert trace.cost.total_input_tokens == 10
+    assert trace.cost.model_breakdown == (
+        ModelBreakdown(model="m-a", input_tokens=10, output_tokens=5),
+    )
+
+
+def test_add_cost_chains_three_or_more_calls() -> None:
+    # react/deep make many calls per request — verify (A+B)+C chains correctly.
+    builder = _start()
+    builder.add_cost(_cost(model="m-a", input_tokens=10, output_tokens=5, usd=0.001))
+    builder.add_cost(_cost(model="m-b", input_tokens=4, output_tokens=2, usd=0.0005))
+    builder.add_cost(_cost(model="m-a", input_tokens=6, output_tokens=3, usd=0.0006))
+
+    trace = builder.finalise()
+    assert trace.cost is not None
+    assert trace.cost.total_input_tokens == 20
+    assert trace.cost.total_output_tokens == 10
+    assert trace.cost.estimated_cost_usd == 0.0021
+    assert trace.cost.model_breakdown == (
+        ModelBreakdown(model="m-a", input_tokens=16, output_tokens=8),
+        ModelBreakdown(model="m-b", input_tokens=4, output_tokens=2),
+    )
+
+
+def test_add_cost_adopts_the_incoming_pricing_table_version_over_a_none_baseline() -> (
+    None
+):
+    # The zero-cost seed carries version None; the first real cost's version wins.
+    builder = _start()
+    builder.set_cost(zero_cost())
+    builder.add_cost(
+        _cost(model="m-a", input_tokens=10, output_tokens=5, usd=0.001, version="v-9")
+    )
+
+    trace = builder.finalise()
+    assert trace.cost is not None
+    assert trace.cost.pricing_table_version == "v-9"
+
+
+def test_add_cost_raises_on_a_genuine_pricing_table_version_mismatch() -> None:
+    # Two priced costs from different tables in one request is a wiring bug.
+    builder = _start()
+    builder.add_cost(
+        _cost(model="m-a", input_tokens=10, output_tokens=5, usd=0.001, version="v-1")
+    )
+    with pytest.raises(ValueError, match="pricing_table_version mismatch"):
+        builder.add_cost(
+            _cost(
+                model="m-a", input_tokens=1, output_tokens=1, usd=0.0001, version="v-2"
+            )
+        )
+
+
+def test_add_cost_returns_a_distinct_cost_object_not_an_input() -> None:
+    builder = _start()
+    first = _cost(model="m-a", input_tokens=10, output_tokens=5, usd=0.001)
+    second = _cost(model="m-a", input_tokens=20, output_tokens=7, usd=0.002)
+    builder.add_cost(first)
+    builder.add_cost(second)
+
+    trace = builder.finalise()
+    # the accumulated cost is a fresh object, never an input held by reference
+    assert trace.cost is not first
+    assert trace.cost is not second

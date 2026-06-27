@@ -80,8 +80,10 @@ class FastStrategy:
             output_content={"response": result.text},
         )
         # Price by the model we configured (resolver id is the pricing-table key),
-        # not the API-echoed id which may carry a date suffix.
-        context.trace.set_cost(
+        # not the API-echoed id which may carry a date suffix. add_cost (not
+        # set_cost) so the single fast call accumulates onto the pipeline's
+        # zero-cost baseline — the same accumulator react/deep use (D6).
+        context.trace.add_cost(
             self._pricing.cost_for(
                 model.model_id, result.input_tokens, result.output_tokens
             )
