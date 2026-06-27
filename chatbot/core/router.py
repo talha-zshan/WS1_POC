@@ -14,6 +14,7 @@ from dataclasses import dataclass
 
 from chatbot.core.conversation import Conversation
 from chatbot.core.state import ConversationState
+from chatbot.tracing.schema import RoutingAlternative
 
 _DEFAULT_STRATEGY = "fast"
 
@@ -26,6 +27,21 @@ class RouteDecision:
     method: str
     is_continuation: bool
     pending_plan_id: str | None
+    # Classifier/routing detail for the trace's Routing block (Block 3e/3f). All
+    # default so the pre-classifier construction sites (busy / continuation /
+    # stub) need no change (F1).
+    confidence: float = 1.0
+    classifier_model: str | None = None
+    classifier_input_tokens: int = 0
+    classifier_output_tokens: int = 0
+    deterministic_override: str | None = None
+    low_confidence_action: str | None = None
+    alternatives: tuple[RoutingAlternative, ...] = ()
+    # The authoritative label of this decision for the audit (e.g. "fast",
+    # "react", "deep", "clarification"). When None the trace falls back to
+    # strategy_name. Lets a non-dispatching decision (deep "under construction",
+    # clarification) still record what was decided (F2).
+    route_label: str | None = None
 
 
 class Router:
