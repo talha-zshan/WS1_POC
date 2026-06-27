@@ -6,10 +6,11 @@ exercised by the manual demo / a key-gated integration test, not here.
 """
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from chatbot.models.client import LLMClient, LLMResult
+from chatbot.models.client import LLMClient, LLMResult, LLMToolResult
 from chatbot.models.pricing import Pricing
 from chatbot.models.resolver import ModelResolver
 from chatbot.skills.registry import SkillRegistry
@@ -31,6 +32,7 @@ class FakeLLMClient:
         output_tokens: int = 8,
         stop_reason: str = "end_turn",
         model_override: str | None = None,
+        tool_turns: Sequence[LLMToolResult] | None = None,
     ) -> None:
         self._text = text
         self._input_tokens = input_tokens
@@ -39,7 +41,15 @@ class FakeLLMClient:
         # When set, simulate the API echoing a different id than requested
         # (e.g. a dated variant), to prove cost is priced by the resolver id.
         self._model_override = model_override
+        # A scripted sequence of tool-enabled turns: each complete_with_tools
+        # call pops the next. None -> a single answer with no tools. Once scripted
+        # and drained, a further call raises (an over-calling loop must not pass
+        # silently — that is exactly the react step-cap bug we want to catch).
+        self._tool_turns: deque[LLMToolResult] | None = (
+            deque(tool_turns) if tool_turns is not None else None
+        )
         self.calls: list[dict[str, Any]] = []
+        self.tool_calls: list[dict[str, Any]] = []
 
     def complete(
         self,
@@ -54,6 +64,40 @@ class FakeLLMClient:
         )
         return LLMResult(
             text=self._text,
+            model=self._model_override or model,
+            input_tokens=self._input_tokens,
+            output_tokens=self._output_tokens,
+            stop_reason=self._stop_reason,
+            latency_ms=1,
+        )
+
+    def complete_with_tools(
+        self,
+        *,
+        model: str,
+        messages: Sequence[Mapping[str, Any]],
+        tools: Sequence[Mapping[str, Any]],
+        system: str | None = None,
+        max_tokens: int = 16000,
+    ) -> LLMToolResult:
+        self.tool_calls.append(
+            {
+                "model": model,
+                "messages": list(messages),
+                "tools": list(tools),
+                "system": system,
+            }
+        )
+        if self._tool_turns is not None:
+            if not self._tool_turns:
+                raise RuntimeError(
+                    "FakeLLMClient: scripted tool_turns exhausted — "
+                    "unexpected complete_with_tools call"
+                )
+            return self._tool_turns.popleft()
+        return LLMToolResult(
+            text=self._text,
+            tool_uses=(),
             model=self._model_override or model,
             input_tokens=self._input_tokens,
             output_tokens=self._output_tokens,
