@@ -15,6 +15,9 @@ class Tool(Protocol):
     def name(self) -> str: ...
 
     @property
+    def description(self) -> str: ...
+
+    @property
     def input_schema(self) -> dict[str, Any]: ...
 
     @property

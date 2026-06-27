@@ -654,3 +654,91 @@ def test_add_cost_returns_a_distinct_cost_object_not_an_input() -> None:
     # the accumulated cost is a fresh object, never an input held by reference
     assert trace.cost is not first
     assert trace.cost is not second
+
+
+# --- record_tool_call write-guard (TRACE_SCHEMA invariant / D4(1)) -------
+
+
+def _tool_call(access_mode: str) -> ToolCall:
+    return ToolCall(
+        ref="tool-1",
+        tool="x",
+        tool_type="builtin",
+        source="local",
+        access_mode=access_mode,
+        input_params={},
+        input_validated=True,
+        schema_version=None,
+        result_status="success",
+        result_summary="ok",
+        result_ref=None,
+        error=None,
+        latency_ms=1,
+        hooks_fired=(),
+        invoked_by_agent="react",
+        step_id=None,
+        at="t1",
+    )
+
+
+def test_record_tool_call_rejects_write_access_mode() -> None:
+    builder = _start()
+    with pytest.raises(ValueError, match="write"):
+        builder.record_tool_call(_tool_call("write"))
+
+
+def test_record_tool_call_does_not_record_a_rejected_write_call() -> None:
+    builder = _start()
+    with pytest.raises(ValueError):
+        builder.record_tool_call(_tool_call("write"))
+    trace = builder.finalise()
+    assert trace.tool_calls == ()
+
+
+def test_record_tool_call_rejects_write_case_insensitively() -> None:
+    # the guard is the sole enforcement point — casing must not slip through
+    builder = _start()
+    for mode in ("WRITE", "Write"):
+        with pytest.raises(ValueError, match="write"):
+            builder.record_tool_call(_tool_call(mode))
+
+
+def test_record_tool_call_accepts_read_access_mode() -> None:
+    builder = _start()
+    builder.record_tool_call(_tool_call("read"))
+    trace = builder.finalise()
+    assert len(trace.tool_calls) == 1
+    assert trace.tool_calls[0].access_mode == "read"
+
+
+def test_record_tool_call_accepts_execute_and_generate_access_modes() -> None:
+    # read/execute/generate are all valid; only write is forbidden
+    builder = _start()
+    builder.record_tool_call(_tool_call("execute"))
+    builder.record_tool_call(_tool_call("generate"))
+    trace = builder.finalise()
+    assert [c.access_mode for c in trace.tool_calls] == ["execute", "generate"]
+
+
+def _external_access(access_mode: str) -> ExternalDataAccess:
+    return ExternalDataAccess(
+        system="jira",
+        access_mode=access_mode,
+        scope="project:FOO",
+        records_accessed=1,
+        data_classification="internal",
+        at="t1",
+    )
+
+
+def test_record_external_data_access_rejects_write() -> None:
+    builder = _start()
+    with pytest.raises(ValueError, match="write"):
+        builder.record_external_data_access(_external_access("write"))
+
+
+def test_record_external_data_access_accepts_read() -> None:
+    builder = _start()
+    builder.record_external_data_access(_external_access("read"))
+    trace = builder.finalise()
+    assert len(trace.external_data_access) == 1

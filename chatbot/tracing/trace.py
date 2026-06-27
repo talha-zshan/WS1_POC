@@ -306,12 +306,31 @@ class TraceBuilder:
         return ref
 
     def record_tool_call(self, call: ToolCall) -> None:
+        # WS1 changes nothing real: a tool_call may only read/execute/generate,
+        # never write (TRACE_SCHEMA invariant / D4(1)). The AccessMode enum has
+        # no WRITE member, but ToolCall.access_mode is a bare str, so this is the
+        # boundary that actually enforces it. Compare case-insensitively — this
+        # guard is the sole enforcement point, so "WRITE"/"Write" must not slip.
+        if call.access_mode.lower() == "write":
+            raise ValueError(
+                "tool_calls must never record access_mode='write' — "
+                "WS1 changes nothing real (TRACE_SCHEMA invariant)"
+            )
         self._tool_calls.append(call)
 
     def record_execution_event(self, event: ExecutionEvent) -> None:
         self._execution_events.append(event)
 
     def record_external_data_access(self, access: ExternalDataAccess) -> None:
+        # Same invariant as record_tool_call: access_mode in external_data_access
+        # is never "write" in WS1 (TRACE_SCHEMA invariant 3 covers both blocks).
+        # react records external access when a data tool fires, so this guard is
+        # load-bearing from Phase 3 on.
+        if access.access_mode.lower() == "write":
+            raise ValueError(
+                "external_data_access must never record access_mode='write' — "
+                "WS1 changes nothing real (TRACE_SCHEMA invariant)"
+            )
         self._external_data_access.append(access)
 
     def record_agent_invocation(self, invocation: AgentInvocation) -> None:
