@@ -30,12 +30,13 @@ These principles explain *why* the schema is shaped the way it is. Preserve them
 
 ## 2. Access modes (used throughout the schema)
 
-Three mutually exclusive modes. This vocabulary spans WS1 (advisory) and WS2 (acting).
+Four mutually exclusive modes. This vocabulary spans WS1 (advisory) and WS2 (acting).
 
 | Mode | Meaning | Worst case | WS1 uses it? |
 |------|---------|-----------|--------------|
 | `read` | Observes external state (Jira, Confluence, repo, files, external API). Changes nothing. | The system saw data it shouldn't have. | **Yes** |
 | `execute` | Runs code in an isolated, network-less sandbox to gather information. Changes nothing in any real system. | Code misbehaved inside the sealed sandbox. | **Yes** |
+| `generate` | Invokes a model or content-generation capability via a tool. Produces output but changes nothing in any external system. | Generated content diverges from intent or violates policy. | **Yes** |
 | `write` | Changes a real system (commit, create ticket, open PR). | The system changed the wrong thing in a real system. | **No — WS2 only** |
 
 `execute` is deliberately distinct from `write`: nothing in a real system changes (the sandbox repo is a disposable copy), so it is not a write; but arbitrary code runs, which a read never does, so it is not a read. A reviewer evaluates each differently.
@@ -362,7 +363,7 @@ Three mutually exclusive modes. This vocabulary spans WS1 (advisory) and WS2 (ac
 
 **`llm_calls`** — every model call: which agent made it, which model, `model_source` (`system_default` / `strategy` / `agent_override`), prompt and message hashes, stop reason, tokens, latency, temperature. Full content in the referenced blob.
 
-**`tool_calls`** — every tool execution: tool name, `tool_type` (`mcp` / `external_api` / `builtin`), `source`, `access_mode` (always `read` in WS1), validated params, result status/summary, hooks fired, which agent and step invoked it. Full result in the referenced blob.
+**`tool_calls`** — every tool execution: tool name, `tool_type` (`mcp` / `external_api` / `builtin`), `source`, `access_mode` (never `write` in WS1), validated params, result status/summary, hooks fired, which agent and step invoked it. Full result in the referenced blob.
 
 **`execution_events`** — every sandboxed code execution: which agent, which step, which `iteration` (for capped fix-and-verify loops, each attempt is a separate event), the sandbox id/image, resource limits (note `network: none`), the command, exit code, `outcome` (`completed_with_failures` is a *success* of the step — it ran and reported; only `could_not_run` is a step failure), output hashes, duration. `access_mode` is always `execute`. The limits and `network: none` are what make a security reviewer comfortable.
 
