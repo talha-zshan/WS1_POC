@@ -10,17 +10,16 @@
 ## 1. Current state
 
 ```
-PHASE:          2 — Fast path
-STATUS:         IN_PROGRESS (milestone 2b COMPLETE — Stage 1 + Stage 2 done;
-                157 tests/98% cov/ruff/mypy clean; awaiting human confirmation
-                to close Phase 2)
-WORKING ON:     nothing in progress
-NEXT STEP:      await human confirmation that Phase 2 is complete.
-                Do not self-promote to Phase 3.
+PHASE:          4 — Deep agent core
+STATUS:         NOT_STARTED (Phase 3 closed 2026-06-29; planning Phase 4 next)
+WORKING ON:     nothing in progress (about to plan Phase 4)
+NEXT STEP:      do the Phase 4 PHASE-START read + produce an implementation
+                plan, then build PRD steps 18-23 (sandbox, code generator,
+                plan store, specialists, lead, plan validation).
 BLOCKED ON:     nothing
 NOTE:           TRACE_SCHEMA.md is FROZEN (2026-06-22). Do not modify
                 without explicit human decision.
-PHASE DETAIL:   → read PHASE_PLAN.md § "Phase 2 — Fast path"
+PHASE DETAIL:   → read PHASE_PLAN.md § "Phase 4 — Deep agent core"
 ```
 
 ---
@@ -30,9 +29,9 @@ PHASE DETAIL:   → read PHASE_PLAN.md § "Phase 2 — Fast path"
 ```
 0  freeze & scaffold     COMPLETE
 1  the spine             COMPLETE
-2  fast path             IN_PROGRESS   <- CURRENT (2a done, 2b next)
-3  react path            NOT_STARTED
-4  deep agent core       NOT_STARTED
+2  fast path             COMPLETE
+3  react path            COMPLETE
+4  deep agent core       IN_PROGRESS   <- CURRENT
 5  deep agent depth      NOT_STARTED
 6  journeys & polish     NOT_STARTED
 ```

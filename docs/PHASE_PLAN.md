@@ -44,9 +44,9 @@ against a known-good baseline.
 |-------|--------|-------|
 | 0 — Freeze & scaffold | COMPLETE | Schema frozen 2026-06-22; scaffold in place |
 | 1 — The spine | COMPLETE | Spine done end to end; 87 tests, 100% cov; human-confirmed 2026-06-23 |
-| 2 — Fast path | IN_PROGRESS | Milestone 2a done; milestone 2b COMPLETE (Stage 1: three-tier read path; Stage 2: user-skill ingest write path; 157 tests/98% cov); awaiting human confirmation to close phase |
-| 3 — ReAct path | COMPLETE (awaiting human confirmation) | Router + react done; 233 tests/98% cov; python-reviewer + ws1-invariants clean |
-| 4 — Deep agent core | NOT_STARTED | |
+| 2 — Fast path | COMPLETE | Milestone 2a + 2b done (three-tier skills, user-skill ingest, 157 tests/98% cov); human-confirmed 2026-06-29 |
+| 3 — ReAct path | COMPLETE | Router classifier + react done; 233 tests/98% cov; H3/H4 frozen-doc reconciliation done; human-confirmed 2026-06-29 |
+| 4 — Deep agent core | IN_PROGRESS | Planning phase (2026-06-29) |
 | 5 — Deep agent depth | NOT_STARTED | |
 | 6 — Journeys & polish | NOT_STARTED | |
 
@@ -347,7 +347,7 @@ Stage 2 — COMPLETE:
 **Goal:** a tool-using question works end to end. Real Haiku router classifier and
 a ReAct loop with tool recording proven.
 
-**Status:** COMPLETE (awaiting human confirmation — 2026-06-28)
+**Status:** COMPLETE — human-confirmed 2026-06-29
 
 **PRD build-order steps covered:** real router classifier (Decision J), tool
 interface + registry + POC tools, ReAct loop with hard step cap, pipeline wiring
@@ -429,7 +429,7 @@ ARCHITECTURE.md     full — understand the fast path you're building on top of
 **Done:** all blocks 3a–3g.
 **Working:** —
 **Broken / in progress:** —
-**Next step:** await human confirmation to close Phase 3. Do not self-promote to Phase 4.
+**Next step:** Phase 3 CLOSED — human confirmed complete 2026-06-29 (router classifier + react, 3a–3g, 233 tests, H3/H4 frozen-doc reconciliation done). Phase 4 is the current phase.
 
 ---
 
@@ -438,7 +438,7 @@ ARCHITECTURE.md     full — understand the fast path you're building on top of
 **Goal:** a multi-step request plans, confirms, executes, synthesises —
 free-planned, happy path only. This is the hardest phase.
 
-**Status:** NOT_STARTED
+**Status:** IN_PROGRESS (planning, 2026-06-29)
 
 **PRD build-order steps:** 18 (sandbox), 19 (code generator), 20 (plan store),
 21 (specialists), 22 (lead), 23 (plan validation)
@@ -484,7 +484,7 @@ ARCHITECTURE.md     full — understand the full built system you're adding into
 **Done:** —
 **Working:** —
 **Broken / in progress:** —
-**Next step:** blocked on Phase 3
+**Next step:** Phase 3 closed; Phase 4 ready to plan/start (2026-06-29).
 
 ---
 
@@ -650,6 +650,7 @@ ARCHITECTURE.md     full — you are about to finalise this; read it critically.
 | 2026-06-25 | 2 (post-2b) | Additive follow-on: remove_user_skill(*, name, user_id, store_root) -> bool added to chatbot/skills/ingest.py — mirrors add_user_skill, uses the shared user_skill_dir() containment guard (raises ValueError on empty or escaping user_id), deletes <store_root>/<user_id>/<name>.md, returns True if removed / False if absent. Write-path only; zero read-path change (the read path simply stops seeing the deleted fragment on the next request). demos/chat.py gained /remove-skill (alias /removeskill): lists the current user's skills numbered, removes the chosen one; offline, no LLM. 5 new unit tests in tests/unit/skills/test_ingest.py (removes existing → True + file gone; absent → False + unrelated skill untouched; end-to-end read path stops composing it; rejects escaping user_id; rejects empty user_id); ingest.py is 100% covered. Verification: 154 tests (was 149), 98% coverage, ruff clean, mypy strict clean. Phase 2 status unchanged; milestone 2b completeness unchanged; still awaiting human confirmation to close Phase 2. | Await human confirmation to close Phase 2 |
 | 2026-06-25 | 2 (2b rebuild + hardening) | Milestone 2b was rebuilt on this workstation to match the spec docs; ran python-reviewer + ws1-invariants; ws1-invariants all PASS; python-reviewer caught a CRITICAL path-traversal via skill `name` (frontmatter for add, caller arg for remove) — FIXED with is_valid_skill_name() validation at the parse boundary in fragment.py plus a remove-path guard in ingest.py, locked by 4 new tests (name-traversal on fragment + ingest add + ingest remove, and an intra-tier collision test on composer). Also fixed HIGHs: empty composition now sends system=None not ""; demo shares one SkillRegistry with the pipeline; frontmatter regex admits an empty block. Validated live with one real Anthropic call: a user skill composed into the system prompt, trace skills_resolved populated across all three tiers, system_prompt_hash == resolved_system_prompt_hash, actions_taken == []. 157 tests, 98% cov, ruff + mypy --strict clean. | Await human confirmation to close Phase 2 |
 | 2026-06-28 | 3 (3a–3g complete) | Built all of Phase 3: 3a add_cost accumulator (D6, 9 tests); 3b complete_with_tools + LLMToolResult + ToolUseBlock SDK normalisation (6 tests); 3c JiraSearchIssuesStub + SkillTool + TraceBuilder write-guard access_mode=="write" raises (14 tests, D4 partial); 3d ReactStrategy + ReAct loop (reason→act→observe, hard step cap, multi-tool batching, error capture, skill tool on-demand D10, cost via add_cost D6, 14 tests); 3e RouteClassifier — cheap Haiku rubric, defensive JSON parsing, zero-confidence sentinel on malformed output, token cost threading for D6 (15 tests); 3f router rewrite + pipeline wiring — RouteDecision gains route_label + classifier fields, deterministic attachment pre-check, clarification path, deep recorded but not dispatched, classifier cost accumulated before early returns (9 router tests + 4 pipeline tests); 3g doc reconciliation (this entry). Reviews: python-reviewer APPROVE-WITH-FIXES (all applied), ws1-invariants invariant-clean 0 findings. 233 tests, 98% cov, ruff + mypy --strict clean. | Await human confirmation to close Phase 3 |
+| 2026-06-29 | 3->4 | Human confirmed Phase 3 complete (router classifier + react, 3a–3g, 233 tests, H3/H4 frozen-doc reconciliation done). Phase 3 CLOSED. Beginning Phase 4 (deep agent core) planning. | Phase 4 planning |
 
 ---
 
