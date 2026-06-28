@@ -45,7 +45,7 @@ against a known-good baseline.
 | 0 — Freeze & scaffold | COMPLETE | Schema frozen 2026-06-22; scaffold in place |
 | 1 — The spine | COMPLETE | Spine done end to end; 87 tests, 100% cov; human-confirmed 2026-06-23 |
 | 2 — Fast path | IN_PROGRESS | Milestone 2a done; milestone 2b COMPLETE (Stage 1: three-tier read path; Stage 2: user-skill ingest write path; 157 tests/98% cov); awaiting human confirmation to close phase |
-| 3 — ReAct path | NOT_STARTED | |
+| 3 — ReAct path | COMPLETE (awaiting human confirmation) | Router + react done; 233 tests/98% cov; python-reviewer + ws1-invariants clean |
 | 4 — Deep agent core | NOT_STARTED | |
 | 5 — Deep agent depth | NOT_STARTED | |
 | 6 — Journeys & polish | NOT_STARTED | |
@@ -344,12 +344,14 @@ Stage 2 — COMPLETE:
 
 ## Phase 3 — ReAct path
 
-**Goal:** a tool-using question works end to end. Tools, MCP, hooks proven.
+**Goal:** a tool-using question works end to end. Real Haiku router classifier and
+a ReAct loop with tool recording proven.
 
-**Status:** NOT_STARTED
+**Status:** COMPLETE (awaiting human confirmation — 2026-06-28)
 
-**PRD build-order steps:** 13 (tools), 14 (tool validation), 15 (hooks),
-16 (react strategy), 17 (MCP integrations)
+**PRD build-order steps covered:** real router classifier (Decision J), tool
+interface + registry + POC tools, ReAct loop with hard step cap, pipeline wiring
+for clarification + deep-stub + classifier cost accumulation.
 
 **PHASE-START READ (first session of this phase):**
 ```
@@ -360,34 +362,74 @@ PRD §3.6            raw SDK reminder — tool loop is plain Python
 ARCHITECTURE.md     full — understand the fast path you're building on top of
 ```
 
-**What needs to happen:**
+**What was done (blocks 3a–3g):**
 ```
-- core/router.py: replace the stub classifier (Decision D) with the real
-  Haiku classifier using the layered rubric (Decision J): deterministic
-  pre-checks first (paused deep agent -> deep; attachment -> react), then
-  two-question Haiku classification (Q1 external-data? Q2 plan-worthy?).
-  Low confidence -> clarify.
-- tools/interface.py: name, input_schema, call(params), access_mode
-- tools/registry.py: register/resolve tools
-- tools/file_reader.py: accepts attachment ≤10MB, passes to model,
-  honest failure if unreadable (no type gating)
-- tools/external_api.py: raw HTTP for non-MCP systems, read-only
-- validation/tools.py: check every tool call against its schema before call()
-- strategies/react/hooks/: pre_tool + post_tool hooks
-- strategies/react/loop.py: reason→act→observe loop; step limit [OPEN: 10];
-  single-run (never pauses mid-loop); fails honestly on limit hit → IDLE
-- strategies/react/strategy.py: wraps the loop, wires hooks, writes trace
-- mcp/adapter.py: self-registers MCP tools into the tool registry, namespaced
-- mcp/jira.py + mcp/confluence.py: [OPEN: confirm which two] read-only
-- run it: "what's the status of ticket FOO-123?" → loop fetches → answer
-  with tool_calls + external_data_access recorded in trace
-- commit: "Phase 3 complete — react path end to end"
+3a — tracing/trace.py: add_cost() multi-call accumulator (D6). Additive cost
+     accumulation replaces last-writer-wins set_cost for the multi-call react
+     loop. 9 new unit tests.
+
+3b — models/client.py: complete_with_tools() + LLMToolResult + ToolUseBlock.
+     SDK tool-use normalisation: _extract_text, _extract_tool_uses. 6 new unit
+     tests in test_client_tools.py.
+
+3c — tools/interface.py: AccessMode enum + Tool protocol already existed;
+     tools/jira_stub.py (JiraSearchIssuesStub, canned read, external=True,
+     system="jira") and tools/skill_tool.py (SkillTool, on-demand user skill
+     access for react/deep, D10) added. Write-guard added to TraceBuilder:
+     record_tool_call and record_external_data_access raise ValueError on
+     access_mode=="write". 14 new unit tests across test_jira_stub.py,
+     test_skill_tool.py, and test_trace.py (write-guard).
+
+3d — strategies/react/strategy.py + loop.py: ReAct strategy and loop.
+     reason→act→observe loop with hard step cap (real counter, default 10),
+     tool dispatch through ToolRegistry, per-tool error capture, multi-tool
+     batching, max_tokens honest failure, skill tool on-demand (D10), cost
+     accumulated via add_cost across each LLM call. 14 new unit tests in
+     test_react.py.
+
+3e — core/classifier.py: RouteClassifier. A cheap Haiku call answers Decision J's
+     two-question rubric (Q1: external data? Q2: plan-worthy?). Defensive JSON
+     parsing with zero-confidence sentinel on malformed output. Token usage
+     carried on ClassifierResult for D6 cost threading. 15 new unit tests in
+     test_classifier.py.
+
+3f — core/router.py rewrite + pipeline.py updates: Router now owns a
+     RouteClassifier. RouteDecision gained route_label + classifier_model +
+     deterministic_override + classifier_input_tokens / classifier_output_tokens.
+     Deterministic pre-checks: attachment → react (no classifier call). Low
+     confidence → clarification (route_label="clarification"). Deep → recorded
+     honestly but not dispatched (POC stub). Pipeline: accumulates classifier
+     cost via add_cost before early returns; handles clarification + deep-stub
+     paths before the strategy_name guard; _to_routing records route_label
+     field-for-field into the FROZEN Routing block (NO schema change). 9 new
+     unit tests in test_router.py (old 3-test stub removed); 4 new pipeline
+     tests; test_spine.py updated to assert 2 model breakdowns.
+
+3g — doc reconciliation (this pass): tests_registry.md, ARCHITECTURE.md,
+     PHASE_PLAN.md updated. TRACE_SCHEMA.md NOT touched (frozen; prose
+     conflicts H3/H4 flagged for human sign-off).
 ```
 
-**Done:** —
+**Reviews (pre-3g):**
+- python-reviewer: APPROVE-WITH-FIXES (all fixes applied before completion)
+- ws1-invariants: invariant-clean, 0 findings
+
+**Verification:**
+233 tests, 98% coverage, ruff + mypy --strict clean (on 3a–3f completion).
+
+**Gating decisions for Phase 3 — all resolved:**
+- **D6 RESOLVED** — `add_cost` accumulator built in block 3a. Full record: CLAUDE.md §6/§7.
+- **Decision J RESOLVED** — real Haiku classifier wired (block 3e/3f). Record: CLAUDE.md §6.
+- **D10 DECIDED** — user-skill delivery split confirmed. Record: CLAUDE.md §7 D10.
+- **D11 DEFERRED** — cross-strategy escalation not in POC. Record: CLAUDE.md §7 D11.
+- **D4 PARTIAL** — write-guard (access_mode=="write" raises) implemented in block 3c.
+  The remaining D4 items (cross-ref invariants, llm_call_refs singular/plural) are still
+  deferred to Phase 4 (deep agent emits these). Full record: CLAUDE.md §7 D4.
+
+**Done:** all blocks 3a–3g.
 **Working:** —
 **Broken / in progress:** —
-**Next step:** blocked on Phase 2
+**Next step:** await human confirmation to close Phase 3. Do not self-promote to Phase 4.
 
 ---
 
@@ -582,6 +624,8 @@ ARCHITECTURE.md     full — you are about to finalise this; read it critically.
 | 2026-06-24 | H RESOLVED: doc reconciliation — PRD §11.2/§11.3 + ARCHITECTURE §10 updated Bitbucket→LOCAL (superseded by decision A); TRACE_SCHEMA.md prose corrected "team"→"user" (prose-only, freeze intact, human-authorised). | Keeps written docs consistent with locked decisions and the frozen JSON keys (user_skills). |
 | 2026-06-26 | D10 DECIDED: user-skill delivery differs by strategy. Fast = always-on (composed into system prompt). React/deep = on-demand via a skill tool (agent pulls user skills as needed; loads are trace tool_calls — audit for free). Org + strategy tiers always code-injected unconditionally. No router-level skill selector. Nothing to build now; skill tool lands at Phase 3+. | Defines the fast vs react/deep delivery split for user skills. CLAUDE.md §7 D10. |
 | 2026-06-26 | J RESOLVED: router classification rubric — layered: deterministic pre-checks first (paused deep agent -> deep resume; attachment -> react), then cheap Haiku classifier with two yes/no questions: Q1 external-data-needed? (no -> fast, yes -> Q2); Q2 plan-worthy? (no -> react, yes -> deep). Low confidence -> clarify. Skill-blind (D10). Maps field-for-field to the frozen Routing trace block — no schema change. Build: Phase 3, replacing the stub (Decision D). Also: D11 DEFERRED — cross-strategy escalation mid-run (strategy hands off when work exceeds its shape) left out of POC scope; misroutes degrade rather than self-heal, acceptable for POC. | Concrete rubric for the real router classifier (Phase 3). CLAUDE.md §6 J + §7 D11. |
+| 2026-06-28 | D6 RESOLVED: `add_cost` multi-call accumulator built in Phase 3 block 3a. Replaces last-writer-wins `set_cost` for multi-call strategies (react/deep). Additive accumulation across models; merges same-model breakdowns; raises on pricing_table_version mismatch. | Required for react: classifier (Haiku) + strategy steps all price into one trace. CLAUDE.md §6. |
+| 2026-06-28 | D4 PARTIAL RESOLVED (write-guard only): `record_tool_call` and `record_external_data_access` now raise ValueError when `access_mode=="write"` (block 3c). D4 items (2)-(4) (network=none for execution events, cross-ref existence, llm_call_ref plural) remain deferred to Phase 4 — no agent invocations or execution events emitted until deep agent. CLAUDE.md §7 D4. | Prevents the trace from recording a write in WS1's read-only audit trail. |
 
 ---
 
@@ -605,6 +649,7 @@ ARCHITECTURE.md     full — you are about to finalise this; read it critically.
 | 2026-06-25 | 2 (post-2b) | Small follow-on after milestone 2b: demos/chat.py gained /skills (view skills by tier — prompts strategy/org/user, lists name+version, allows viewing a skill body; empty tier prints "No skills.") and /add-skill (prompts for a .md path, ingests via add_user_skill; offline, no LLM). SkillRegistry refactored: added three public per-tier accessors — strategy_skills(strategy), org_skills(), user_skills(user_id) — and resolve() now composes from them (DRY; behaviour unchanged). Verification: 149 tests, 98% coverage, ruff clean, mypy strict clean. Phase 2 status and milestone 2b completeness unchanged. | Await human confirmation to close Phase 2 |
 | 2026-06-25 | 2 (post-2b) | Additive follow-on: remove_user_skill(*, name, user_id, store_root) -> bool added to chatbot/skills/ingest.py — mirrors add_user_skill, uses the shared user_skill_dir() containment guard (raises ValueError on empty or escaping user_id), deletes <store_root>/<user_id>/<name>.md, returns True if removed / False if absent. Write-path only; zero read-path change (the read path simply stops seeing the deleted fragment on the next request). demos/chat.py gained /remove-skill (alias /removeskill): lists the current user's skills numbered, removes the chosen one; offline, no LLM. 5 new unit tests in tests/unit/skills/test_ingest.py (removes existing → True + file gone; absent → False + unrelated skill untouched; end-to-end read path stops composing it; rejects escaping user_id; rejects empty user_id); ingest.py is 100% covered. Verification: 154 tests (was 149), 98% coverage, ruff clean, mypy strict clean. Phase 2 status unchanged; milestone 2b completeness unchanged; still awaiting human confirmation to close Phase 2. | Await human confirmation to close Phase 2 |
 | 2026-06-25 | 2 (2b rebuild + hardening) | Milestone 2b was rebuilt on this workstation to match the spec docs; ran python-reviewer + ws1-invariants; ws1-invariants all PASS; python-reviewer caught a CRITICAL path-traversal via skill `name` (frontmatter for add, caller arg for remove) — FIXED with is_valid_skill_name() validation at the parse boundary in fragment.py plus a remove-path guard in ingest.py, locked by 4 new tests (name-traversal on fragment + ingest add + ingest remove, and an intra-tier collision test on composer). Also fixed HIGHs: empty composition now sends system=None not ""; demo shares one SkillRegistry with the pipeline; frontmatter regex admits an empty block. Validated live with one real Anthropic call: a user skill composed into the system prompt, trace skills_resolved populated across all three tiers, system_prompt_hash == resolved_system_prompt_hash, actions_taken == []. 157 tests, 98% cov, ruff + mypy --strict clean. | Await human confirmation to close Phase 2 |
+| 2026-06-28 | 3 (3a–3g complete) | Built all of Phase 3: 3a add_cost accumulator (D6, 9 tests); 3b complete_with_tools + LLMToolResult + ToolUseBlock SDK normalisation (6 tests); 3c JiraSearchIssuesStub + SkillTool + TraceBuilder write-guard access_mode=="write" raises (14 tests, D4 partial); 3d ReactStrategy + ReAct loop (reason→act→observe, hard step cap, multi-tool batching, error capture, skill tool on-demand D10, cost via add_cost D6, 14 tests); 3e RouteClassifier — cheap Haiku rubric, defensive JSON parsing, zero-confidence sentinel on malformed output, token cost threading for D6 (15 tests); 3f router rewrite + pipeline wiring — RouteDecision gains route_label + classifier fields, deterministic attachment pre-check, clarification path, deep recorded but not dispatched, classifier cost accumulated before early returns (9 router tests + 4 pipeline tests); 3g doc reconciliation (this entry). Reviews: python-reviewer APPROVE-WITH-FIXES (all applied), ws1-invariants invariant-clean 0 findings. 233 tests, 98% cov, ruff + mypy --strict clean. | Await human confirmation to close Phase 3 |
 
 ---
 

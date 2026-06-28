@@ -8,8 +8,8 @@
 > (decisions + reasoning). `TRACE_SCHEMA.md` defines the audit record. This
 > document explains the *built system* and is kept current as code lands.
 >
-> **Status:** Skeleton — sections marked *(pending)* fill in as components are
-> built. Update this at the end of every build session.
+> **Status:** Current through Phase 3 (router + react). Update when a component
+> differs from what is described, or when a pending section can be filled in.
 
 ---
 
@@ -35,10 +35,21 @@ conversation agent ──── owns conversation state + history; the single wr
    │                    of state; the user-facing surface. NOT an LLM.
    ▼
 router ───────────────  reads conversation state FIRST.
-   │                      • state == IDLE          → classify to a strategy (LLM)
+   │                      • state == BUSY           → reject immediately
    │                      • state == AWAITING_INPUT → route reply back to the
    │                                                  waiting strategy (no classify)
-   │                      • state == BUSY           → reject (busy)
+   │                      • state == IDLE           → classify (two-layer rubric):
+   │                            deterministic pre-check first:
+   │                              attachment present → react (no LLM needed)
+   │                            then cheap Haiku classifier:
+   │                              Q1: needs external data? no → fast
+   │                              Q2: plan-worthy? no → react, yes → deep
+   │                              low confidence → ask for clarification
+   ▼
+pipeline ─────────────  handles clarification / deep-stub before dispatch
+   │                    (clarification → short reply, no strategy runs;
+   │                     deep → "under construction" response in the POC;
+   │                     adds classifier's Haiku cost to the trace)
    ▼
 dispatcher ───────────  resolves the strategy from the strategy registry
    │
@@ -57,6 +68,13 @@ The single most important thing to understand: **the router reads state before
 it does anything else.** Classification only happens when the conversation is
 IDLE. This is what lets a paused multi-turn task (deep agent confirmation)
 resume correctly instead of being treated as a new request.
+
+The router uses a **two-layer classification rubric** (Decision J): deterministic
+pre-checks first (so obvious cases never pay for an LLM call), then a single
+cheap Haiku call that answers two yes/no questions. Low confidence on either
+question produces a clarification request rather than a misroute. The classifier
+is **skill-blind** (Decision D10) — it sees only the work-shape of the request.
+Its token cost is accumulated into the same trace as the strategy's cost (D6).
 
 ---
 
@@ -145,6 +163,37 @@ Two distinctions decide the route:
 
 ReAct deliberately has **no plan and no plan store** — it reacts step by step, so
 there is nothing to persist.
+
+### 5.1 The ReAct loop in detail
+
+The react strategy runs a reason→act→observe loop entirely inside one
+`strategy.execute()` call. The router never sees individual tool calls — from
+the outside the strategy is one atomic step.
+
+```
+1. Compose system prompt (strategy + org skill tiers; user tier is on-demand only)
+2. Call the LLM with the conversation history + available tool schemas
+3. If the response has no tool_uses → return the answer; loop done.
+4. If stop_reason == max_tokens → return an honest capacity error; loop done.
+5. For each tool_use block:
+     - look up the tool in the registry
+     - call tool.call(input); capture errors without raising
+     - record a ToolCall into the trace (access_mode enforced by the write-guard)
+     - if the tool is an external data source, record an ExternalDataAccess entry
+6. Append all tool results to the message history as the observation
+7. If steps used == step_limit → return partial answer; loop done.  ← HARD CAP in code
+8. Go to step 2.
+```
+
+The step cap is a **real counter in code** (not a prompt instruction) — a model
+that requests tools forever will be stopped at `step_limit` LLM calls regardless
+of what it says. On cap, the partial result gathered so far is returned and the
+conversation returns to IDLE (not paused).
+
+**User skills in react** are on-demand only (Decision D10): the model may call the
+`user_skills` tool at any step to list or read the user's personal skill
+fragments. They are NOT composed into the system prompt the way they are for fast.
+Strategy and org skills are always-on and composed into the system prompt at step 1.
 
 ---
 
@@ -282,9 +331,11 @@ populated now; the resolver walks all three so per-agent is a later config edit.
 No runtime model selection.
 
 **Tools** (`tools/`) — one interface (`name`, `input_schema`, `call`,
-`access_mode`). The validation layer checks every call against its schema before
-execution. MCP tools self-register; `external_api` covers non-MCP HTTP systems;
-`file_reader` is a type-routed processor for attachments.
+`access_mode`). Every tool declares its access mode; the trace builder enforces
+the write-guard (record_tool_call and record_external_data_access raise if
+access_mode=="write"). POC tools: `JiraSearchIssuesStub` (read, returns canned
+issues) and `SkillTool` (read, the on-demand user-skill accessor for react/deep).
+MCP tools and a real Jira integration will self-register in later phases.
 
 ---
 
@@ -335,10 +386,11 @@ These are conscious boundaries, recorded so they read as decisions, not gaps.
 
 For a new developer, in order:
 1. `core/pipeline.py` — the whole request flow in one place.
-2. `core/router.py` + `core/state.py` — how routing and state work.
+2. `core/router.py` + `core/classifier.py` + `core/state.py` — how routing and classification work.
 3. `strategies/base.py` then `strategies/fast/strategy.py` — the simplest strategy end to end.
-4. `tracing/schema.py` alongside `TRACE_SCHEMA.md` — what gets recorded.
-5. `strategies/deep_agent/` — the most complex part, once the rest makes sense.
+4. `strategies/react/strategy.py` + `strategies/react/loop.py` — the ReAct loop (adds tools and the step cap).
+5. `tracing/schema.py` alongside `TRACE_SCHEMA.md` — what gets recorded.
+6. `strategies/deep_agent/` — the most complex part, once the rest makes sense (Phase 4+).
 
 ---
 

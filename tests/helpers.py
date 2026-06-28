@@ -25,8 +25,10 @@ from chatbot.tracing.schema import Principal
 from chatbot.tracing.trace import TraceBuilder
 
 CANNED_ANSWER = "5 meters is 500 centimeters."
-# models.yaml system default — the router classifier model (no hardcoded id).
-HAIKU_MODEL_ID = ModelResolver.from_file().system_default
+# Model ids sourced from config (never hardcoded) so a models.yaml change can't
+# silently turn a stale-constant mismatch into a misleading cost-recording bug.
+HAIKU_MODEL_ID = ModelResolver.from_file().system_default  # router classifier
+REACT_MODEL_ID = ModelResolver.from_file().resolve("react").model_id
 
 
 class FakeLLMClient:

@@ -1,7 +1,7 @@
 # WS1 Tests Registry
 
 > Canonical list of every test in the WS1 suite, built from the actual test
-> files. 157 tests, 98% coverage. Updated when tests are added, deleted, or
+> files. 233 tests, 98% coverage. Updated when tests are added, deleted, or
 > change what behaviour they verify.
 
 ---
@@ -24,18 +24,30 @@ table with four columns:
 
 Shared test doubles and factories (no tests). Provides:
 
-- `FakeLLMClient` -- deterministic, offline LLM client; supports `model_override`
-  to simulate the API echoing a dated model id. Records calls for assertions.
+- `FakeLLMClient` -- deterministic, offline LLM client. Supports `model_override`
+  (simulate API echoing a dated id), `tool_turns` (scripted sequence for the ReAct
+  loop), `route` / `route_confidence` (returns classifier JSON when the system
+  prompt matches the classifier rubric prefix — the same fake doubles as both the
+  strategy call and the routing call in a wired pipeline).
 - `build_fast_strategy` -- wires a FastStrategy with FakeLLMClient + real
   config-driven ModelResolver, Pricing, and SkillRegistry (shipped strategy+org
   skills, empty user store).
+- `build_react_strategy` -- wires a ReactStrategy with FakeLLMClient + real
+  config-driven deps + the POC ToolRegistry (JiraSearchIssuesStub). Accepts an
+  optional `tool_registry` override and `step_limit`.
+- `build_tool_registry` -- builds a ToolRegistry holding the POC's external tools
+  (JiraSearchIssuesStub).
+- `build_router` -- builds a Router whose fake classifier returns a fixed `route`
+  at a fixed `confidence` (default: fast / 0.95), offline. Used by all routing
+  tests that need a wired router without hitting Haiku.
 - `build_skill_registry` -- builds a SkillRegistry over the shipped dev-controlled
-  skill fragments with an empty LocalSkillStore; used by factory tests that need a
-  registry without also constructing a full strategy.
+  skill fragments with an empty LocalSkillStore.
 - `make_principal` -- builds a Principal fixture.
 - `make_trace_builder` -- builds a standalone TraceBuilder for unit-testing
   strategies in isolation.
 - `CANNED_ANSWER` -- the deterministic response string.
+- `HAIKU_MODEL_ID` -- the classifier model id, sourced from `ModelResolver.from_file()`.
+- `REACT_MODEL_ID` -- the react strategy model id, sourced from `ModelResolver.from_file()`.
 
 ---
 
@@ -45,7 +57,10 @@ Shared fixtures only (no tests). Provides:
 
 - `principal` -- a reusable `Principal` fixture.
 - `make_pipeline` -- factory that builds a pipeline rooted at a temp dir
-  and returns `(pipeline, root)`. Uses `FakeLLMClient` (offline).
+  and returns `(pipeline, root)`. Uses `FakeLLMClient` (offline). Accepts
+  `route` (default: "fast") and `confidence` (default: 0.95) kwargs to control
+  what the fake classifier returns — so Phase 3 routing paths (clarification,
+  deep, react) are exercisable without a real Haiku call.
 
 ---
 
@@ -106,16 +121,20 @@ Shared fixtures only (no tests). Provides:
 
 ## tests/unit/core/test_pipeline.py
 
-13 tests. Module under test: `chatbot.core.pipeline`
+17 tests. Module under test: `chatbot.core.pipeline`
 
 | Test name | What it checks | Type | Notes |
 |-----------|---------------|------|-------|
 | `test_happy_path_returns_response_and_marks_conversation_idle` | A normal request returns the strategy response (canned LLM answer) and leaves the conversation IDLE with 2 history entries. | unit | |
+| `test_fast_request_records_the_classifier_cost` | The Haiku classifier's token usage is priced into the trace's cost breakdown in addition to the strategy's Sonnet cost — two model breakdowns in one trace. | unit | D6, Phase 3 |
+| `test_low_confidence_routes_to_a_clarification_response` | A low-confidence classifier result returns a clarification message; the trace records route="clarification"; no strategy LLM call fires; only the Haiku classifier is priced; conversation stays IDLE. | unit | Decision J, Phase 3 |
+| `test_deep_classification_is_recorded_but_returns_under_construction` | A deep classifier result returns an honest "under construction" message; trace records route="deep"; no strategy ran; only the Haiku classifier is priced; conversation stays IDLE. | unit | Decision J, Phase 3 |
 | `test_pipeline_honours_strategy_next_state` | The pipeline transitions to whatever `next_state` the strategy returns (not hardcoded IDLE). | unit | D1 |
 | `test_strategy_result_defaults_to_idle` | `StrategyResult.next_state` defaults to IDLE so existing strategies need no changes. | unit | D1 |
 | `test_every_request_writes_exactly_one_trace` | One request produces exactly one trace JSON file, named by trace ID. | unit | Invariant 1 |
 | `test_validation_failure_still_writes_a_trace` | A blank-input request writes a trace with status "failure", halted validation, and empty actions_taken. | unit | Trace-on-failure |
-| `test_attachment_routed_to_fast_is_halted_by_route_validation` | An attachment routed to fast (via the stub router) is halted by route validation with an honest failure; no LLM call is made. | unit | PRD 12.1, PRD 13 |
+| `test_attachment_is_deterministically_routed_to_react` | An attachment bypasses the classifier entirely (deterministic pre-check); the trace records method="deterministic" and deterministic_override="attachment"; the react strategy is dispatched. | unit | Decision J, Phase 3 |
+| `test_route_validation_halts_an_attachment_misrouted_to_fast` | Defense-in-depth: even if a rogue router sends an attachment to fast, route validation halts it with an honest failure and no LLM call. | unit | PRD 12.1, PRD 13 |
 | `test_unhandled_strategy_error_still_writes_a_trace_and_resets_idle` | An exception mid-strategy still writes a failure trace, resets to IDLE, and preserves the user message. | unit | Trace-on-failure |
 | `test_busy_conversation_is_rejected_and_traced` | A request to a BUSY conversation is rejected and a rejection trace is written. | unit | |
 | `test_turn_number_increments_across_turns` | Successive turns on the same conversation increment `turn_number` in the trace. | unit | |
@@ -141,15 +160,45 @@ Shared fixtures only (no tests). Provides:
 
 ---
 
-## tests/unit/core/test_router.py
+## tests/unit/core/test_classifier.py
 
-3 tests. Module under test: `chatbot.core.router`
+15 tests. Module under test: `chatbot.core.classifier` (Phase 3 — new file)
 
 | Test name | What it checks | Type | Notes |
 |-----------|---------------|------|-------|
-| `test_idle_request_is_classified_to_fast_by_the_stub` | An IDLE conversation is accepted and routed to "fast" with method "stub". | unit | Phase 1 stub |
-| `test_busy_conversation_is_rejected_without_classifying` | A BUSY conversation is rejected without invoking the classifier. | unit | |
-| `test_awaiting_input_routes_back_to_the_waiting_strategy` | An AWAITING_INPUT conversation is routed back to its active strategy as a continuation. | unit | D1 |
+| `test_classifies_fast` | The classifier returns route="fast" with correct confidence and reason when the LLM outputs clean JSON. | unit | Decision J |
+| `test_classifies_react` | A react classification is parsed and returned correctly. | unit | Decision J |
+| `test_classifies_deep` | A deep classification is parsed and returned correctly. | unit | Decision J |
+| `test_passes_token_usage_through_for_costing` | `input_tokens` and `output_tokens` from the LLM call are carried on the ClassifierResult so the pipeline can price the Haiku call. | unit | D6 |
+| `test_parses_json_wrapped_in_markdown_fences` | JSON enclosed in `` ```json ... ``` `` fences is parsed correctly. | unit | |
+| `test_parses_json_embedded_in_prose` | A JSON object embedded in surrounding prose is extracted and parsed. | unit | |
+| `test_malformed_output_yields_a_zero_confidence_sentinel` | Prose with no JSON object produces a sentinel ClassifierResult with confidence == 0.0. | unit | |
+| `test_braces_with_invalid_json_yield_a_zero_confidence_sentinel` | A `{...}` span with unquoted keys is not valid JSON; produces a zero-confidence sentinel instead of crashing. | unit | |
+| `test_parses_the_first_of_two_json_objects` | When the output contains two JSON objects, only the first is parsed (raw_decode semantics, not a greedy match). | unit | |
+| `test_ignores_trailing_prose_containing_a_brace` | A closing brace in trailing prose after a valid JSON object does not confuse the parser. | unit | |
+| `test_bool_confidence_yields_a_zero_confidence_sentinel` | JSON `true` is an int subclass; the type guard must reject it as non-float and produce a zero-confidence sentinel. | unit | |
+| `test_null_reason_becomes_empty_string_not_the_literal_none` | A JSON `null` reason field becomes `""` rather than the string `"None"`. | unit | |
+| `test_unknown_route_value_yields_a_zero_confidence_sentinel` | An unrecognised route string (not fast/react/deep) produces a zero-confidence sentinel. | unit | |
+| `test_non_numeric_confidence_yields_a_zero_confidence_sentinel` | A string confidence value (e.g. `"high"`) produces a zero-confidence sentinel. | unit | |
+| `test_confidence_is_clamped_to_unit_interval` | A confidence value above 1.0 is clamped to 1.0 rather than propagating an out-of-range value. | unit | |
+
+---
+
+## tests/unit/core/test_router.py
+
+9 tests. Module under test: `chatbot.core.router` (Phase 3 — rewritten; Phase 2 stub tests removed)
+
+| Test name | What it checks | Type | Notes |
+|-----------|---------------|------|-------|
+| `test_busy_conversation_is_rejected_without_classifying` | A BUSY conversation is rejected immediately; no classifier call is made. | unit | |
+| `test_awaiting_input_routes_back_to_the_waiting_strategy` | An AWAITING_INPUT conversation is routed back to its active strategy with `is_continuation=True` and `pending_plan_id` forwarded. | unit | D1 |
+| `test_attachment_is_a_deterministic_route_to_react_without_the_classifier` | An attachment present triggers the deterministic pre-check: method="deterministic", deterministic_override="attachment", strategy="react" — classifier not called. | unit | Decision J |
+| `test_idle_request_is_classified_to_fast` | An IDLE request with no attachment is sent to the Haiku classifier; a fast route is accepted with method="classifier" and route_label="fast". | unit | Decision J |
+| `test_idle_request_is_classified_to_react` | A react classification from the fake classifier produces route_label="react" and strategy_name="react". | unit | Decision J |
+| `test_deep_is_recorded_but_not_dispatched` | A deep classification sets route_label="deep" in the decision but leaves strategy_name=None (deep is under construction in the POC). | unit | Decision J POC stub |
+| `test_low_confidence_routes_to_clarification` | A classifier result below the confidence threshold is converted to a clarification decision: route_label="clarification", low_confidence_action="clarify", strategy_name=None. | unit | Decision J |
+| `test_low_confidence_deep_route_clarifies_rather_than_recording_deep` | When confidence is low, the confidence guard fires before the deep guard — a low-confidence "deep" becomes clarification, not an under-construction deep record. | unit | Decision J |
+| `test_classifier_token_usage_is_carried_on_the_decision` | The RouteDecision carries `classifier_input_tokens` and `classifier_output_tokens` so the pipeline can accumulate the Haiku cost. | unit | D6 |
 
 ---
 
@@ -198,6 +247,21 @@ Shared fixtures only (no tests). Provides:
 
 ---
 
+## tests/unit/models/test_client_tools.py
+
+6 tests. Module under test: `chatbot.models.client` — tool-use response normalisation (Phase 3 — new file)
+
+| Test name | What it checks | Type | Notes |
+|-----------|---------------|------|-------|
+| `test_extract_text_concatenates_only_text_blocks` | `_extract_text` concatenates text-type content blocks and ignores tool_use blocks. | unit | |
+| `test_extract_text_is_empty_when_no_text_blocks` | When the response contains only tool_use blocks, `_extract_text` returns `""`. | unit | |
+| `test_extract_tool_uses_returns_typed_blocks_in_order` | `_extract_tool_uses` returns a tuple of ToolUseBlock in the order they appear in the response. | unit | |
+| `test_extract_tool_uses_is_empty_when_no_tool_use_blocks` | A response with only text blocks produces an empty tuple from `_extract_tool_uses`. | unit | |
+| `test_extract_tool_uses_copies_input_so_the_block_is_independent` | The extracted ToolUseBlock holds its own copy of the input dict; mutating the SDK object's dict afterwards does not affect the block. | unit | Immutability |
+| `test_extract_tool_uses_deep_copies_nested_input_structures` | Nested dicts and lists in the tool input are deep-copied, not shallow-copied. | unit | Immutability |
+
+---
+
 ## tests/unit/validation/test_route.py
 
 3 tests. Module under test: `chatbot.validation.route`
@@ -223,6 +287,61 @@ Shared fixtures only (no tests). Provides:
 | `test_execute_resolves_and_records_skills_into_the_trace` | skills_resolved is populated with strategy and org tier refs (direct-answer, communication-standard), user tier is empty, and no conflicts are detected. Flipped from the 2a canary that asserted skills_resolved was None. | unit | Milestone 2b |
 | `test_cost_is_priced_by_resolver_id_even_if_api_echoes_a_dated_model` | Cost is priced by the resolver's configured model id, not the API-echoed dated variant; the trace still records the API-echoed id for audit fidelity. | unit | Phase 2 |
 | `test_execute_sends_history_as_messages_and_composed_prompt_as_system` | Conversation history is sent as messages and the composed skill prompt is passed as the system argument; the recorded system_prompt_hash equals hash_text(system). Flipped from the 2a canary that asserted system prompt is None. | unit | Milestone 2b |
+
+---
+
+## tests/unit/strategies/test_react.py
+
+14 tests. Module under test: `chatbot.strategies.react.strategy` + `chatbot.strategies.react.loop` (Phase 3 — new file)
+
+| Test name | What it checks | Type | Notes |
+|-----------|---------------|------|-------|
+| `test_attachment_yields_an_honest_failure_without_any_llm_call` | A request with an attachment returns an honest failure immediately; the loop never starts (no LLM calls). | unit | PRD 12.1 |
+| `test_answers_in_one_call_when_no_tools_are_needed` | When the model returns an end_turn response with no tool calls on the first step, the answer is returned and one llm_call is recorded. | unit | |
+| `test_user_skills_are_not_injected_always_on` | `skills_resolved.user_skills` is empty after a react run — user skills are on-demand, not always-on. | unit | D10 |
+| `test_next_state_is_idle` | The strategy always returns `next_state=IDLE` after completing (react never pauses mid-loop). | unit | |
+| `test_runs_a_tool_then_answers_recording_the_tool_call_and_costs` | A tool-use turn followed by an answer produces two llm_calls, one tool_call (jira_search_issues, access_mode=read, result_status=success), and accumulated cost totalling both calls. | unit | D6 |
+| `test_external_data_tool_records_an_external_data_access` | A Jira tool call produces one entry in `external_data_access` with system="jira" and access_mode="read". | unit | |
+| `test_a_tool_failure_becomes_an_observation_and_the_loop_continues` | A tool call that returns an error (missing required param) is fed back to the model as an observation; the loop continues; tool_call result_status="error". | unit | |
+| `test_an_unknown_tool_name_becomes_an_error_observation` | A tool name not in the registry becomes an error observation; the loop continues; the tool name appears in the error field. | unit | |
+| `test_hard_step_cap_returns_a_partial_answer_and_stays_idle` | A model that keeps requesting tools forever is stopped at the step limit; exactly `step_limit` llm_calls are made (the cap is a real counter); cost is recorded faithfully; next_state=IDLE. | unit | PRD §9.3 |
+| `test_step_cap_with_partial_text_returns_progress_plus_a_note` | When the model includes reasoning text alongside tool_uses, that progress is preserved in the final response after cap; a note about the step limit is appended. | unit | |
+| `test_max_tokens_returns_an_honest_capacity_error_not_empty_string` | A `stop_reason="max_tokens"` response returns a non-empty error message containing "limit"; the cut-off call is still priced. | unit | |
+| `test_batches_multiple_tool_uses_from_one_turn` | A single LLM turn requesting two tools executes both; two tool_call records are created with unique refs (tool-1, tool-2). | unit | |
+| `test_skill_tool_is_dispatched_through_the_loop_and_recorded` | The model calling the `user_skills` tool is handled through the loop: the call is recorded as tool_type="builtin", access_mode="read", result_status="success"; the result is stored as a blob; no external_data_access entry is created. | unit | D10 |
+| `test_a_raising_tool_is_captured_as_an_error_observation` | A tool whose `call()` raises RuntimeError is caught by the loop; the exception message appears in the tool_call error field; the loop continues. | unit | |
+
+---
+
+## tests/unit/tools/test_skill_tool.py
+
+10 tests. Module under test: `chatbot.tools.skill_tool` (Phase 3 — new file)
+
+| Test name | What it checks | Type | Notes |
+|-----------|---------------|------|-------|
+| `test_skill_tool_is_a_read_tool` | `SkillTool.name` is "user_skills" and `access_mode` is `AccessMode.READ`. | unit | D10 |
+| `test_input_schema_makes_name_optional` | The JSON schema has a `name` property but `required` is empty (the name parameter is optional). | unit | |
+| `test_call_without_a_name_lists_skills_with_preview` | Calling with `{}` returns a `skills` list with name, version, and the first line as preview. | unit | |
+| `test_call_with_an_empty_name_also_lists` | An explicit empty-string `name` is treated the same as no name (returns the list). | unit | |
+| `test_call_with_a_name_returns_the_full_body` | Calling with `{"name": "brevity"}` returns the full skill body. | unit | |
+| `test_call_with_an_unknown_name_returns_an_error_and_available_names` | An unrecognised name returns `{"error": ..., "available": [<names>]}`. | unit | |
+| `test_call_with_no_skills_returns_an_empty_list` | When the user has no skills, the tool returns `{"skills": []}`. | unit | |
+| `test_call_reads_user_skills_fresh_each_time` | A change to the backing store between calls is reflected without re-creating the SkillTool (no internal caching). | unit | Decision E |
+| `test_call_rejects_a_non_string_name` | Passing a non-string `name` (e.g. 7) returns an error containing "string". | unit | |
+| `test_preview_truncates_a_long_first_line_at_the_limit` | A first line longer than `_PREVIEW_MAX_CHARS` is truncated with "..." in the preview. | unit | |
+
+---
+
+## tests/unit/tools/test_jira_stub.py
+
+4 tests. Module under test: `chatbot.tools.jira_stub` (Phase 3 — new file)
+
+| Test name | What it checks | Type | Notes |
+|-----------|---------------|------|-------|
+| `test_jira_stub_is_a_read_tool` | `JiraSearchIssuesStub.name` is "jira_search_issues" and `access_mode` is `AccessMode.READ`. | unit | |
+| `test_input_schema_requires_jql` | The JSON schema requires the `jql` field. | unit | |
+| `test_call_echoes_the_query_and_returns_canned_issues` | `call` returns the `jql` query, a non-empty `issues` list, and `stub=True`. | unit | |
+| `test_canned_issues_have_a_stable_shape` | Every canned issue has at least `key`, `summary`, and `status` keys. | unit | |
 
 ---
 
@@ -359,7 +478,7 @@ Shared fixtures only (no tests). Provides:
 
 ## tests/unit/tracing/test_trace.py
 
-22 tests. Module under test: `chatbot.tracing.trace`
+38 tests. Module under test: `chatbot.tracing.trace`
 
 | Test name | What it checks | Type | Notes |
 |-----------|---------------|------|-------|
@@ -385,6 +504,22 @@ Shared fixtures only (no tests). Provides:
 | `test_record_llm_call_with_blob_sets_output_ref_to_none_when_no_content` | When `output_content` is None, `output_ref` is None and no blob is added. | unit | D3 |
 | `test_record_llm_call_with_blob_returns_the_assigned_ref` | The return value is the string ref (e.g., "llm-1"). | unit | D3 |
 | `test_record_llm_call_with_blob_appears_in_finalised_trace` | An LLM call recorded via the convenience method appears in `trace.llm_calls` with all fields set. | unit | D3 |
+| `test_add_cost_on_empty_builder_sets_the_cost` | `add_cost` on a builder with no prior cost sets the initial cost correctly. | unit | D6, Phase 3 |
+| `test_add_cost_sums_totals_and_usd_across_calls` | Multiple `add_cost` calls accumulate total_input_tokens, total_output_tokens, and estimated_cost_usd additively. | unit | D6, Phase 3 |
+| `test_add_cost_merges_repeated_model_into_one_breakdown_entry` | Two `add_cost` calls for the same model produce one breakdown entry with summed token counts. | unit | D6, Phase 3 |
+| `test_add_cost_keeps_distinct_models_as_separate_entries` | Two `add_cost` calls for different models produce two separate breakdown entries. | unit | D6, Phase 3 |
+| `test_add_cost_accumulates_on_top_of_a_zero_baseline` | An empty cost baseline is correctly treated as a zero starting point. | unit | D6, Phase 3 |
+| `test_add_cost_chains_three_or_more_calls` | Three or more `add_cost` calls accumulate correctly without truncation. | unit | D6, Phase 3 |
+| `test_add_cost_adopts_the_incoming_pricing_table_version_over_a_none_baseline` | When the baseline has no pricing_table_version, the incoming version is adopted. | unit | D6, Phase 3 |
+| `test_add_cost_raises_on_a_genuine_pricing_table_version_mismatch` | Two `add_cost` calls with different non-None pricing_table_version values raise ValueError. | unit | D6, Phase 3 |
+| `test_add_cost_returns_a_distinct_cost_object_not_an_input` | The returned Cost is a new object; neither input Cost object is mutated. | unit | Immutability, D6 |
+| `test_record_tool_call_rejects_write_access_mode` | `record_tool_call` raises ValueError when `access_mode=="write"` — the write-guard invariant. | unit | D4 partial, 3c |
+| `test_record_tool_call_does_not_record_a_rejected_write_call` | After a rejected write call the tool_calls list remains empty. | unit | D4 partial, 3c |
+| `test_record_tool_call_rejects_write_case_insensitively` | The write guard is case-insensitive ("Write", "WRITE" also rejected). | unit | D4 partial, 3c |
+| `test_record_tool_call_accepts_read_access_mode` | `access_mode=="read"` is accepted and the call is recorded. | unit | 3c |
+| `test_record_tool_call_accepts_execute_and_generate_access_modes` | `access_mode=="execute"` and `access_mode=="generate"` are both accepted. | unit | 3c |
+| `test_record_external_data_access_rejects_write` | `record_external_data_access` raises ValueError when `access_mode=="write"`. | unit | D4 partial, 3c |
+| `test_record_external_data_access_accepts_read` | `access_mode=="read"` is accepted and the access is recorded. | unit | 3c |
 
 ---
 
@@ -408,8 +543,18 @@ Shared fixtures only (no tests). Provides:
 
 | Test name | What it checks | Type | Notes |
 |-----------|---------------|------|-------|
-| `test_spine_answers_a_simple_message_and_emits_a_complete_trace` | Full end-to-end: a message flows through the pipeline, returns the canned LLM answer, writes a complete well-formed trace (all required fields present, integrity hash valid, one llm_call with model_source, non-zero cost with pricing_table_version, populated three-tier skills_resolved block with direct-answer and communication-standard, system_prompt_hash on the llm_call equals skills_resolved.resolved_system_prompt_hash, route validation checkpoint passes), persists a blob, and leaves the conversation IDLE. Asserts the WS1 boundary invariant (`actions_taken == []`). | acceptance | Phase 1+2 gate |
+| `test_spine_answers_a_simple_message_and_emits_a_complete_trace` | Full end-to-end: a message flows through the pipeline, returns the canned LLM answer, writes a complete well-formed trace (all required fields present, integrity hash valid, one llm_call with model_source, non-zero cost with pricing_table_version, **two** model_breakdown entries in cost — Haiku classifier + Sonnet strategy (Phase 3 update), populated three-tier skills_resolved block with direct-answer and communication-standard, system_prompt_hash on the llm_call equals skills_resolved.resolved_system_prompt_hash, route validation checkpoint passes), persists a blob, and leaves the conversation IDLE. Asserts the WS1 boundary invariant (`actions_taken == []`). | acceptance | Phase 1+2+3 gate |
 | `test_spine_writes_a_trace_even_when_input_is_rejected` | A rejected input (empty message) still writes a failure trace with `actions_taken == []`. | acceptance | Trace-on-failure, WS1 boundary |
+
+---
+
+## tests/e2e/test_react_journey.py
+
+1 test. Type: e2e / acceptance. (Phase 3 — new file)
+
+| Test name | What it checks | Type | Notes |
+|-----------|---------------|------|-------|
+| `test_react_journey_classifies_runs_a_tool_and_emits_one_trace` | Full end-to-end react journey: a tool-needing message is classified to react by the fake Haiku classifier; the ReAct loop calls the Jira stub tool; the complete trace records route="react" with method="classifier" and classifier_model=HAIKU_MODEL_ID; two llm_calls (tool request + final answer) both attributed to strategy:react; skills_resolved.strategy_skills and org_skills populated, user_skills empty (D10 on-demand not always-on); one tool_call for jira_search_issues (access_mode=read); one external_data_access for system="jira"; cost breakdown includes both Haiku and react-model entries (D6); `actions_taken == []`; conversation persists IDLE after the turn. | acceptance | Phase 3 gate, Decision J, D10, D6 |
 
 ---
 
@@ -421,26 +566,32 @@ Shared fixtures only (no tests). Provides:
 | Core -- ConversationAgent | test_conversation_agent.py | 7 | Single writer of state (PRD 6) |
 | Core -- ConversationStore | test_conversation_store.py | 5 | Persistence round-trip, path traversal defence |
 | Core -- Dispatcher | test_dispatcher.py | 2 | Strategy resolution by name |
-| Core -- Pipeline | test_pipeline.py | 13 | Trace on every request, trace on failure, next_state (D1), route validation halts attachment+fast |
+| Core -- Pipeline | test_pipeline.py | 17 | Trace on every request, trace on failure, next_state (D1), route validation, classifier cost accumulation (D6), clarification + deep honest recording (J), attachment deterministic routing (J) |
 | Core -- Registries | test_registries.py | 6 | Register/get/list, duplicate rejection |
-| Core -- Router | test_router.py | 3 | State-gated routing, AWAITING_INPUT continuation |
-| Core -- State | test_state.py | 4 fn / 8 cases | Phase-to-state projection, recoverable vs terminal failure |
+| Core -- Classifier | test_classifier.py | 15 | Two-question Haiku rubric, JSON parsing, sentinel on malformed output, token cost threading (D6) |
+| Core -- Router | test_router.py | 9 | State-gated routing, AWAITING_INPUT continuation (D1), deterministic attachment pre-check (J), low-confidence clarification (J), deep recorded but not dispatched |
+| Core -- State | test_state.py | 8 cases | Phase-to-state projection, recoverable vs terminal failure |
 | Models -- Resolver | test_resolver.py | 6 | Three-level resolution (agent/strategy/system), fail-fast, from_file |
 | Models -- Pricing | test_pricing.py | 4 | Per-million-token math, model breakdown, fail-fast, from_file |
+| Models -- Client tools | test_client_tools.py | 6 | SDK response normalisation for tool-use, text/tool_use extraction, deep-copy isolation |
 | Skills -- Fragment | test_fragment.py | 6 | .md frontmatter parsing, missing/malformed key rejection, unsafe name rejection |
 | Skills -- Composer | test_composer.py | 7 | Fixed-order composition, per-tier SkillRefs, hash-equals-composed, name-collision (strategy wins), intra-tier collision |
 | Skills -- Store | test_store.py (skills) | 7 | Empty user handling, sorted load, non-.md ignored, user isolation, traversal + empty id → no skills |
 | Skills -- Registry | test_registry.py | 4 | Three-tier assembly, with_defaults loads shipped fragments |
-| Skills -- Ingest | test_ingest.py | 15 | Write-path copies + validates, read-path unchanged, update-in-place, traversal + empty id rejected, name-containment guard covers both user_id AND skill name; remove_user_skill write-path/read-path separation + unsafe name rejection |
+| Skills -- Ingest | test_ingest.py | 15 | Write-path copies + validates, read-path unchanged, update-in-place, traversal + empty id rejected, name-containment guard; remove_user_skill write-path/read-path separation + unsafe name rejection |
 | Strategies -- Fast | test_fast.py | 7 | Real LLM call, llm_call + cost recording, skills populated in 2b, price-by-resolver-id, composed system prompt + hash |
+| Strategies -- React | test_react.py | 14 | ReAct loop (reason→act→observe), tool recording, external_data_access, hard step cap (real counter), partial answer on cap, multi-tool batching, skill tool on-demand (D10), error observations, capacity error |
+| Tools -- SkillTool | test_skill_tool.py | 10 | On-demand user-skill listing + body fetch, fresh read per call (Decision E), schema optional name, type validation |
+| Tools -- JiraStub | test_jira_stub.py | 4 | Canned read tool, schema requires jql, stable issue shape |
 | Tracing -- Hashing | test_hashing.py | 7 | SHA-256 determinism, key-order independence |
 | Tracing -- Schema | test_schema.py | 6 | Frozen dataclass, schema-order keys, explicit nulls |
 | Tracing -- Store | test_store.py (tracing) | 7 | Write-once, blob persistence, path traversal defence |
-| Tracing -- Builder | test_trace.py | 22 | Integrity hash, actions_taken boundary, full recording surface, D3 convenience method |
+| Tracing -- Builder | test_trace.py | 38 | Integrity hash, actions_taken boundary, full recording surface, D3 convenience method, add_cost accumulation (D6), write-guard (D4 partial, access_mode=="write" raises) |
 | Validation -- Input | test_input.py | 5 | Well-formed check, size cap, no type gate |
 | Validation -- Route | test_route.py | 3 | Attachment+fast halts, attachment+react passes (PRD 12.1, PRD 13) |
-| E2E -- Spine | test_spine.py | 2 | Full pipeline acceptance, WS1 boundary invariant, Phase 2 llm_call + cost + route checkpoint + 2b skills block |
-| **Total** | **23 files** | **157 tests** | |
+| E2E -- Spine | test_spine.py | 2 | Full pipeline acceptance, WS1 boundary invariant, Phase 2 llm_call + cost + skills; Phase 3 two-model cost breakdown |
+| E2E -- React Journey | test_react_journey.py | 1 | Full react acceptance: classifier routes, loop runs tool, trace complete, D10 user_skills empty, D6 two-model cost, actions_taken == [] |
+| **Total** | **29 files** | **233 tests** | |
 
 ---
 
