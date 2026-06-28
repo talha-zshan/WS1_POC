@@ -16,6 +16,8 @@ class Settings(BaseSettings):
     # Limits (PRD open items — defaults safe for POC)
     react_step_limit: int = 10           # [OPEN item 2]
     fix_verify_cap: int = 5              # [OPEN item 3]
+    # Router: below this classifier confidence, ask the user to clarify [Decision J]
+    low_confidence_threshold: float = 0.6
     attachment_max_bytes: int = 10 * 1024 * 1024  # 10 MB
 
     # Storage paths (flat JSON for POC — PRD §14)

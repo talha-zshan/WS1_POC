@@ -44,6 +44,11 @@ class ModelResolver:
             raise ValueError(f"models config must be a mapping: {path}")
         return cls(data)
 
+    @property
+    def system_default(self) -> str:
+        """The system-default model id — used by the router classifier (PRD §10)."""
+        return self._default
+
     def resolve(self, strategy: str, agent: str | None = None) -> ModelChoice:
         strategy_config = self._strategies.get(strategy, {})
 

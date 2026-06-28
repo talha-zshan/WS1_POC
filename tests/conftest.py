@@ -37,13 +37,15 @@ def make_pipeline(
     from chatbot.core.conversation_store import ConversationStore
     from chatbot.core.dispatcher import Dispatcher
     from chatbot.core.registries import StrategyRegistry
-    from chatbot.core.router import Router
+    from chatbot.models.pricing import Pricing
     from chatbot.tracing.store import TraceStore
-    from tests.helpers import build_fast_strategy
+    from tests.helpers import build_fast_strategy, build_router
 
     def _make(
         strategy: Strategy | None = None,
         max_attachment_bytes: int = _TEN_MB,
+        route: str = "fast",
+        confidence: float = 0.95,
     ) -> tuple[Pipeline, Path]:
         registry = StrategyRegistry()
         registry.register(
@@ -52,9 +54,10 @@ def make_pipeline(
         agent = ConversationAgent(ConversationStore(tmp_path / "conversations"))
         pipeline = Pipeline(
             conversation_agent=agent,
-            router=Router(),
+            router=build_router(route=route, confidence=confidence),
             dispatcher=Dispatcher(registry),
             trace_store=TraceStore(tmp_path / "traces"),
+            pricing=Pricing.from_file(),
             max_attachment_bytes=max_attachment_bytes,
         )
         return pipeline, tmp_path

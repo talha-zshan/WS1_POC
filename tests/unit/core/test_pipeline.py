@@ -12,17 +12,24 @@ from chatbot.core.conversation_store import ConversationStore
 from chatbot.core.dispatcher import Dispatcher
 from chatbot.core.pipeline import Pipeline, build_pipeline
 from chatbot.core.registries import StrategyRegistry
-from chatbot.core.router import RouteDecision, Router
+from chatbot.core.router import RouteDecision
 from chatbot.core.state import ConversationState
+from chatbot.models.pricing import Pricing
 from chatbot.strategies.base import StrategyContext, StrategyResult
 from chatbot.tracing.schema import Principal
 from chatbot.tracing.store import TraceStore
 from tests.helpers import (
     CANNED_ANSWER,
+    HAIKU_MODEL_ID,
     FakeLLMClient,
     build_fast_strategy,
+    build_router,
     build_skill_registry,
 )
+
+# The fast strategy resolves to this model; the classifier resolves to Haiku.
+# A fast request therefore prices two distinct models into one trace.
+_SONNET_MODEL_ID = "claude-sonnet-4-6"
 
 MakePipeline = Callable[..., tuple[Pipeline, Path]]
 
@@ -67,10 +74,49 @@ class _FailingTraceStore:
         raise OSError("disk full")
 
 
+class _ReactEcho:
+    """A minimal strategy named 'react' for routing tests (no LLM call)."""
+
+    @property
+    def name(self) -> str:
+        return "react"
+
+    def execute(self, context: StrategyContext) -> StrategyResult:
+        return StrategyResult(response=f"react handled: {context.user_message}")
+
+
+class _AttachmentToFastRouter:
+    """Mis-routes an attachment to fast — to exercise the route-validation safety
+    net. The real router never does this (attachments go to react)."""
+
+    def route(
+        self,
+        conversation: Conversation,
+        *,
+        message: str,
+        has_attachments: bool,
+    ) -> RouteDecision:
+        return RouteDecision(
+            accepted=True,
+            strategy_name="fast",
+            reason="forced fast (test)",
+            method="classifier",
+            is_continuation=False,
+            pending_plan_id=None,
+            route_label="fast",
+        )
+
+
 class _NoStrategyRouter:
     """Router that accepts but names no strategy — a corrupt AWAITING_INPUT."""
 
-    def route(self, conversation: Conversation) -> RouteDecision:
+    def route(
+        self,
+        conversation: Conversation,
+        *,
+        message: str,
+        has_attachments: bool,
+    ) -> RouteDecision:
         return RouteDecision(
             accepted=True,
             strategy_name=None,
@@ -99,6 +145,82 @@ def test_happy_path_returns_response_and_marks_conversation_idle(
     assert conversation is not None
     assert conversation.state is ConversationState.IDLE
     assert len(conversation.history) == 2
+
+
+def test_fast_request_records_the_classifier_cost(
+    make_pipeline: MakePipeline, principal: Principal
+) -> None:
+    # the Haiku classifier call is priced into the trace even though it is not a
+    # strategy LLM call (F4).
+    pipeline, root = make_pipeline(route="fast")
+
+    result = pipeline.process(
+        conversation_id="c-1", message="what is 2+2?", principal=principal
+    )
+
+    trace = _trace(root, result.trace_id)
+    cost = trace["cost"]  # type: ignore[index]
+    breakdown = cost["model_breakdown"]  # type: ignore[index]
+    models = {b["model"] for b in breakdown}  # type: ignore[index]
+    # both the classifier (Haiku) and the fast strategy (Sonnet) are priced into
+    # the one trace — two distinct models, accumulated not overwritten (D6/F4).
+    assert HAIKU_MODEL_ID in models  # classifier cost present
+    assert _SONNET_MODEL_ID in models  # fast strategy cost present
+    assert len(breakdown) == 2
+    assert cost["total_input_tokens"] > 0  # type: ignore[index]
+
+
+def test_low_confidence_routes_to_a_clarification_response(
+    make_pipeline: MakePipeline, principal: Principal
+) -> None:
+    pipeline, root = make_pipeline(route="react", confidence=0.2)
+
+    result = pipeline.process(
+        conversation_id="c-1", message="do the thing", principal=principal
+    )
+
+    assert "clarify" in result.response.lower() or "say a bit more" in result.response
+    trace = _trace(root, result.trace_id)
+    assert trace["routing"]["decision"] == "clarification"  # type: ignore[index]
+    assert trace["routing"]["low_confidence_action"] == "clarify"  # type: ignore[index]
+    assert trace["outcome"]["status"] == "success"  # type: ignore[index]
+    # no strategy ran — no strategy LLM call
+    assert trace["llm_calls"] == []  # type: ignore[index]
+    # only the classifier (Haiku) is priced — no strategy model (F4)
+    breakdown = trace["cost"]["model_breakdown"]  # type: ignore[index]
+    assert {b["model"] for b in breakdown} == {HAIKU_MODEL_ID}  # type: ignore[index]
+    assert len(breakdown) == 1
+    # conversation stays IDLE (no work began)
+    conversation = ConversationStore(root / "conversations").get("c-1")
+    assert conversation is not None
+    assert conversation.state is ConversationState.IDLE
+    # both the user message and the clarification reply are recorded (Fix #1)
+    assert len(conversation.history) == 2
+    assert conversation.history[-1].role == "assistant"
+
+
+def test_deep_classification_is_recorded_but_returns_under_construction(
+    make_pipeline: MakePipeline, principal: Principal
+) -> None:
+    pipeline, root = make_pipeline(route="deep")
+
+    result = pipeline.process(
+        conversation_id="c-1", message="plan a big migration", principal=principal
+    )
+
+    assert "under construction" in result.response.lower()
+    trace = _trace(root, result.trace_id)
+    # honest audit: the decision is recorded as "deep" even though nothing ran
+    assert trace["routing"]["decision"] == "deep"  # type: ignore[index]
+    assert trace["llm_calls"] == []  # type: ignore[index]
+    assert trace["actions_taken"] == []  # type: ignore[index]
+    # only the classifier (Haiku) is priced — the deep strategy never ran
+    breakdown = trace["cost"]["model_breakdown"]  # type: ignore[index]
+    assert {b["model"] for b in breakdown} == {HAIKU_MODEL_ID}  # type: ignore[index]
+    assert len(breakdown) == 1
+    conversation = ConversationStore(root / "conversations").get("c-1")
+    assert conversation is not None
+    assert conversation.state is ConversationState.IDLE
 
 
 def test_pipeline_honours_strategy_next_state(
@@ -149,12 +271,49 @@ def test_validation_failure_still_writes_a_trace(
     assert trace["actions_taken"] == []
 
 
-def test_attachment_routed_to_fast_is_halted_by_route_validation(
+def test_attachment_is_deterministically_routed_to_react(
     make_pipeline: MakePipeline, principal: Principal
 ) -> None:
-    # The stub router sends everything to fast; an attachment must not be served
-    # by fast (PRD §12.1). Route validation halts it with an honest failure.
-    pipeline, root = make_pipeline()
+    # An attachment routes to react with no classifier call (Decision J, §12.1);
+    # route validation passes (react may receive files) and react is dispatched.
+    pipeline, root = make_pipeline(strategy=_ReactEcho())
+
+    result = pipeline.process(
+        conversation_id="c-1",
+        message="summarise this",
+        principal=principal,
+        attachments=[{"name": "a.pdf", "size_bytes": 10}],
+    )
+
+    assert "react handled" in result.response
+    trace = _trace(root, result.trace_id)
+    routing = trace["routing"]  # type: ignore[index]
+    assert routing["decision"] == "react"
+    assert routing["method"] == "deterministic"
+    assert routing["deterministic_override"] == "attachment"
+    # the deterministic pre-check skips the classifier entirely
+    assert routing["classifier_model"] is None
+    assert trace["actions_taken"] == []
+    assert trace["outcome"]["status"] == "success"  # type: ignore[index]
+
+
+def test_route_validation_halts_an_attachment_misrouted_to_fast(
+    tmp_path: Path, principal: Principal
+) -> None:
+    # Defense in depth: even if routing mis-sends an attachment to fast, route
+    # validation (§12.1) halts it with an honest failure before dispatch.
+    registry = StrategyRegistry()
+    registry.register(build_fast_strategy())
+    pipeline = Pipeline(
+        conversation_agent=ConversationAgent(
+            ConversationStore(tmp_path / "conversations")
+        ),
+        router=_AttachmentToFastRouter(),  # type: ignore[arg-type]
+        dispatcher=Dispatcher(registry),
+        trace_store=TraceStore(tmp_path / "traces"),
+        pricing=Pricing.from_file(),
+        max_attachment_bytes=_TEN_MB,
+    )
 
     result = pipeline.process(
         conversation_id="c-1",
@@ -164,14 +323,12 @@ def test_attachment_routed_to_fast_is_halted_by_route_validation(
     )
 
     assert "couldn't route" in result.response
-    trace = _trace(root, result.trace_id)
+    trace = _trace(tmp_path, result.trace_id)
     assert trace["outcome"]["status"] == "failure"  # type: ignore[index]
-    assert trace["actions_taken"] == []
     assert any(
         v["stage"] == "route" and v["halted"] is True  # type: ignore[index]
         for v in trace["validation"]  # type: ignore[index]
     )
-    # no LLM call was made — we halted before dispatch
     assert trace["llm_calls"] == []  # type: ignore[index]
 
 
@@ -261,6 +418,7 @@ def test_router_accepting_without_a_strategy_is_handled_gracefully(
         router=_NoStrategyRouter(),  # type: ignore[arg-type]
         dispatcher=Dispatcher(registry),
         trace_store=TraceStore(tmp_path / "traces"),
+        pricing=Pricing.from_file(),
         max_attachment_bytes=_TEN_MB,
     )
 
@@ -285,9 +443,10 @@ def test_trace_write_failure_does_not_crash_the_request(
         conversation_agent=ConversationAgent(
             ConversationStore(tmp_path / "conversations")
         ),
-        router=Router(),
+        router=build_router(),
         dispatcher=Dispatcher(registry),
         trace_store=_FailingTraceStore(),  # type: ignore[arg-type]
+        pricing=Pricing.from_file(),
         max_attachment_bytes=_TEN_MB,
     )
 
@@ -308,6 +467,7 @@ def test_build_pipeline_factory_wires_a_working_pipeline(
         attachment_max_bytes=_TEN_MB,
         anthropic_api_key="not-used-fake-client",
         user_skills_dir=tmp_path / "user_skills",
+        low_confidence_threshold=0.6,
     )
     # Inject a fake LLM client + a registry over the shipped skills so the
     # factory test stays offline.

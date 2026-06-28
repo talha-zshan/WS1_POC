@@ -25,7 +25,12 @@ from chatbot.models.client import LLMClient
 LOW_CONFIDENCE_THRESHOLD = 0.6
 _VALID_ROUTES: frozenset[str] = frozenset({"fast", "react", "deep"})
 
-_RUBRIC = """You are a request router. Classify the user's message into exactly \
+# The rubric system prompt begins with this sentence. Exposed so a test double
+# can recognise a classification call by its system prompt without duplicating
+# a marker string.
+ROUTER_SYSTEM_PREFIX = "You are a request router."
+
+_RUBRIC = ROUTER_SYSTEM_PREFIX + """ Classify the user's message into exactly \
 one of: fast, react, deep. Judge only the SHAPE of the work, never which skills \
 or knowledge might help.
 
@@ -49,6 +54,8 @@ class ClassifierResult:
     reason: str
     input_tokens: int
     output_tokens: int
+    # The model id the API echoed back — debug/audit only. Pricing uses the
+    # configured classifier_model_id (carried on RouteDecision), never this.
     model: str
 
 

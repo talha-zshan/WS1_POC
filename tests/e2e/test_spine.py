@@ -55,6 +55,9 @@ def test_spine_answers_a_simple_message_and_emits_a_complete_trace(
     assert trace["llm_calls"][0]["model_source"] == "strategy:fast"
     assert trace["cost"]["estimated_cost_usd"] > 0
     assert trace["cost"]["pricing_table_version"]
+    # Phase 3: the Haiku classifier cost is accumulated alongside the fast
+    # strategy's Sonnet cost — two model breakdowns in the one trace (F4/D6).
+    assert len(trace["cost"]["model_breakdown"]) == 2
 
     # Milestone 2b: the three-tier skills_resolved block is populated and the
     # llm_call's system_prompt_hash matches the resolved system prompt hash.

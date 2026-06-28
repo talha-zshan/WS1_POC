@@ -27,6 +27,7 @@ from chatbot.core.conversation import Conversation
 from chatbot.core.conversation_agent import ConversationAgent
 from chatbot.core.dispatcher import Dispatcher
 from chatbot.core.router import RouteDecision, Router
+from chatbot.core.state import ConversationState
 from chatbot.strategies.base import StrategyContext
 from chatbot.tracing.formatting import summarise
 from chatbot.tracing.hashing import hash_text
@@ -54,6 +55,14 @@ _BUSY_RESPONSE = (
     "Please wait for it to finish."
 )
 _ERROR_RESPONSE = "Sorry — something went wrong handling your request."
+_CLARIFY_RESPONSE = (
+    "I want to make sure I help with the right thing — could you say a bit more "
+    "about what you're asking for?"
+)
+_DEEP_UNAVAILABLE_RESPONSE = (
+    "Under construction: that request needs the deep agent, which isn't "
+    "available yet. Try rephrasing it as something simpler for now."
+)
 
 
 @dataclass(frozen=True)
@@ -68,6 +77,7 @@ class PipelineSettings(Protocol):
     attachment_max_bytes: int
     anthropic_api_key: str
     user_skills_dir: Path
+    low_confidence_threshold: float
 
 
 class Pipeline:
@@ -78,12 +88,14 @@ class Pipeline:
         router: Router,
         dispatcher: Dispatcher,
         trace_store: TraceStore,
+        pricing: Pricing,
         max_attachment_bytes: int,
     ) -> None:
         self._agent = conversation_agent
         self._router = router
         self._dispatcher = dispatcher
         self._trace_store = trace_store
+        self._pricing = pricing
         self._max_attachment_bytes = max_attachment_bytes
 
     def process(
@@ -167,8 +179,13 @@ class Pipeline:
             return response
 
         conversation = self._agent.record_user_message(conversation, message)
-        decision = self._router.route(conversation)
+        decision = self._router.route(
+            conversation, message=message, has_attachments=bool(attachments)
+        )
         builder.set_routing(_to_routing(decision))
+        # F4: price the classifier call (cost-only) before any early return, so
+        # the Haiku cost lands in the trace even when nothing is dispatched.
+        self._record_classifier_cost(builder, decision)
 
         if not decision.accepted:
             self._agent.save(conversation)
@@ -182,6 +199,20 @@ class Pipeline:
                 )
             )
             return _BUSY_RESPONSE
+
+        # F3: non-dispatching decisions are handled BEFORE the strategy_name guard
+        # (both have accepted=True, strategy_name=None).
+        if decision.route_label == "clarification":
+            return self._respond_without_strategy(
+                builder, conversation, _CLARIFY_RESPONSE, "clarification requested"
+            )
+        if decision.route_label == "deep":
+            return self._respond_without_strategy(
+                builder,
+                conversation,
+                _DEEP_UNAVAILABLE_RESPONSE,
+                "deep strategy not available (under construction)",
+            )
 
         strategy_name = decision.strategy_name
         if strategy_name is None:
@@ -239,6 +270,47 @@ class Pipeline:
         )
         return result.response
 
+    def _record_classifier_cost(
+        self, builder: TraceBuilder, decision: RouteDecision
+    ) -> None:
+        """Accumulate the router classifier's token cost (no dispatch needed)."""
+        if decision.classifier_model is None:
+            return
+        builder.add_cost(
+            self._pricing.cost_for(
+                decision.classifier_model,
+                decision.classifier_input_tokens,
+                decision.classifier_output_tokens,
+            )
+        )
+
+    def _respond_without_strategy(
+        self,
+        builder: TraceBuilder,
+        conversation: Conversation,
+        response: str,
+        summary: str,
+    ) -> str:
+        """A completed turn that dispatches no strategy (clarify / deep stub).
+
+        The conversation stays IDLE (no work began); the user message AND this
+        assistant reply are both recorded so the next turn has full context.
+        """
+        conversation = self._agent.record_response(
+            conversation, response, state=ConversationState.IDLE
+        )
+        self._agent.save(conversation)
+        builder.set_outcome(
+            Outcome(
+                status="success",
+                final_output_summary=summary,
+                final_output_ref=None,
+                human_facing_response_hash=hash_text(response),
+                error=None,
+            )
+        )
+        return response
+
     def _reset_to_idle(self, conversation_id: str) -> None:
         # best effort; reload so the user message persisted before dispatch is kept
         with contextlib.suppress(Exception):
@@ -263,6 +335,7 @@ def build_pipeline(
     registry over the LOCAL user-skill store at ``settings.user_skills_dir``
     (Decision A).
     """
+    from chatbot.core.classifier import RouteClassifier
     from chatbot.core.conversation_store import ConversationStore
     from chatbot.core.registries import StrategyRegistry, ToolRegistry
     from chatbot.models.client import AnthropicLLMClient
@@ -279,6 +352,13 @@ def build_pipeline(
     client = llm_client or AnthropicLLMClient(api_key=settings.anthropic_api_key)
     skills = skill_registry or _SkillRegistry.with_defaults(
         LocalSkillStore(settings.user_skills_dir)
+    )
+
+    classifier_model = resolver.system_default
+    router = Router(
+        classifier=RouteClassifier(llm_client=client, model_id=classifier_model),
+        classifier_model_id=classifier_model,
+        low_confidence_threshold=settings.low_confidence_threshold,
     )
 
     tools = ToolRegistry()
@@ -304,23 +384,26 @@ def build_pipeline(
     )
     return Pipeline(
         conversation_agent=ConversationAgent(ConversationStore(settings.conversations_dir)),
-        router=Router(),
+        router=router,
         dispatcher=Dispatcher(registry),
         trace_store=TraceStore(settings.traces_dir),
+        pricing=price_table,
         max_attachment_bytes=settings.attachment_max_bytes,
     )
 
 
 def _to_routing(decision: RouteDecision) -> Routing:
+    # F2: record the authoritative route_label (so deep/clarification log what was
+    # decided, not "rejected"); fall back to strategy_name then "rejected".
     return Routing(
-        decision=decision.strategy_name or "rejected",
+        decision=decision.route_label or decision.strategy_name or "rejected",
         reason=decision.reason,
-        confidence=1.0,
+        confidence=decision.confidence,
         method=decision.method,
-        classifier_model=None,
-        alternatives_considered=(),
-        deterministic_override=None,
-        low_confidence_action=None,
+        classifier_model=decision.classifier_model,
+        alternatives_considered=decision.alternatives,
+        deterministic_override=decision.deterministic_override,
+        low_confidence_action=decision.low_confidence_action,
         is_continuation=decision.is_continuation,
         pending_plan_id=decision.pending_plan_id,
     )

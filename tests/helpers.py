@@ -6,11 +6,14 @@ exercised by the manual demo / a key-gated integration test, not here.
 """
 from __future__ import annotations
 
+import json
 from collections import deque
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from chatbot.core.classifier import ROUTER_SYSTEM_PREFIX, RouteClassifier
 from chatbot.core.registries import ToolRegistry
+from chatbot.core.router import Router
 from chatbot.models.client import LLMClient, LLMResult, LLMToolResult
 from chatbot.models.pricing import Pricing
 from chatbot.models.resolver import ModelResolver
@@ -22,6 +25,8 @@ from chatbot.tracing.schema import Principal
 from chatbot.tracing.trace import TraceBuilder
 
 CANNED_ANSWER = "5 meters is 500 centimeters."
+# models.yaml system default — the router classifier model (no hardcoded id).
+HAIKU_MODEL_ID = ModelResolver.from_file().system_default
 
 
 class FakeLLMClient:
@@ -29,18 +34,30 @@ class FakeLLMClient:
 
     def __init__(
         self,
-        text: str = CANNED_ANSWER,
+        text: str | None = None,
         *,
         input_tokens: int = 12,
         output_tokens: int = 8,
         stop_reason: str = "end_turn",
         model_override: str | None = None,
         tool_turns: Sequence[LLMToolResult] | None = None,
+        route: str = "fast",
+        route_confidence: float = 0.95,
     ) -> None:
-        self._text = text
+        # When text is given explicitly, complete() always returns it (the
+        # classifier's own unit tests feed crafted JSON this way). When it is not
+        # given, a classifier-rubric call returns the configured `route` as JSON
+        # so the same fake doubles as the router classifier in a wired pipeline.
+        self._text_was_set = text is not None
+        self._text = text if text is not None else CANNED_ANSWER
         self._input_tokens = input_tokens
         self._output_tokens = output_tokens
         self._stop_reason = stop_reason
+        # When complete() is called with the classifier rubric, return this route
+        # as JSON instead of the canned text — so the same fake doubles for both
+        # the strategy call and the routing call in a wired pipeline.
+        self._route = route
+        self._route_confidence = route_confidence
         # When set, simulate the API echoing a different id than requested
         # (e.g. a dated variant), to prove cost is priced by the resolver id.
         self._model_override = model_override
@@ -65,8 +82,18 @@ class FakeLLMClient:
         self.calls.append(
             {"model": model, "messages": list(messages), "system": system}
         )
+        text = self._text
+        is_rubric = system is not None and system.startswith(ROUTER_SYSTEM_PREFIX)
+        if is_rubric and not self._text_was_set:
+            text = json.dumps(
+                {
+                    "route": self._route,
+                    "confidence": self._route_confidence,
+                    "reason": "fake-route",
+                }
+            )
         return LLMResult(
-            text=self._text,
+            text=text,
             model=self._model_override or model,
             input_tokens=self._input_tokens,
             output_tokens=self._output_tokens,
@@ -150,6 +177,21 @@ def build_react_strategy(
         skill_registry=build_skill_registry(),
         tool_registry=tool_registry or build_tool_registry(),
         step_limit=step_limit,
+    )
+
+
+def build_router(
+    *,
+    route: str = "fast",
+    confidence: float = 0.95,
+    low_confidence_threshold: float = 0.6,
+) -> Router:
+    """A Router whose classifier returns a fixed route (default fast), offline."""
+    client = FakeLLMClient(route=route, route_confidence=confidence)
+    return Router(
+        classifier=RouteClassifier(llm_client=client, model_id=HAIKU_MODEL_ID),
+        classifier_model_id=HAIKU_MODEL_ID,
+        low_confidence_threshold=low_confidence_threshold,
     )
 
 
