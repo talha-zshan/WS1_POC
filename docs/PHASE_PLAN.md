@@ -46,7 +46,7 @@ against a known-good baseline.
 | 1 — The spine | COMPLETE | Spine done end to end; 87 tests, 100% cov; human-confirmed 2026-06-23 |
 | 2 — Fast path | COMPLETE | Milestone 2a + 2b done (three-tier skills, user-skill ingest, 157 tests/98% cov); human-confirmed 2026-06-29 |
 | 3 — ReAct path | COMPLETE | Router classifier + react done; 233 tests/98% cov; H3/H4 frozen-doc reconciliation done; human-confirmed 2026-06-29 |
-| 4 — Deep agent core | IN_PROGRESS | Planning phase (2026-06-29) |
+| 4 — Deep agent core | IN_PROGRESS | Design locked 2026-06-29; build NOT started |
 | 5 — Deep agent depth | NOT_STARTED | |
 | 6 — Journeys & polish | NOT_STARTED | |
 
@@ -438,7 +438,7 @@ ARCHITECTURE.md     full — understand the fast path you're building on top of
 **Goal:** a multi-step request plans, confirms, executes, synthesises —
 free-planned, happy path only. This is the hardest phase.
 
-**Status:** IN_PROGRESS (planning, 2026-06-29)
+**Status:** IN_PROGRESS (design locked 2026-06-29; build NOT started)
 
 **PRD build-order steps:** 18 (sandbox), 19 (code generator), 20 (plan store),
 21 (specialists), 22 (lead), 23 (plan validation)
@@ -459,32 +459,62 @@ ARCHITECTURE.md     full — understand the full built system you're adding into
 
 **What needs to happen:**
 ```
-- tools/sandbox.py: isolated container from premade Dockerfile; resource
-  limits; captures stdout/stderr/exit; records execution_event in trace;
-  access_mode: execute
-- tools/code_generator.py: produces code as output, never runs it
-- strategies/deep_agent/plan_store.py: read/write/update plans (lead-only);
-  stores phase, revisions, per-step status + result refs; bridges turns
-- strategies/deep_agent/agents/base.py: stateless specialist interface
-- strategies/deep_agent/agents/researcher.py + writer.py + reviewer.py
-- strategies/deep_agent/lead.py: free-plans (no workflow matching yet);
-  stores plan; presents for confirmation; loads plan by id on turn 2 (NOT
-  from conversation context); delegates to specialists by capability;
-  synthesises; updates phase field (explicit, not inferred)
-- validation/plan.py: all steps reference registered agents + tools; no
-  cycles; non-empty
-- state: phase→state mapping table used for deep agent; AWAITING_INPUT on
-  plan presentation; BUSY on execution; IDLE on completion
-- happy path only: plan → confirm → execute → synthesise → done
-- run it: multi-step research request → plan shown → confirm → executes
-  → result; trace has plan, plan_hash, agent_invocations, per-step results
+Block 4a — schema amendment + write-path enablement (Decisions P4-B + K):
+  - schema.py: AgentInvocation.llm_call_ref -> llm_call_refs: tuple[str, ...]
+    applied ATOMICALLY with TRACE_SCHEMA.md (frozen amendment, human signed off)
+  - ActionTaken FROZEN record + record_action builder path in trace.py;
+    AccessMode.WRITE = "write"; guards changed from forbid-write to gate-write
+  - ~13 existing actions_taken==[] and write-guard assertions rewritten
+
+Block 4b — GitHub MCP write tool (Decision K):
+  - tools/github_tool.py: read+write (read files, create branch, commit,
+    open PR, open issue) via GitHub MCP; records ActionTaken in trace
+  - Confluence DROPPED; tools/jira_stub.py retained as read-only stub
+
+Block 4c — sandbox + code generator (Decisions P4-D; Docker confirmed):
+  - tools/sandbox.py: Docker container; resource limits; captures
+    stdout/stderr/exit; records execution_event in trace; access_mode: execute
+  - tools/code_generator.py: produces code as output, never runs it
+
+Block 4d — tool-capable specialists (Decision P4-A):
+  - strategies/deep_agent/agents/base.py: specialist interface backed by a
+    scoped ReAct loop (reuses react/loop.py machinery)
+  - strategies/deep_agent/agents/researcher.py: pulls its own data via
+    read-tools (GitHub read + Jira stub); does NOT force lead to pre-fetch
+  - strategies/deep_agent/agents/writer.py + reviewer.py
+  - specialist model: claude-sonnet-4-6 (Decision P4-C)
+
+Block 4e — plan store, lead, validation:
+  - strategies/deep_agent/plan_store.py: read/write/update plans (lead-only);
+    stores phase, revisions, per-step status + result refs; bridges turns
+  - strategies/deep_agent/lead.py: free-plans (no workflow matching yet);
+    stores plan; presents for confirmation; loads plan by id on turn 2 (NOT
+    from conversation context); delegates to specialists; synthesises; updates
+    phase field explicitly
+  - lead model: claude-opus-4-8 (Decision P4-C)
+  - validation/plan.py: all steps reference registered agents + tools; no
+    cycles; non-empty
+
+State + happy path:
+  - AWAITING_INPUT on plan presentation; BUSY on execution; IDLE on completion
+  - happy path only: plan -> confirm -> execute -> synthesise -> done
+
+Flagship journey (Decisions P4-D + K):
+  - "understand a repo + build a UI component, opening a real GitHub PR/issue"
+  - gated by plan-confirm (APPROVE-ONLY); write records populate actions_taken
+
+- run it: "build a UI + open a PR" request -> plan shown -> confirmed -> lead
+  delegates (researcher reads repo via GitHub, writer generates code,
+  sandbox runs it, lead opens GitHub PR/issue) -> synthesis response;
+  trace has plan, plan_hash, agent_invocations (llm_call_refs),
+  execution_events, actions_taken (write records)
 - commit: "Phase 4 complete — deep agent core happy path"
 ```
 
 **Done:** —
 **Working:** —
 **Broken / in progress:** —
-**Next step:** Phase 3 closed; Phase 4 ready to plan/start (2026-06-29).
+**Next step:** Design locked 2026-06-29. Start build at block 4a (schema amendment + ActionTaken record, applied atomically to schema.py + TRACE_SCHEMA.md).
 
 ---
 
@@ -626,6 +656,14 @@ ARCHITECTURE.md     full — you are about to finalise this; read it critically.
 | 2026-06-26 | J RESOLVED: router classification rubric — layered: deterministic pre-checks first (paused deep agent -> deep resume; attachment -> react), then cheap Haiku classifier with two yes/no questions: Q1 external-data-needed? (no -> fast, yes -> Q2); Q2 plan-worthy? (no -> react, yes -> deep). Low confidence -> clarify. Skill-blind (D10). Maps field-for-field to the frozen Routing trace block — no schema change. Build: Phase 3, replacing the stub (Decision D). Also: D11 DEFERRED — cross-strategy escalation mid-run (strategy hands off when work exceeds its shape) left out of POC scope; misroutes degrade rather than self-heal, acceptable for POC. | Concrete rubric for the real router classifier (Phase 3). CLAUDE.md §6 J + §7 D11. |
 | 2026-06-28 | D6 RESOLVED: `add_cost` multi-call accumulator built in Phase 3 block 3a. Replaces last-writer-wins `set_cost` for multi-call strategies (react/deep). Additive accumulation across models; merges same-model breakdowns; raises on pricing_table_version mismatch. | Required for react: classifier (Haiku) + strategy steps all price into one trace. CLAUDE.md §6. |
 | 2026-06-28 | D4 PARTIAL RESOLVED (write-guard only): `record_tool_call` and `record_external_data_access` now raise ValueError when `access_mode=="write"` (block 3c). D4 items (2)-(4) (network=none for execution events, cross-ref existence, llm_call_ref plural) remain deferred to Phase 4 — no agent invocations or execution events emitted until deep agent. CLAUDE.md §7 D4. | Prevents the trace from recording a write in WS1's read-only audit trail. |
+| 2026-06-29 | MCPs (Phase 4): GitHub (read+write) + Jira (read); Confluence DROPPED. | Confluence not needed for flagship journey; GitHub write is required by Decision K. Replaces the "Jira, Confluence" default. CLAUDE.md §6. |
+| 2026-06-29 | Container runtime RESOLVED: Docker (user has Docker locally; no platform-team confirmation needed for POC). | Unblocks Phase 4 sandbox build. Replaces the "confirm with platform team" open item. CLAUDE.md §6. |
+| 2026-06-29 | P4-A RESOLVED: specialists are tool-capable mini-agents (scoped ReAct loop, reuse react/loop.py). Diverges from PRD §7 "one LLM each". | Researcher must read external data (Jira/GitHub); a pure-reasoning single-shot specialist can't self-serve, forcing the lead to become the universal data-fetcher. CLAUDE.md §6. |
+| 2026-06-29 | P4-B RESOLVED: AgentInvocation.llm_call_ref -> llm_call_refs: tuple[str, ...] = (). FROZEN schema amendment (human signed off). Applied atomically at block 4a. Resolves D4 item (4). | Tool-capable specialists (P4-A) make multiple LLM calls per invocation; singular ref no longer fits; symmetric with existing tuple groupings. CLAUDE.md §6. |
+| 2026-06-29 | P4-C RESOLVED: lead model = claude-opus-4-8; specialists = claude-sonnet-4-6. pricing.yaml gains opus-4-8 entry (PLACEHOLDER at 5/25 per million; version 2026-06-29). config/models.yaml + config/pricing.yaml already updated. | opus-4-8 was unpriced — fail-fast on first deep request; lead/specialist model split matches reasoning depth required. CLAUDE.md §6. |
+| 2026-06-29 | P4-D RESOLVED: Docker sandbox + code_generator built in Phase 4. Sandbox demo folded into flagship journey (Decision K) — no separate execute-only test. | Container runtime confirmed Docker; old read-only flagship never ran code — awkward sandbox demo. CLAUDE.md §6. |
+| 2026-06-29 | K RESOLVED: WS1 gains a GATED write path. AccessMode.WRITE added; trace guards flipped from forbid to gate; ActionTaken FROZEN record + record_action builder path. GUARDRAIL: plan-then-confirm (APPROVE-ONLY). Scoped to deep agent under approved plan — fast/react remain read-only. Full amendments (schema, ~13 test rewrites, site Ch.08/Ch.11) land at blocks 4a + 4b. Secret management waived (POC). | Flagship journey requires real GitHub PR/issue writes; write path is gated, not open — audit guarantees preserved for non-write paths. CLAUDE.md §6 K. |
+| 2026-06-29 | D12 DEFERRED: write target for e2e build-a-UI journey (new branch in this repo vs. a separate clone). Does not block build — GitHub write tool takes repo coordinate at call time (target-agnostic). Revisit before running e2e. | Target-agnostic by design; defer until e2e is about to run. CLAUDE.md §7 D12. |
 
 ---
 
@@ -651,6 +689,7 @@ ARCHITECTURE.md     full — you are about to finalise this; read it critically.
 | 2026-06-25 | 2 (2b rebuild + hardening) | Milestone 2b was rebuilt on this workstation to match the spec docs; ran python-reviewer + ws1-invariants; ws1-invariants all PASS; python-reviewer caught a CRITICAL path-traversal via skill `name` (frontmatter for add, caller arg for remove) — FIXED with is_valid_skill_name() validation at the parse boundary in fragment.py plus a remove-path guard in ingest.py, locked by 4 new tests (name-traversal on fragment + ingest add + ingest remove, and an intra-tier collision test on composer). Also fixed HIGHs: empty composition now sends system=None not ""; demo shares one SkillRegistry with the pipeline; frontmatter regex admits an empty block. Validated live with one real Anthropic call: a user skill composed into the system prompt, trace skills_resolved populated across all three tiers, system_prompt_hash == resolved_system_prompt_hash, actions_taken == []. 157 tests, 98% cov, ruff + mypy --strict clean. | Await human confirmation to close Phase 2 |
 | 2026-06-28 | 3 (3a–3g complete) | Built all of Phase 3: 3a add_cost accumulator (D6, 9 tests); 3b complete_with_tools + LLMToolResult + ToolUseBlock SDK normalisation (6 tests); 3c JiraSearchIssuesStub + SkillTool + TraceBuilder write-guard access_mode=="write" raises (14 tests, D4 partial); 3d ReactStrategy + ReAct loop (reason→act→observe, hard step cap, multi-tool batching, error capture, skill tool on-demand D10, cost via add_cost D6, 14 tests); 3e RouteClassifier — cheap Haiku rubric, defensive JSON parsing, zero-confidence sentinel on malformed output, token cost threading for D6 (15 tests); 3f router rewrite + pipeline wiring — RouteDecision gains route_label + classifier fields, deterministic attachment pre-check, clarification path, deep recorded but not dispatched, classifier cost accumulated before early returns (9 router tests + 4 pipeline tests); 3g doc reconciliation (this entry). Reviews: python-reviewer APPROVE-WITH-FIXES (all applied), ws1-invariants invariant-clean 0 findings. 233 tests, 98% cov, ruff + mypy --strict clean. | Await human confirmation to close Phase 3 |
 | 2026-06-29 | 3->4 | Human confirmed Phase 3 complete (router classifier + react, 3a–3g, 233 tests, H3/H4 frozen-doc reconciliation done). Phase 3 CLOSED. Beginning Phase 4 (deep agent core) planning. | Phase 4 planning |
+| 2026-06-29 | 4 (design) | Locked all Phase 4 design decisions — no code written. MCP choices finalised (GitHub read+write + Jira read; Confluence dropped). Docker confirmed as sandbox runtime. Specialist shape: tool-capable mini-agents reusing react/loop.py (P4-A). AgentInvocation.llm_call_refs plural amendment (P4-B, frozen schema, human sign-off). Lead/specialist model split + opus-4-8 pricing placeholder (P4-C). Flagship journey updated: deep agent understands a repo + builds a UI, opening real GitHub PR/issue (P4-D + K). Gated external write path unlocked for deep agent under approved plan; read-only invariant retained for fast/react (Decision K). D12 deferred (write target for e2e). CLAUDE.md §4/§5/§6/§7 + PHASE_PLAN.md updated. | Start Phase 4 build at block 4a (schema amendment + ActionTaken record) |
 
 ---
 

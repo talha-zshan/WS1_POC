@@ -11,14 +11,16 @@
 
 ```
 PHASE:          4 — Deep agent core
-STATUS:         NOT_STARTED (Phase 3 closed 2026-06-29; planning Phase 4 next)
-WORKING ON:     nothing in progress (about to plan Phase 4)
-NEXT STEP:      do the Phase 4 PHASE-START read + produce an implementation
-                plan, then build PRD steps 18-23 (sandbox, code generator,
-                plan store, specialists, lead, plan validation).
+STATUS:         IN_PROGRESS (design locked 2026-06-29; build NOT started)
+WORKING ON:     nothing in code yet — design decisions locked, ready to build
+NEXT STEP:      block 4a — apply schema amendment (AgentInvocation.llm_call_refs
+                + ActionTaken record) atomically in schema.py + TRACE_SCHEMA.md,
+                rewrite ~13 write-guard/actions_taken test assertions; then
+                block 4b (GitHub write tool).
 BLOCKED ON:     nothing
-NOTE:           TRACE_SCHEMA.md is FROZEN (2026-06-22). Do not modify
-                without explicit human decision.
+NOTE:           TRACE_SCHEMA.md has a pending frozen amendment (Decisions P4-B +
+                K) to be applied atomically at block 4a with explicit human
+                sign-off already given. Until then the schema file is as-is.
 PHASE DETAIL:   → read PHASE_PLAN.md § "Phase 4 — Deep agent core"
 ```
 
@@ -81,6 +83,13 @@ is settled; this doc describes it.
 raw SDK only             no LangChain or agent framework (PRD §3.6)
 freeze trace schema      before writing any strategy code (build step 1)
 actions_taken = []       always empty in WS1 — there is an acceptance test
+                         (REVISED by Decision K — deep agent under an approved
+                         plan now populates actions_taken; still [] for fast/react
+                         and enforced in code until block 4b)
+access_mode read-only    fast/react strategies never write; deep agent writes are
+                         gated by plan-confirm (Decision K); the
+                         access_mode=="write" guard is not removed — it is
+                         flipped from forbid to gate at block 4b
 source-agnostic store    store.get_user_skills(user_id) — never hardcode
                          a repo path (PRD §11.2)
 hard cap in CODE         fix-and-verify cap is a real counter, not a prompt
@@ -105,11 +114,9 @@ build model         /model opus for all phases. Haiku only for the
 ## 5. Open decisions (do not invent — use the default, flag it)
 
 ```
-which two MCPs          default: Jira, Confluence
 ReAct step limit        default: 10
 fix-and-verify cap      default: 5
 low-confidence routing  default: ask for clarification
-container runtime       confirm with platform team
 Q1: user self-author?   policy — does not block POC build
 ```
 
@@ -266,6 +273,84 @@ J — router classification rubric            RESOLVED 2026-06-26
            with NO schema change. Build: Phase 3, replacing the stub (Decision
            D). Treat as a refinable starting rubric — validate/tune once react
            and deep actually run.
+
+MCPs (Phase 4)                                RESOLVED 2026-06-29
+  Issue:   which two MCP integrations to build for the POC; Jira and Confluence
+           were the defaults but Confluence was never required by the flagship
+           journey.
+  Decided: GitHub (read+write) + Jira (read). Confluence DROPPED — not needed
+           for the flagship journey and adds scope without payoff. GitHub write
+           is required by the gated write path (Decision K).
+
+Container runtime                              RESOLVED 2026-06-29
+  Issue:   container runtime for the sandbox was unconfirmed ("confirm with
+           platform team").
+  Decided: Docker. User has Docker locally; no platform-team confirmation
+           needed for the POC.
+
+P4-A — deep-agent specialist shape             RESOLVED 2026-06-29
+  Issue:   PRD §7 says specialists are "task in, result out, one LLM each",
+           but the researcher must READ Jira/GitHub to get its own data. A
+           single-shot pure-reasoning specialist cannot self-serve — it forces
+           the lead to pre-fetch everything and become the universal data-
+           fetcher.
+  Decided: specialists are tool-capable mini-agents — a scoped ReAct loop
+           reusing the Phase 3 react/loop.py machinery. Researcher pulls its
+           own data via read-tools; lead plans, delegates, and synthesises.
+           Consciously diverges from PRD §7's literal "one LLM each".
+
+P4-B — AgentInvocation.llm_call_refs (FROZEN schema amendment)  RESOLVED 2026-06-29
+  Issue:   a tool-capable specialist (Decision P4-A) makes MULTIPLE LLM calls
+           per invocation; the singular llm_call_ref: str | None field no
+           longer fits.
+  Decided: amend to llm_call_refs: tuple[str, ...] = (). AgentInvocation is
+           the natural audit unit and already groups tool_call_refs /
+           execution_event_refs as tuples — plural LLM refs is symmetric.
+           Human signed off on the frozen-schema amendment. Applied ATOMICALLY
+           (schema.py + TRACE_SCHEMA.md) at build block 4a — not yet applied.
+           Resolves D4 item (4).
+
+P4-C — deep-agent model split + opus-4-8 pricing  RESOLVED 2026-06-29
+  Issue:   deep_agent default was claude-opus-4-8 but opus-4-8 was unpriced
+           (pricing.yaml had only opus-4-6) -> fail-fast on first deep request.
+           Lead and specialist models also needed an explicit split.
+  Decided: lead = claude-opus-4-8; specialists (researcher/writer/reviewer) =
+           claude-sonnet-4-6 (set in models.yaml agents:). pricing.yaml gains
+           a claude-opus-4-8 entry (PLACEHOLDER mirroring opus-4-6 at 5/25;
+           version bumped to 2026-06-29) — placeholder pending real rates.
+           config/models.yaml and config/pricing.yaml already updated.
+
+P4-D — sandbox runtime + flagship demo         RESOLVED 2026-06-29
+  Issue:   container runtime was unconfirmed (resolved above as Docker). The
+           old read-only research-and-report flagship never executed code,
+           making the real sandbox awkward to demonstrate.
+  Decided: runtime = Docker (confirmed). Real Docker sandbox + code_generator
+           built in Phase 4. Sandbox demo folded into the new flagship journey
+           (Decision K): the deep agent generates and runs UI code in the
+           sandbox. No separate execute-only test needed.
+
+K — gated external WRITE path                  RESOLVED 2026-06-29
+  Issue:   the flagship deep-agent journey ("understand a repo + build a UI,
+           opening real GitHub issues/PRs") requires writing to an external
+           system. WS1 was provably read-only (actions_taken always [],
+           access_mode never "write", with a dedicated acceptance test).
+  Decided: WS1 gains a GATED write path. AccessMode gains WRITE = "write"; the
+           two trace.py guards (record_tool_call ~314 and
+           record_external_data_access ~324/329) change from forbidding write
+           to gating it; a new FROZEN ActionTaken record + record_action builder
+           path populate actions_taken. GUARDRAIL: the deep agent's existing
+           plan-then-confirm (APPROVE-ONLY) — the human approves a plan that
+           lists the writes before execution; no separate confirmation gate is
+           added.
+           Scoping: (1) the read-only invariant is NOT deleted — it still holds
+           for fast/react and any non-approved path; only the deep agent under
+           an approved plan may write. (2) The FROZEN TRACE_SCHEMA.md amendment
+           (actions_taken shape + access_mode write legal) + the ~13
+           actions_taken==[] / write-guard assertion rewrites + site Ch.08/Ch.11
+           + CLAUDE.md §4 wording changes ALL land at build time (blocks 4a
+           schema/ActionTaken, 4b GitHub write tool) — NOT now.
+           Secret management WAIVED for the POC (local GitHub MCP auth; no
+           secret manager).
 ```
 
 ---
@@ -370,6 +455,14 @@ D11 — cross-strategy escalation mid-run    DEFERRED 2026-06-26
     POC (misroutes are recoverable via clarification / a fresh turn).
   Revisit when: hardening beyond the POC, once react and deep both exist and
     graceful misroute-recovery matters.
+
+D12 — write target for e2e build-a-UI journey  DEFERRED 2026-06-29
+  What it is: the deep-agent e2e journey ("build a UI + open a GitHub PR")
+    needs a target repo. Whether the agent writes into a new branch of THIS
+    repo or a separate clone is undecided.
+  Consequence of deferring: does not block the build — the GitHub write tool
+    takes the repo coordinate at call time (target-agnostic).
+  Revisit when: before running the e2e journey end-to-end.
 ```
 
 ---
