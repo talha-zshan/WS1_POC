@@ -438,7 +438,7 @@ ARCHITECTURE.md     full — understand the fast path you're building on top of
 **Goal:** a multi-step request plans, confirms, executes, synthesises —
 free-planned, happy path only. This is the hardest phase.
 
-**Status:** IN_PROGRESS (design locked 2026-06-29; build NOT started)
+**Status:** IN_PROGRESS (plan locked + approved 2026-06-29; build NOT started, paused on context budget)
 
 **PRD build-order steps:** 18 (sandbox), 19 (code generator), 20 (plan store),
 21 (specialists), 22 (lead), 23 (plan validation)
@@ -457,59 +457,100 @@ TRACE_SCHEMA.md     skim §3 — you are now populating plan + execution blocks
 ARCHITECTURE.md     full — understand the full built system you're adding into
 ```
 
-**What needs to happen:**
+**What needs to happen (finalized 8-block walking-skeleton order):**
 ```
-Block 4a — schema amendment + write-path enablement (Decisions P4-B + K):
-  - schema.py: AgentInvocation.llm_call_ref -> llm_call_refs: tuple[str, ...]
-    applied ATOMICALLY with TRACE_SCHEMA.md (frozen amendment, human signed off)
-  - ActionTaken FROZEN record + record_action builder path in trace.py;
-    AccessMode.WRITE = "write"; guards changed from forbid-write to gate-write
-  - ~13 existing actions_taken==[] and write-guard assertions rewritten
+Block 4a — Schema + trace foundations (Decisions P4-B + K):
+  - schema.py: AgentInvocation.llm_call_refs: tuple[str, ...] (plural) — applied
+    ATOMICALLY with TRACE_SCHEMA.md (frozen amendment, human signed off). ONLY
+    block that edits the frozen TRACE_SCHEMA.md.
+  - AccessMode.WRITE = "write"; flip the two trace.py write-guards from forbid
+    to GATE (flag-based write gate on TraceBuilder, default closed).
+  - Design the ActionTaken frozen record (fields: system, operation, target,
+    access_mode="write", result_status, result_ref, error, invoked_by_agent,
+    step_id, at, reversible) + record_action (gated) + populate actions_taken
+    at finalise.
+  - Add record_execution_event guards (access_mode=="execute",
+    resource_limits.network=="none").
+  - Add builder-owned next_tool_ref()/next_exec_ref() counters.
+  - Add a NON-RAISING validate_cross_refs() — NOT called inside finalise
+    (finalise must stay raise-free, TRACE_SCHEMA inv.1).
+  - Keep tier-scoped actions_taken==[] assertions for fast/react.
+  - Test churn: ~1 structural test + 4 write-guards reframed + new invariant
+    tests. Most existing assertions stay valid as tier-scoped (fast/react) checks.
 
-Block 4b — GitHub MCP write tool (Decision K):
-  - tools/github_tool.py: read+write (read files, create branch, commit,
-    open PR, open issue) via GitHub MCP; records ActionTaken in trace
-  - Confluence DROPPED; tools/jira_stub.py retained as read-only stub
+Block 4-seam — Deep dispatch + state skeleton:
+  - Add StrategyResult.pending_plan_id + StrategyContext.pending_plan_id.
+  - ConversationAgent: set/clear pending_plan_id (single-writer preserved).
+  - Router: deep -> deep_agent name translation.
+  - Remove pipeline deep-stub; add plans_dir in settings.
+  - plan_store.py (lead-only accessor).
+  - STUB lead: fake plan -> AWAITING_INPUT; turn-2 trivial -> IDLE.
+  - Note: Conversation.with_pending_plan_id already exists and router already
+    reads pending_plan_id — only the carrier + conv-agent set/clear are new.
 
-Block 4c — sandbox + code generator (Decisions P4-D; Docker confirmed):
-  - tools/sandbox.py: Docker container; resource limits; captures
-    stdout/stderr/exit; records execution_event in trace; access_mode: execute
-  - tools/code_generator.py: produces code as output, never runs it
+Block 4-loop — React loop refactor for reuse:
+  - Fix the tool-ref collision: replace loop-local tool_seq with builder-owned
+    next_tool_ref so refs are globally unique per request.
+  - Loop returns a LoopResult (text + llm_call_refs + tool_call_refs +
+    execution_event_refs + outcome).
+  - Thread step_id; add ExecutionTool protocol branch recording ExecutionEvent.
+  - REGRESSION-GATE: react's existing 14 tests must all pass after refactor.
 
-Block 4d — tool-capable specialists (Decision P4-A):
+Block 4c — Sandbox + code generator (Docker confirmed):
+  - tools/sandbox.py: Docker --network none, resource limits, PRD §8.2
+    ran-vs-could-not-run outcome classification, implements ExecutionTool.
+  - tools/code_generator.py: writer specialist LLM output — produces code,
+    never executes it.
+  - +security-reviewer. Docker mocked in unit tests; real-Docker as a marked
+    integration test.
+
+Block 4b — GitHub MCP tools (read then write) + Jira stub retained:
+  - tools/mcp_client.py: OUR OWN stdio/JSON-RPC client to a LOCALLY-RUN
+    GitHub MCP server (option b — NOT the Anthropic SDK MCP connector, which
+    would break trace ownership); PAT auth, secret mgmt waived for POC.
+  - tools/github_read_tool.py: ExternalDataTool, READ.
+  - tools/github_write_tool.py: WRITE; records ActionTaken; runtime assertion
+    the write gate is open.
+  - +security-reviewer (PAT never enters the trace).
+
+Block 4d — Tool-capable specialists:
   - strategies/deep_agent/agents/base.py: specialist interface backed by a
-    scoped ReAct loop (reuses react/loop.py machinery)
-  - strategies/deep_agent/agents/researcher.py: pulls its own data via
-    read-tools (GitHub read + Jira stub); does NOT force lead to pre-fetch
-  - strategies/deep_agent/agents/writer.py + reviewer.py
-  - specialist model: claude-sonnet-4-6 (Decision P4-C)
+    scoped ReAct loop (reuses react/loop.py); model = claude-sonnet-4-6.
+  - strategies/deep_agent/agents/researcher.py: read tools, self-serves.
+  - strategies/deep_agent/agents/writer.py: uses code_generator.
+  - strategies/deep_agent/agents/reviewer.py.
+  - Lead assembles AgentInvocations from returned refs.
 
-Block 4e — plan store, lead, validation:
-  - strategies/deep_agent/plan_store.py: read/write/update plans (lead-only);
-    stores phase, revisions, per-step status + result refs; bridges turns
-  - strategies/deep_agent/lead.py: free-plans (no workflow matching yet);
-    stores plan; presents for confirmation; loads plan by id on turn 2 (NOT
-    from conversation context); delegates to specialists; synthesises; updates
-    phase field explicitly
-  - lead model: claude-opus-4-8 (Decision P4-C)
-  - validation/plan.py: all steps reference registered agents + tools; no
-    cycles; non-empty
+Block 4e — Real lead planning + plan validation:
+  - Replace the stub lead: free-plan on claude-opus-4-8; store; present
+    AWAITING_INPUT; turn-2 continuation treated as APPROVAL (modify/cancel
+    deferred to Phase 5); open write gate post-approval; delegate; build
+    cross-ref-clean AgentInvocations; call validate_cross_refs() before finalise
+    inside the pipeline try/except; explicit phase updates;
+    current_plan_hash/approved_version.
+  - validation/plan.py: steps reference registered agents+tools, no cycles,
+    non-empty.
 
-State + happy path:
-  - AWAITING_INPUT on plan presentation; BUSY on execution; IDLE on completion
-  - happy path only: plan -> confirm -> execute -> synthesise -> done
+Block flagship — E2E journey + D4 sweep:
+  - Real repo -> build UI -> open real GitHub PR/issue, gated by plan-confirm.
+  - Trace: plan, plan_hash, agent_invocations (llm_call_refs),
+    execution_events, populated actions_taken.
+  - Resolve D12 (write target) at run time.
+  - D4 invariant sweep: full D4 resolution across all four sub-items.
+  - Human confirms before phase close.
 
-Flagship journey (Decisions P4-D + K):
-  - "understand a repo + build a UI component, opening a real GitHub PR/issue"
-  - gated by plan-confirm (APPROVE-ONLY); write records populate actions_taken
-
-- run it: "build a UI + open a PR" request -> plan shown -> confirmed -> lead
-  delegates (researcher reads repo via GitHub, writer generates code,
-  sandbox runs it, lead opens GitHub PR/issue) -> synthesis response;
-  trace has plan, plan_hash, agent_invocations (llm_call_refs),
-  execution_events, actions_taken (write records)
-- commit: "Phase 4 complete — deep agent core happy path"
+Per-block conventions (apply to every block):
+  TDD (tests first), 85%+ coverage, ruff + mypy --strict clean.
+  Reviewers: tdd-guide -> python-reviewer + ws1-invariants + trace-builder;
+  +security-reviewer on blocks 4b, 4c, flagship;
+  mle-reviewer ONLY if model-selection/eval code changes.
+  Conventional commit + push on phase-4 branch per block.
+  config/models.yaml stays unstaged (not committed mid-phase).
 ```
+
+**Operational prerequisite:** blocks 4b + flagship require a locally-run GitHub
+MCP server + a PAT in env; everything through blocks 4a–4c is buildable and
+testable offline.
 
 **Done:** —
 **Working:** —
@@ -664,6 +705,7 @@ ARCHITECTURE.md     full — you are about to finalise this; read it critically.
 | 2026-06-29 | P4-D RESOLVED: Docker sandbox + code_generator built in Phase 4. Sandbox demo folded into flagship journey (Decision K) — no separate execute-only test. | Container runtime confirmed Docker; old read-only flagship never ran code — awkward sandbox demo. CLAUDE.md §6. |
 | 2026-06-29 | K RESOLVED: WS1 gains a GATED write path. AccessMode.WRITE added; trace guards flipped from forbid to gate; ActionTaken FROZEN record + record_action builder path. GUARDRAIL: plan-then-confirm (APPROVE-ONLY). Scoped to deep agent under approved plan — fast/react remain read-only. Full amendments (schema, ~13 test rewrites, site Ch.08/Ch.11) land at blocks 4a + 4b. Secret management waived (POC). | Flagship journey requires real GitHub PR/issue writes; write path is gated, not open — audit guarantees preserved for non-write paths. CLAUDE.md §6 K. |
 | 2026-06-29 | D12 DEFERRED: write target for e2e build-a-UI journey (new branch in this repo vs. a separate clone). Does not block build — GitHub write tool takes repo coordinate at call time (target-agnostic). Revisit before running e2e. | Target-agnostic by design; defer until e2e is about to run. CLAUDE.md §7 D12. |
+| 2026-06-29 | Phase 4 implementation shape adopted: (1) GitHub MCP = option (b) — WS1's own stdio/JSON-RPC client to a locally-run GitHub MCP server (not the Anthropic SDK connector, which executes tools inside the API and breaks trace ownership); PAT auth; secret management waived for POC. (2) Planner defaults: code_generator = writer specialist's LLM output (not a separate tool); turn-2 continuation = plan approval (modify/cancel deferred to Phase 5). (3) 8-block walking-skeleton order finalised (4a → 4-seam → 4-loop → 4c → 4b → 4d → 4e → flagship). | Seals Phase 4 build plan before the first block. See Phase 4 block list above. CLAUDE.md §6 K.1. |
 
 ---
 

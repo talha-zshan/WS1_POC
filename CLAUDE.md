@@ -11,12 +11,13 @@
 
 ```
 PHASE:          4 — Deep agent core
-STATUS:         IN_PROGRESS (design locked 2026-06-29; build NOT started)
-WORKING ON:     nothing in code yet — design decisions locked, ready to build
-NEXT STEP:      block 4a — apply schema amendment (AgentInvocation.llm_call_refs
-                + ActionTaken record) atomically in schema.py + TRACE_SCHEMA.md,
-                rewrite ~13 write-guard/actions_taken test assertions; then
-                block 4b (GitHub write tool).
+STATUS:         IN_PROGRESS (plan locked + approved 2026-06-29; build NOT started, paused on context budget)
+WORKING ON:     nothing in code — 8-block implementation plan locked + approved
+NEXT STEP:      build block 4a (schema + trace foundations: llm_call_refs plural,
+                AccessMode.WRITE, forbid->gate write-guards, ActionTaken record,
+                exec-event guards, builder-owned ref counters, non-raising
+                validate_cross_refs) under TDD -> python-reviewer + ws1-invariants
+                + trace-builder -> commit
 BLOCKED ON:     nothing
 NOTE:           TRACE_SCHEMA.md has a pending frozen amendment (Decisions P4-B +
                 K) to be applied atomically at block 4a with explicit human
@@ -351,6 +352,20 @@ K — gated external WRITE path                  RESOLVED 2026-06-29
            schema/ActionTaken, 4b GitHub write tool) — NOT now.
            Secret management WAIVED for the POC (local GitHub MCP auth; no
            secret manager).
+
+K.1 — GitHub MCP implementation + planner defaults  RESOLVED 2026-06-29
+  GitHub: OPTION (b) — WS1's own stdio/JSON-RPC MCP client to a LOCALLY-RUN
+           GitHub MCP server (not the Anthropic SDK MCP connector, which would
+           execute tools inside the API and break WS1's trace ownership); PAT
+           auth; secret management waived for POC.
+  Planner defaults: code_generator = the writer specialist's LLM output (not a
+           separate tool); turn-2 continuation = treated as plan approval
+           (modify/cancel deferred to Phase 5).
+  Correction to K wording ("~13 actions_taken==[] / write-guard rewrites"):
+           the audited reality is that MOST of those assertions STAY valid as
+           tier-scoped (fast/react) checks; the real churn is ~1 structural
+           test + 4 write-guards reframed + new gate/action/exec-event/
+           cross-ref/plan-hash invariant tests.
 ```
 
 ---
