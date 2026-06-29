@@ -6,10 +6,16 @@ the request runs; ``finalise()`` stamps timing and the integrity hash and
 returns an immutable :class:`Trace`.
 
 Two deliberate properties:
-- There is **no** ``add_action`` method. ``actions_taken`` therefore stays empty
-  by construction — WS1 changes nothing real (TRACE_SCHEMA invariant 2).
+- External writes are GATED (Decision K). ``record_action`` and write-mode
+  ``record_tool_call`` / ``record_external_data_access`` all raise unless
+  ``open_write_gate()`` was called first. The gate is closed at construction and
+  only the deep agent's lead opens it, after a human approves a plan listing the
+  writes. Fast/react never open it, so their ``actions_taken == []`` read-only
+  proof holds by construction (TRACE_SCHEMA invariant 2, now tier-scoped).
 - ``finalise()`` is written to never raise, so a trace is always produced —
-  even for a failed request (TRACE_SCHEMA invariant 1 / 4).
+  even for a failed request (TRACE_SCHEMA invariant 1 / 4). ``validate_cross_refs``
+  is likewise non-raising: it returns findings for the pipeline to record, never
+  blocks the trace.
 """
 from __future__ import annotations
 
@@ -23,6 +29,7 @@ from chatbot.tracing.schema import (
     HASH_ALGORITHM,
     SCHEMA_VERSION,
     WS1_VERSION,
+    ActionTaken,
     AgentInvocation,
     Attachment,
     Cost,
@@ -165,8 +172,14 @@ class TraceBuilder:
         self._execution_events: list[ExecutionEvent] = []
         self._external_data_access: list[ExternalDataAccess] = []
         self._agent_invocations: list[AgentInvocation] = []
+        self._actions_taken: list[ActionTaken] = []
         self._blobs: dict[str, object] = {}
         self._llm_call_seq: int = 0
+        self._tool_seq: int = 0
+        self._exec_seq: int = 0
+        # Decision K: external writes are forbidden until the lead opens this
+        # gate, post plan-approval. Closed by default — fast/react never open it.
+        self._write_gate: bool = False
 
     @classmethod
     def start(
@@ -206,6 +219,23 @@ class TraceBuilder:
     def blobs(self) -> dict[str, object]:
         # copy so callers can't mutate the builder's internal state
         return dict(self._blobs)
+
+    @property
+    def write_gate_open(self) -> bool:
+        """Whether the external-write gate has been opened (Decision K)."""
+        return self._write_gate
+
+    def open_write_gate(self) -> None:
+        """Permit external writes for the rest of this request (Decision K).
+
+        Closed at construction. Only the deep agent's lead calls this, and only
+        AFTER a human approves a plan that lists the writes — the plan-then-
+        confirm approval IS the guardrail (no separate confirmation gate). Once
+        open, ``record_action`` and write-mode tool/data records are accepted.
+        There is no close: a request that earns the right to write keeps it for
+        its remaining steps. Fast/react never call this.
+        """
+        self._write_gate = True
 
     # --- block setters -------------------------------------------------
 
@@ -306,32 +336,122 @@ class TraceBuilder:
         return ref
 
     def record_tool_call(self, call: ToolCall) -> None:
-        # WS1 changes nothing real: a tool_call may only read/execute/generate,
-        # never write (TRACE_SCHEMA invariant / D4(1)). The AccessMode enum has
-        # no WRITE member, but ToolCall.access_mode is a bare str, so this is the
-        # boundary that actually enforces it. Compare case-insensitively — this
-        # guard is the sole enforcement point, so "WRITE"/"Write" must not slip.
-        if call.access_mode.lower() == "write":
+        # A write-mode tool_call is GATED (Decision K): permitted only once the
+        # lead opens the write gate, post plan-approval. With the gate closed
+        # (fast/react, and any non-approved path) a write still raises — this is
+        # the tier-scoped read-only proof. ToolCall.access_mode is a bare str, so
+        # this is the boundary that enforces it; compare case-insensitively so
+        # "WRITE"/"Write" cannot slip past the gate.
+        if call.access_mode.lower() == "write" and not self._write_gate:
             raise ValueError(
-                "tool_calls must never record access_mode='write' — "
-                "WS1 changes nothing real (TRACE_SCHEMA invariant)"
+                "tool_calls may not record access_mode='write' while the write "
+                "gate is closed — only the deep agent under an approved plan may "
+                "write (Decision K, TRACE_SCHEMA invariant 3)"
             )
         self._tool_calls.append(call)
 
     def record_execution_event(self, event: ExecutionEvent) -> None:
+        # TRACE_SCHEMA invariant 4: a sandboxed execution always runs as
+        # access_mode "execute" with network "none". These are the properties
+        # that let a security reviewer treat the sandbox as zero-blast-radius, so
+        # they are enforced here rather than merely documented.
+        if event.access_mode.lower() != "execute":
+            raise ValueError(
+                "execution_events[].access_mode must always be 'execute' "
+                f"(got {event.access_mode!r}) — TRACE_SCHEMA invariant 4"
+            )
+        if event.resource_limits.network.lower() != "none":
+            raise ValueError(
+                "execution_events must run with network 'none' "
+                f"(got {event.resource_limits.network!r}) — TRACE_SCHEMA invariant 4"
+            )
         self._execution_events.append(event)
 
     def record_external_data_access(self, access: ExternalDataAccess) -> None:
-        # Same invariant as record_tool_call: access_mode in external_data_access
-        # is never "write" in WS1 (TRACE_SCHEMA invariant 3 covers both blocks).
-        # react records external access when a data tool fires, so this guard is
-        # load-bearing from Phase 3 on.
-        if access.access_mode.lower() == "write":
+        # Gated identically to record_tool_call (Decision K): a write-mode
+        # external access is permitted only once the write gate is open;
+        # otherwise it raises. react records read-mode external access when a
+        # data tool fires, so the read path is unaffected.
+        if access.access_mode.lower() == "write" and not self._write_gate:
             raise ValueError(
-                "external_data_access must never record access_mode='write' — "
-                "WS1 changes nothing real (TRACE_SCHEMA invariant)"
+                "external_data_access may not record access_mode='write' while "
+                "the write gate is closed — only the deep agent under an approved "
+                "plan may write (Decision K, TRACE_SCHEMA invariant 3)"
             )
         self._external_data_access.append(access)
+
+    def record_action(self, action: ActionTaken) -> None:
+        """Record one external write into ``actions_taken`` (Decision K).
+
+        An action is the canonical external write, so it is gated like a
+        write-mode tool_call: it raises unless :meth:`open_write_gate` was called
+        first. This is what keeps ``actions_taken == []`` by construction for
+        every non-deep, non-approved path. An action's ``access_mode`` must be
+        ``"write"`` — a non-write action is a category error.
+        """
+        if action.access_mode.lower() != "write":
+            raise ValueError(
+                "actions_taken records writes to real systems; access_mode must "
+                f"be 'write' (got {action.access_mode!r})"
+            )
+        if not self._write_gate:
+            raise ValueError(
+                "record_action requires the write gate to be open — only the "
+                "deep agent under an approved plan may write (Decision K)"
+            )
+        self._actions_taken.append(action)
+
+    def next_tool_ref(self) -> str:
+        """Allocate the next unique ``tool-N`` ref (builder-owned, 1-indexed).
+
+        Centralises tool-ref allocation in the builder so refs stay unique across
+        every agent in one request. The Phase 3 react loop used a loop-local
+        counter, which would silently collide once the deep agent runs several
+        specialists against one trace; this is the shared allocator that
+        replaces it (block 4-loop).
+        """
+        self._tool_seq += 1
+        return f"tool-{self._tool_seq}"
+
+    def next_exec_ref(self) -> str:
+        """Allocate the next unique ``exec-N`` ref (builder-owned, 1-indexed)."""
+        self._exec_seq += 1
+        return f"exec-{self._exec_seq}"
+
+    def validate_cross_refs(self) -> tuple[str, ...]:
+        """Return findings for any agent-invocation ref that points nowhere.
+
+        Every ``AgentInvocation`` cross-references the LLM calls, tool calls, and
+        execution events that back it; this checks each ref resolves to a
+        recorded entity. NON-RAISING by design: invariant 1 says a trace is
+        always produced, so the lead calls this just before ``finalise`` (inside
+        the pipeline try/except) and records any findings into the trace rather
+        than crashing the request. Empty result means every ref resolves.
+        """
+        llm_refs = {c.ref for c in self._llm_calls}
+        tool_refs = {c.ref for c in self._tool_calls}
+        exec_refs = {e.ref for e in self._execution_events}
+        problems: list[str] = []
+        for inv in self._agent_invocations:
+            for ref in inv.llm_call_refs:
+                if ref not in llm_refs:
+                    problems.append(
+                        f"agent_invocation {inv.agent!r} references "
+                        f"missing llm_call {ref!r}"
+                    )
+            for ref in inv.tool_call_refs:
+                if ref not in tool_refs:
+                    problems.append(
+                        f"agent_invocation {inv.agent!r} references "
+                        f"missing tool_call {ref!r}"
+                    )
+            for ref in inv.execution_event_refs:
+                if ref not in exec_refs:
+                    problems.append(
+                        f"agent_invocation {inv.agent!r} references "
+                        f"missing execution_event {ref!r}"
+                    )
+        return tuple(problems)
 
     def record_agent_invocation(self, invocation: AgentInvocation) -> None:
         self._agent_invocations.append(invocation)
@@ -371,7 +491,7 @@ class TraceBuilder:
             tool_calls=tuple(self._tool_calls),
             execution_events=tuple(self._execution_events),
             external_data_access=tuple(self._external_data_access),
-            actions_taken=(),
+            actions_taken=tuple(self._actions_taken),
             outcome=self._outcome,
             cost=self._cost,
             environment=self._environment,

@@ -552,10 +552,10 @@ Per-block conventions (apply to every block):
 MCP server + a PAT in env; everything through blocks 4a–4c is buildable and
 testable offline.
 
-**Done:** —
+**Done:** Block 4a — schema + trace foundations (llm_call_refs plural, AccessMode.WRITE, write-gate flip forbid→gate, ActionTaken + record_action + tool_call_ref field, exec-event invariant-4 guards, builder-owned next_tool_ref/next_exec_ref counters, non-raising validate_cross_refs). TRACE_SCHEMA.md frozen amendment applied atomically. 259 tests green, ruff + mypy strict clean. Reviewed by python-reviewer + ws1-invariants + trace-builder (all approve).
 **Working:** —
 **Broken / in progress:** —
-**Next step:** Design locked 2026-06-29. Start build at block 4a (schema amendment + ActionTaken record, applied atomically to schema.py + TRACE_SCHEMA.md).
+**Next step:** Block 4-seam — deep dispatch + state skeleton + pending_plan_id channel + stub lead.
 
 ---
 
@@ -732,6 +732,7 @@ ARCHITECTURE.md     full — you are about to finalise this; read it critically.
 | 2026-06-28 | 3 (3a–3g complete) | Built all of Phase 3: 3a add_cost accumulator (D6, 9 tests); 3b complete_with_tools + LLMToolResult + ToolUseBlock SDK normalisation (6 tests); 3c JiraSearchIssuesStub + SkillTool + TraceBuilder write-guard access_mode=="write" raises (14 tests, D4 partial); 3d ReactStrategy + ReAct loop (reason→act→observe, hard step cap, multi-tool batching, error capture, skill tool on-demand D10, cost via add_cost D6, 14 tests); 3e RouteClassifier — cheap Haiku rubric, defensive JSON parsing, zero-confidence sentinel on malformed output, token cost threading for D6 (15 tests); 3f router rewrite + pipeline wiring — RouteDecision gains route_label + classifier fields, deterministic attachment pre-check, clarification path, deep recorded but not dispatched, classifier cost accumulated before early returns (9 router tests + 4 pipeline tests); 3g doc reconciliation (this entry). Reviews: python-reviewer APPROVE-WITH-FIXES (all applied), ws1-invariants invariant-clean 0 findings. 233 tests, 98% cov, ruff + mypy --strict clean. | Await human confirmation to close Phase 3 |
 | 2026-06-29 | 3->4 | Human confirmed Phase 3 complete (router classifier + react, 3a–3g, 233 tests, H3/H4 frozen-doc reconciliation done). Phase 3 CLOSED. Beginning Phase 4 (deep agent core) planning. | Phase 4 planning |
 | 2026-06-29 | 4 (design) | Locked all Phase 4 design decisions — no code written. MCP choices finalised (GitHub read+write + Jira read; Confluence dropped). Docker confirmed as sandbox runtime. Specialist shape: tool-capable mini-agents reusing react/loop.py (P4-A). AgentInvocation.llm_call_refs plural amendment (P4-B, frozen schema, human sign-off). Lead/specialist model split + opus-4-8 pricing placeholder (P4-C). Flagship journey updated: deep agent understands a repo + builds a UI, opening real GitHub PR/issue (P4-D + K). Gated external write path unlocked for deep agent under approved plan; read-only invariant retained for fast/react (Decision K). D12 deferred (write target for e2e). CLAUDE.md §4/§5/§6/§7 + PHASE_PLAN.md updated. | Start Phase 4 build at block 4a (schema amendment + ActionTaken record) |
+| 2026-06-29 | 4 (4a) | Block 4a built under TDD (schema + trace foundations): llm_call_refs plural (P4-B), AccessMode.WRITE, write-gate flip forbid→gate, ActionTaken + record_action + tool_call_ref field added (per trace-builder pre-freeze recommendation), exec-event invariant-4 guards (access_mode=="execute", network=="none"), builder-owned next_tool_ref()/next_exec_ref() counters, non-raising validate_cross_refs(). 259 tests green, ruff + mypy strict clean. Reviewed by python-reviewer + ws1-invariants + trace-builder (all approve). TRACE_SCHEMA.md frozen amendment applied atomically. | Block 4-seam: deep dispatch + state skeleton + pending_plan_id channel + stub lead |
 
 ---
 

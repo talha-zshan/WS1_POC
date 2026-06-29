@@ -9,6 +9,8 @@ from chatbot.tracing.schema import (
     HASH_ALGORITHM,
     SCHEMA_VERSION,
     WS1_VERSION,
+    ActionTaken,
+    AgentInvocation,
     Environment,
     Execution,
     Outcome,
@@ -133,3 +135,107 @@ def test_nested_dataclasses_serialise_to_plain_dicts() -> None:
     assert d["principal"]["user_id"] == "u-1"
     assert d["principal"]["roles"] == ["analyst"]
     assert d["timing"]["duration_ms"] == 5
+
+
+# --- P4-B: AgentInvocation.llm_call_refs (plural) ------------------------
+
+
+def test_agent_invocation_llm_call_refs_defaults_to_empty_tuple() -> None:
+    # P4-B: a tool-capable specialist makes multiple LLM calls per invocation,
+    # so the singular llm_call_ref became a plural llm_call_refs tuple.
+    inv = AgentInvocation(
+        agent="lead",
+        purpose="plan_generation",
+        step_id=None,
+        started_at="t0",
+        ended_at="t1",
+        outcome="success",
+    )
+    assert inv.llm_call_refs == ()
+    assert inv.tool_call_refs == ()
+    assert inv.execution_event_refs == ()
+
+
+def test_agent_invocation_holds_multiple_llm_call_refs() -> None:
+    inv = AgentInvocation(
+        agent="researcher",
+        purpose="step_execution",
+        step_id=1,
+        started_at="t0",
+        ended_at="t1",
+        outcome="success",
+        llm_call_refs=("llm-2", "llm-3", "llm-4"),
+        tool_call_refs=("tool-1",),
+    )
+    assert inv.llm_call_refs == ("llm-2", "llm-3", "llm-4")
+
+
+def test_agent_invocation_in_trace_serialises_llm_call_refs_as_a_list() -> None:
+    inv = AgentInvocation(
+        agent="lead",
+        purpose="synthesis",
+        step_id=None,
+        started_at="t0",
+        ended_at="t1",
+        outcome="success",
+        llm_call_refs=("llm-1", "llm-2"),
+    )
+    trace = dataclasses.replace(
+        _minimal_trace(), execution=Execution(agent_invocations=(inv,))
+    )
+    d = trace.to_dict()
+    assert d["execution"]["agent_invocations"][0]["llm_call_refs"] == ["llm-1", "llm-2"]
+
+
+# --- Decision K: ActionTaken (external writes populate actions_taken) ----
+
+
+def _action(**overrides: object) -> ActionTaken:
+    kwargs: dict[str, object] = {
+        "system": "github",
+        "operation": "create_pull_request",
+        "target": "owner/repo#42",
+        "result_status": "success",
+        "result_ref": "blobs/trace-1/action-1.json",
+        "error": None,
+        "invoked_by_agent": "lead",
+        "step_id": 3,
+        "at": "2026-06-29T10:00:00.000Z",
+        "reversible": True,
+    }
+    kwargs.update(overrides)
+    return ActionTaken(**kwargs)  # type: ignore[arg-type]
+
+
+def test_action_taken_defaults_access_mode_to_write() -> None:
+    # actions_taken records writes to real systems (Decision K); an action is a
+    # write by definition, so access_mode defaults to "write".
+    assert _action().access_mode == "write"
+
+
+def test_action_taken_tool_call_ref_defaults_to_none_and_is_settable() -> None:
+    # The write may be performed via a tool (link to its tool_calls[] entry) or
+    # directly by the lead (None).
+    assert _action().tool_call_ref is None
+    assert _action(tool_call_ref="tool-3").tool_call_ref == "tool-3"
+
+
+def test_action_taken_is_frozen() -> None:
+    action = _action()
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        action.target = "mutated"  # type: ignore[misc]
+
+
+def test_action_taken_serialises_to_a_plain_dict() -> None:
+    d = dataclasses.asdict(_action())
+    assert d["system"] == "github"
+    assert d["operation"] == "create_pull_request"
+    assert d["access_mode"] == "write"
+    assert d["reversible"] is True
+
+
+def test_trace_actions_taken_holds_action_records() -> None:
+    trace = dataclasses.replace(_minimal_trace(), actions_taken=(_action(),))
+    d = trace.to_dict()
+    assert len(d["actions_taken"]) == 1
+    assert d["actions_taken"][0]["operation"] == "create_pull_request"

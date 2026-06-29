@@ -6,8 +6,12 @@ audit record. Sequences are tuples (immutable); ``to_dict`` renders the record
 as the exact JSON written to disk.
 
 Invariants enforced structurally here:
-- ``actions_taken`` is a tuple with no construction path that adds to it
-  (the builder exposes no ``add_action``) — WS1 changes nothing real.
+- ``actions_taken`` holds :class:`ActionTaken` records — external writes. Under
+  Decision K the read-only guarantee is TIER-SCOPED: the deep agent, under a
+  human-approved plan, may write; every other path stays read-only. The builder
+  gates ``record_action`` behind an explicit write-gate (closed by default), so
+  fast/react never populate this block — their ``actions_taken == []`` proof
+  holds by construction.
 - No field is omitted to mean "didn't happen"; absent blocks are explicit
   ``None`` / empty tuples (TRACE_SCHEMA invariant 7).
 """
@@ -144,10 +148,13 @@ class AgentInvocation:
     agent: str
     purpose: str
     step_id: int | None
-    llm_call_ref: str | None
     started_at: str
     ended_at: str | None
     outcome: str
+    # P4-B: a tool-capable specialist (Decision P4-A) makes MULTIPLE LLM calls
+    # per invocation, so the singular llm_call_ref is now a plural tuple —
+    # symmetric with the tool_call_refs / execution_event_refs it sits beside.
+    llm_call_refs: tuple[str, ...] = ()
     tool_call_refs: tuple[str, ...] = ()
     execution_event_refs: tuple[str, ...] = ()
 
@@ -239,6 +246,36 @@ class ExternalDataAccess:
 
 
 @dataclass(frozen=True)
+class ActionTaken:
+    """One write to a real external system (Decision K).
+
+    Populates the ``actions_taken`` block — the machine-checkable record of
+    everything WS1 changed outside itself. Only the deep agent, under a
+    human-approved plan, produces these; the builder gates their recording
+    behind an explicit write-gate. ``access_mode`` is always ``"write"`` (an
+    action is a write by definition); ``reversible`` flags whether the write can
+    be undone (e.g. closing an opened PR) for a reviewer's blast-radius read.
+    """
+
+    system: str
+    operation: str
+    target: str
+    result_status: str
+    result_ref: str | None
+    error: str | None
+    invoked_by_agent: str
+    step_id: int | None
+    at: str
+    reversible: bool
+    access_mode: str = "write"
+    # The tool_calls[] entry that performed this write, if any. The GitHub write
+    # tool (block 4b) emits both a ToolCall and an ActionTaken for one write;
+    # this links them directly so a reviewer need not join on system+at+agent.
+    # None when the lead writes without a tool intermediary.
+    tool_call_ref: str | None = None
+
+
+@dataclass(frozen=True)
 class Outcome:
     status: str
     final_output_summary: str
@@ -298,7 +335,7 @@ class Trace:
     tool_calls: tuple[ToolCall, ...]
     execution_events: tuple[ExecutionEvent, ...]
     external_data_access: tuple[ExternalDataAccess, ...]
-    actions_taken: tuple[Any, ...]
+    actions_taken: tuple[ActionTaken, ...]
     outcome: Outcome | None
     cost: Cost | None
     environment: Environment

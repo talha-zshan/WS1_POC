@@ -1,6 +1,7 @@
 """Unit tests for the TraceBuilder."""
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Iterator
 
 import pytest
@@ -9,6 +10,7 @@ from chatbot.tracing.hashing import hash_text
 from chatbot.tracing.schema import (
     SCHEMA_VERSION,
     WS1_VERSION,
+    ActionTaken,
     AgentInvocation,
     Cost,
     Environment,
@@ -165,10 +167,12 @@ def test_finalise_detects_tampering_via_changed_content() -> None:
     assert trace_one.integrity.trace_hash != trace_two.integrity.trace_hash
 
 
-def test_actions_taken_is_always_empty_after_finalise() -> None:
-    # Invariant 2: WS1 never writes; there is no API to add an action.
+def test_actions_taken_is_empty_without_opening_the_write_gate() -> None:
+    # Decision K reframes invariant 2 as TIER-SCOPED: the deep agent under an
+    # approved plan may write, but every other path stays read-only. Fast/react
+    # never open the write gate, so actions_taken stays [] by construction —
+    # the machine-checkable read-only proof still holds for them.
     builder = _start()
-    assert not hasattr(builder, "add_action")
     trace = builder.finalise()
     assert trace.to_dict()["actions_taken"] == []
 
@@ -294,10 +298,10 @@ def test_builder_records_every_block_into_the_finalised_trace() -> None:
             agent="lead",
             purpose="plan_generation",
             step_id=None,
-            llm_call_ref="llm-1",
             started_at="t0",
             ended_at="t1",
             outcome="success",
+            llm_call_refs=("llm-1",),
         )
     )
     builder.record_llm_call(
@@ -742,3 +746,226 @@ def test_record_external_data_access_accepts_read() -> None:
     builder.record_external_data_access(_external_access("read"))
     trace = builder.finalise()
     assert len(trace.external_data_access) == 1
+
+
+# --- Decision K: the gated external-write path ----------------------------
+#
+# The write-guards above (closed-gate rejection) remain valid as the
+# tier-scoped read-only proof for fast/react. These cover the OTHER side: once
+# the deep agent's lead opens the gate after a human approves a plan, writes are
+# permitted and populate actions_taken.
+
+
+def test_write_gate_is_closed_by_default() -> None:
+    assert _start().write_gate_open is False
+
+
+def test_open_write_gate_flips_the_flag() -> None:
+    builder = _start()
+    builder.open_write_gate()
+    assert builder.write_gate_open is True
+
+
+def test_open_write_gate_allows_a_write_tool_call() -> None:
+    builder = _start()
+    builder.open_write_gate()
+    builder.record_tool_call(_tool_call("write"))
+    trace = builder.finalise()
+    assert trace.tool_calls[0].access_mode == "write"
+
+
+def test_open_write_gate_allows_write_external_data_access() -> None:
+    builder = _start()
+    builder.open_write_gate()
+    builder.record_external_data_access(_external_access("write"))
+    trace = builder.finalise()
+    assert trace.external_data_access[0].access_mode == "write"
+
+
+def _action(**overrides: object) -> ActionTaken:
+    kwargs: dict[str, object] = {
+        "system": "github",
+        "operation": "create_pull_request",
+        "target": "owner/repo#42",
+        "result_status": "success",
+        "result_ref": None,
+        "error": None,
+        "invoked_by_agent": "lead",
+        "step_id": 3,
+        "at": "2026-06-29T10:00:00.000Z",
+        "reversible": True,
+    }
+    kwargs.update(overrides)
+    return ActionTaken(**kwargs)  # type: ignore[arg-type]
+
+
+def test_record_action_is_rejected_when_the_gate_is_closed() -> None:
+    # An action is the canonical external write — gated identically to a
+    # write-mode tool_call. This is what keeps actions_taken == [] by
+    # construction for every non-approved path.
+    builder = _start()
+    with pytest.raises(ValueError, match="gate"):
+        builder.record_action(_action())
+
+
+def test_record_action_does_not_record_a_rejected_action() -> None:
+    builder = _start()
+    with pytest.raises(ValueError):
+        builder.record_action(_action())
+    trace = builder.finalise()
+    assert trace.to_dict()["actions_taken"] == []
+
+
+def test_record_action_records_when_the_gate_is_open() -> None:
+    builder = _start()
+    builder.open_write_gate()
+    builder.record_action(_action())
+    trace = builder.finalise()
+    d = trace.to_dict()
+    assert len(d["actions_taken"]) == 1
+    assert d["actions_taken"][0]["operation"] == "create_pull_request"
+    assert d["actions_taken"][0]["access_mode"] == "write"
+
+
+def test_record_action_rejects_a_non_write_access_mode() -> None:
+    # actions_taken records writes to real systems; a non-write access_mode is
+    # a category error even with the gate open.
+    builder = _start()
+    builder.open_write_gate()
+    with pytest.raises(ValueError, match="write"):
+        builder.record_action(_action(access_mode="read"))
+
+
+# --- execution_event guards (TRACE_SCHEMA invariant 4) --------------------
+
+
+def _execution_event(
+    *, access_mode: str = "execute", network: str = "none"
+) -> ExecutionEvent:
+    return ExecutionEvent(
+        ref="exec-1",
+        invoked_by_agent="code_runner",
+        step_id=1,
+        iteration=1,
+        sandbox_id="sbx-1",
+        sandbox_image="python-3.12-test",
+        resource_limits=ResourceLimits(
+            cpu="1", memory_mb=512, timeout_ms=30000, network=network
+        ),
+        command="pytest",
+        exit_code=0,
+        outcome="completed",
+        stdout_hash=None,
+        stderr_hash=None,
+        output_ref=None,
+        duration_ms=10,
+        access_mode=access_mode,
+        at="t1",
+    )
+
+
+def test_record_execution_event_rejects_non_execute_access_mode() -> None:
+    builder = _start()
+    with pytest.raises(ValueError, match="execute"):
+        builder.record_execution_event(_execution_event(access_mode="write"))
+
+
+def test_record_execution_event_rejects_a_networked_event() -> None:
+    builder = _start()
+    with pytest.raises(ValueError, match="network"):
+        builder.record_execution_event(_execution_event(network="bridge"))
+
+
+def test_record_execution_event_accepts_execute_with_no_network() -> None:
+    builder = _start()
+    builder.record_execution_event(_execution_event())
+    trace = builder.finalise()
+    assert len(trace.execution_events) == 1
+    assert trace.execution_events[0].access_mode == "execute"
+
+
+# --- builder-owned ref counters -------------------------------------------
+
+
+def test_next_tool_ref_allocates_sequential_unique_refs() -> None:
+    builder = _start()
+    assert builder.next_tool_ref() == "tool-1"
+    assert builder.next_tool_ref() == "tool-2"
+    assert builder.next_tool_ref() == "tool-3"
+
+
+def test_next_exec_ref_allocates_sequential_unique_refs() -> None:
+    builder = _start()
+    assert builder.next_exec_ref() == "exec-1"
+    assert builder.next_exec_ref() == "exec-2"
+
+
+def test_tool_and_exec_ref_counters_are_independent() -> None:
+    builder = _start()
+    assert builder.next_tool_ref() == "tool-1"
+    assert builder.next_exec_ref() == "exec-1"
+    assert builder.next_tool_ref() == "tool-2"
+
+
+# --- validate_cross_refs (non-raising) ------------------------------------
+
+
+def _invocation(**overrides: object) -> AgentInvocation:
+    kwargs: dict[str, object] = {
+        "agent": "researcher",
+        "purpose": "step_execution",
+        "step_id": 1,
+        "started_at": "t0",
+        "ended_at": "t1",
+        "outcome": "success",
+    }
+    kwargs.update(overrides)
+    return AgentInvocation(**kwargs)  # type: ignore[arg-type]
+
+
+def test_validate_cross_refs_returns_empty_when_all_refs_resolve() -> None:
+    builder = _start(trace_id="trace-xref")
+    ref = builder.record_llm_call_with_blob(**_minimal_llm_kwargs())
+    tool_ref = builder.next_tool_ref()
+    # thread the allocated ref into the ToolCall — the cross-ref must resolve
+    # because the refs are actually wired together, not because both default to
+    # "tool-1" (python-reviewer MEDIUM).
+    builder.record_tool_call(dataclasses.replace(_tool_call("read"), ref=tool_ref))
+    builder.record_agent_invocation(
+        _invocation(llm_call_refs=(ref,), tool_call_refs=(tool_ref,))
+    )
+
+    assert builder.validate_cross_refs() == ()
+
+
+def test_validate_cross_refs_flags_a_dangling_llm_ref() -> None:
+    builder = _start()
+    builder.record_agent_invocation(_invocation(llm_call_refs=("llm-99",)))
+
+    problems = builder.validate_cross_refs()
+    assert len(problems) == 1
+    assert "llm-99" in problems[0]
+
+
+def test_validate_cross_refs_flags_dangling_tool_and_exec_refs() -> None:
+    builder = _start()
+    builder.record_agent_invocation(
+        _invocation(tool_call_refs=("tool-7",), execution_event_refs=("exec-7",))
+    )
+
+    problems = builder.validate_cross_refs()
+    joined = " ".join(problems)
+    assert "tool-7" in joined
+    assert "exec-7" in joined
+
+
+def test_validate_cross_refs_never_raises_and_does_not_block_finalise() -> None:
+    # Cross-ref checking is advisory: invariant 1 (a trace is always produced,
+    # even on failure) means a dangling ref must be surfaced, not raised.
+    builder = _start()
+    builder.record_agent_invocation(_invocation(llm_call_refs=("llm-missing",)))
+
+    problems = builder.validate_cross_refs()  # must not raise
+    assert problems  # non-empty findings
+    trace = builder.finalise()  # finalise still succeeds
+    assert trace.integrity is not None

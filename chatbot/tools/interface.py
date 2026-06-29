@@ -10,6 +10,10 @@ class AccessMode(Enum):
     READ = "read"
     EXECUTE = "execute"
     GENERATE = "generate"
+    # Changes a real external system (commit, open PR, create ticket). Legal in
+    # WS1 only for the deep agent under a human-approved plan (Decision K); the
+    # TraceBuilder gates every write-mode record behind an explicit write-gate.
+    WRITE = "write"
 
 
 class Tool(Protocol):

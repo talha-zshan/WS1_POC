@@ -11,17 +11,14 @@
 
 ```
 PHASE:          4 — Deep agent core
-STATUS:         IN_PROGRESS (plan locked + approved 2026-06-29; build NOT started, paused on context budget)
-WORKING ON:     nothing in code — 8-block implementation plan locked + approved
-NEXT STEP:      build block 4a (schema + trace foundations: llm_call_refs plural,
-                AccessMode.WRITE, forbid->gate write-guards, ActionTaken record,
-                exec-event guards, builder-owned ref counters, non-raising
-                validate_cross_refs) under TDD -> python-reviewer + ws1-invariants
+STATUS:         IN_PROGRESS (block 4a BUILT + reviewed + green; 259 tests)
+WORKING ON:     block 4-seam (deep dispatch + state skeleton + pending_plan_id
+                channel + stub lead)
+NEXT STEP:      build block 4-seam under TDD -> python-reviewer + ws1-invariants
                 + trace-builder -> commit
 BLOCKED ON:     nothing
-NOTE:           TRACE_SCHEMA.md has a pending frozen amendment (Decisions P4-B +
-                K) to be applied atomically at block 4a with explicit human
-                sign-off already given. Until then the schema file is as-is.
+NOTE:           TRACE_SCHEMA.md frozen amendment (Decisions P4-B + K) APPLIED
+                atomically at block 4a. Schema file is now up to date.
 PHASE DETAIL:   → read PHASE_PLAN.md § "Phase 4 — Deep agent core"
 ```
 
