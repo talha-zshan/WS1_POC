@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Strategies - WS1 Documentation</title>
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<nav class="sidebar">
+  <div class="sidebar-wordmark">Nordea<span>WS1 Engineering Docs</span></div>
+  <ul class="sidebar-nav">
+    <li class="sidebar-section">Home</li>
+    <li><a href="index.html">WS1 Documentation</a></li>
+    <li class="sidebar-section">Chapters</li>
+    <li><a href="01-overview.html"><span class="chapter-num">01</span> Overview &amp; Design Philosophy</a></li>
+    <li><a href="02-architecture.html"><span class="chapter-num">02</span> Architecture</a></li>
+    <li><a href="03-request-lifecycle.html"><span class="chapter-num">03</span> Request Lifecycle</a></li>
+    <li><a href="04-conversation-and-state.html"><span class="chapter-num">04</span> Conversation &amp; State</a></li>
+    <li><a href="05-routing.html"><span class="chapter-num">05</span> Routing &amp; Classification</a></li>
+    <li class="active"><a href="06-strategies.html"><span class="chapter-num">06</span> Strategies</a></li>
+    <li><a href="07-skills.html"><span class="chapter-num">07</span> Skills Subsystem</a></li>
+    <li><a href="08-tools.html"><span class="chapter-num">08</span> Tools</a></li>
+    <li><a href="09-models-and-cost.html"><span class="chapter-num">09</span> Models &amp; Cost</a></li>
+    <li><a href="10-tracing.html"><span class="chapter-num">10</span> Tracing &amp; Audit</a></li>
+    <li><a href="11-invariants-security-storage.html"><span class="chapter-num">11</span> Invariants &amp; Security</a></li>
+    <li><a href="12-roadmap-phase4.html"><span class="chapter-num">12</span> Roadmap: Phase 4</a></li>
+  </ul>
+</nav>
+<main class="content">
+  <div class="breadcrumb">
+    <a href="index.html">WS1 Documentation</a>
+    <span class="sep">/</span>
+    <span class="current">Strategies: Dispatch, Fast &amp; ReAct</span>
+  </div>
+  <div class="content-inner">
+
+    <div class="page-header">
+      <div class="chapter-label">Chapter 06</div>
+      <h1>Strategies: Dispatch, Fast &amp; ReAct</h1>
+      <p class="page-desc">Dispatch plumbing, the Strategy protocol, the fast single-call path, and the ReAct tool loop with its hard step cap.</p>
+    </div>
+
+    <div class="key-files">
+      <div class="key-files-label">Key files</div>
+      <table>
+        <tr><td>chatbot/core/dispatcher.py</td><td>Dispatcher.dispatch</td></tr>
+        <tr><td>chatbot/core/registries.py</td><td>StrategyRegistry, ToolRegistry</td></tr>
+        <tr><td>chatbot/strategies/base.py</td><td>Strategy protocol, StrategyContext, StrategyResult</td></tr>
+        <tr><td>chatbot/strategies/fast/strategy.py:48</td><td>FastStrategy.execute</td></tr>
+        <tr><td>chatbot/strategies/react/strategy.py:54</td><td>ReactStrategy.execute</td></tr>
+        <tr><td>chatbot/strategies/react/loop.py:42</td><td>run_react_loop &mdash; hard-cap loop</td></tr>
+        <tr><td>chatbot/strategies/react/loop.py:156</td><td>_run_tool &mdash; per-tool invocation + trace recording</td></tr>
+      </table>
+    </div>
+
+    <h2 id="dispatch">Dispatch Plumbing</h2>
+    <p><code>Dispatcher.dispatch(strategy_name, context)</code> is intentionally thin: it looks up the strategy by name in the <code>StrategyRegistry</code>, raises <code>UnknownStrategyError</code> if not found, and calls <code>strategy.execute(context)</code>. It knows nothing about what happens inside a strategy. Adding a new strategy means registering it in <code>build_pipeline</code>, not editing the dispatcher.</p>
+    <p><code>StrategyRegistry</code> and <code>ToolRegistry</code> (both in <code>chatbot/core/registries.py</code>) share the same shape: <code>register(item)</code> raises if the name is already taken; <code>get(name)</code> returns the item or <code>None</code>; <code>list_names()</code> returns all registered names.</p>
+
+    <h2 id="contract">Strategy Contract</h2>
+    <p>Every strategy implements the <code>Strategy</code> protocol from <code>chatbot/strategies/base.py</code>:</p>
+    <div class="code-block">
+      <div class="code-caption">chatbot/strategies/base.py</div>
+      <pre>class Strategy(Protocol):
+    @property
+    def name(self) -&gt; str: ...
+    def execute(self, context: StrategyContext) -&gt; StrategyResult: ...
+
+@dataclass(frozen=True)
+class StrategyContext:
+    conversation_id: str
+    user_message: str
+    conversation_history: tuple[dict[str, Any], ...]
+    attachments: tuple[dict[str, Any], ...]
+    user_id: str
+    trace: TraceBuilder   # live builder; strategy records into it (Decision B1)
+
+@dataclass(frozen=True)
+class StrategyResult:
+    response: str
+    next_state: ConversationState = ConversationState.IDLE  # Decision D1</pre>
+    </div>
+    <div class="callout callout-invariant">
+      <div class="callout-title">Invariant &mdash; strategy owns response; pipeline owns trace</div>
+      A strategy records LLM calls, costs, and resolved skills into <code>context.trace</code> (the live <code>TraceBuilder</code>). But the pipeline is the sole finaliser and writer of that trace. A strategy never calls <code>builder.finalise()</code> or <code>trace_store.write</code>. This preserves "one trace per request even on failure" &mdash; if a strategy raises, the pipeline's top-level handler still finalises and persists the trace with whatever was recorded up to the failure point.
+    </div>
+
+    <h2 id="fast">Fast Path: FastStrategy</h2>
+    <p><code>FastStrategy.execute</code> at <code>chatbot/strategies/fast/strategy.py:48</code> runs in four steps:</p>
+    <ol>
+      <li><strong>Resolve the model:</strong> <code>self._resolver.resolve(self.name)</code> &rarr; <code>ModelChoice(model_id="claude-sonnet-4-6", source="strategy:fast")</code>.</li>
+      <li><strong>Compose the system prompt:</strong> <code>self._skills.resolve(self.name, context.user_id)</code> calls the skill registry and runs all three tiers (strategy + org + user) through the composer. Sets <code>context.trace.set_skills_resolved(...)</code> with the composition metadata including the hash.</li>
+      <li><strong>One LLM call:</strong> <code>self._llm.complete(model, messages, system=system_prompt)</code>. No tools. Extended thinking is off (Decision C: latency &mdash; fast is one pure-reasoning call). Temperature is not sent (API default 1.0 is recorded in the trace for model-agnostic auditing).</li>
+      <li><strong>Record and accumulate cost:</strong> <code>context.trace.record_llm_call_with_blob(...)</code> auto-assigns ref <code>llm-1</code>, stores the output blob, and wires <code>output_ref</code>. <code>context.trace.add_cost(...)</code> accumulates onto the zero-cost baseline using the configured model ID (not the API-echoed ID, which may carry a date suffix).</li>
+    </ol>
+    <p>Returns <code>StrategyResult(response=result.text)</code>; <code>next_state</code> defaults to <code>IDLE</code>.</p>
+
+    <h2 id="react">ReAct Path: ReactStrategy and the Loop</h2>
+    <h3>ReactStrategy.execute (react/strategy.py:54)</h3>
+    <ol>
+      <li><strong>Attachment check:</strong> if <code>context.attachments</code> is non-empty, returns the honest capacity error immediately (<em>"I can't process attachments yet..."</em>). Attachments route here by the deterministic pre-check but the POC cannot process them.</li>
+      <li><strong>Resolve model:</strong> <code>resolve("react")</code> &rarr; <code>claude-sonnet-4-6</code>.</li>
+      <li><strong>Compose always-on system prompt:</strong> <code>self._skills.resolve_always_on("react")</code> composes only the strategy + org tiers. The user tier is intentionally empty here because ReAct pulls user skills on demand via <code>SkillTool</code> (Decision D10). Sets <code>context.trace.set_skills_resolved</code>.</li>
+      <li><strong>Assemble tools:</strong> <code>[SkillTool(registry, user_id)] + all ToolRegistry tools</code>. Today that is the Jira stub.</li>
+      <li><strong>Hand off to loop:</strong> calls <code>run_react_loop(...)</code>.</li>
+    </ol>
+
+    <h3>The ReAct Loop (react/loop.py:42)</h3>
+    <p><code>run_react_loop</code> owns the iteration. The key invariant: the step cap is a real Python counter in <code>range(step_limit)</code>, not a prompt instruction to the model.</p>
+
+    <div class="diagram">
+      <div class="diagram-title">ReAct loop &mdash; per-iteration flow</div>
+      <div class="diag-col" style="align-items:center;gap:8px;">
+        <div class="diag-box" style="background:#EEF0F4;">Enter: for _ in range(step_limit)</div>
+        <div class="diag-arrow-down">&darr;</div>
+        <div class="diag-box center-primary" style="min-width:220px;">llm.complete_with_tools(model, messages, tools)</div>
+        <div style="font-size:11px;color:#6B7280;">record_llm_call_with_blob + add_cost</div>
+        <div class="diag-arrow-down">&darr;</div>
+        <div class="diag-row" style="justify-content:center;gap:20px;">
+          <div class="diag-col" style="align-items:center;gap:4px;">
+            <div class="diag-box terminal" style="font-size:12px;">stop_reason == "max_tokens"</div>
+            <div class="diag-label">&rarr; honest capacity error</div>
+          </div>
+          <div class="diag-col" style="align-items:center;gap:4px;">
+            <div class="diag-box terminal" style="font-size:12px;">stop_reason != "tool_use"</div>
+            <div class="diag-label">&rarr; return result.text (answer)</div>
+          </div>
+          <div class="diag-col" style="align-items:center;gap:4px;">
+            <div class="diag-box" style="font-size:12px;">stop_reason == "tool_use"</div>
+            <div class="diag-label">&darr; run each tool</div>
+          </div>
+        </div>
+        <div class="diag-arrow-down">&darr; tool_use branch</div>
+        <div class="diag-box" style="min-width:220px;">_run_tool(tool, tool_use, ref, builder, agent)</div>
+        <div style="font-size:11px;color:#6B7280;">record_tool_call + optional record_external_data_access</div>
+        <div class="diag-arrow-down">&darr;</div>
+        <div class="diag-box secondary" style="min-width:220px;">Append tool_result observation to messages</div>
+        <div class="diag-arrow-down">&darr; next iteration</div>
+        <div class="diag-box terminal" style="min-width:220px;">Step cap exhausted &rarr; return last_text + note</div>
+      </div>
+    </div>
+
+    <div class="callout callout-invariant">
+      <div class="callout-title">Invariant &mdash; hard step cap is real code</div>
+      <code>for _ in range(step_limit)</code> (default 10, from <code>react_step_limit</code> in settings) is the actual enforcement. The loop cannot exceed the cap regardless of what the model produces. When the cap is reached, the loop returns the last non-empty reasoning text with an appended note, or a "couldn't complete" constant if there is no reasoning. This is not a prompt instruction that the model could ignore.
+    </div>
+
+    <h3>_run_tool: Per-Tool Invocation</h3>
+    <p><code>_run_tool</code> at <code>react/loop.py:156</code> is the tool execution boundary. It:</p>
+    <ul>
+      <li>Snapshots <code>input_params</code> before calling the tool, so a tool that mutates its parameter dict cannot rewrite the audit record.</li>
+      <li>Calls <code>tool.call(params)</code> in a try/except. Tool exceptions are caught, recorded as <code>result_status="error"</code>, and returned as an observation &mdash; they never propagate out of the loop.</li>
+      <li>Calls <code>builder.record_tool_call(ToolCall(...))</code> unconditionally (success or error).</li>
+      <li>If the tool is a genuine data reader (implements <code>ExternalDataTool</code>) and the call succeeded, also calls <code>builder.record_external_data_access(tool.describe_access(...))</code>. Local tools like <code>SkillTool</code> do not implement <code>ExternalDataTool</code> and so do not produce an <code>external_data_access</code> record.</li>
+      <li>If the tool is unknown (not in the registry), records an error ToolCall with <code>tool_type="unknown"</code>.</li>
+    </ul>
+
+    <h2 id="comparison">Fast vs ReAct Comparison</h2>
+    <div class="table-wrap">
+      <table class="doc-table">
+        <thead>
+          <tr><th>Dimension</th><th>Fast</th><th>ReAct</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>LLM calls per request</td><td>Exactly one (<code>complete</code>)</td><td>One per iteration, up to step_limit (<code>complete_with_tools</code>)</td></tr>
+          <tr><td>Tools available</td><td>None</td><td>SkillTool + ToolRegistry tools</td></tr>
+          <tr><td>User skill delivery</td><td>Always-on: injected into every system prompt via <code>resolve</code></td><td>On-demand: via SkillTool, recorded as tool calls</td></tr>
+          <tr><td>Org + strategy skills</td><td>Always-on (included in <code>resolve</code>)</td><td>Always-on (from <code>resolve_always_on</code>)</td></tr>
+          <tr><td>Attachments handled?</td><td>No (attach routes to react)</td><td>Routed here; returns honest capacity error (POC limitation)</td></tr>
+          <tr><td>Step cap</td><td>N/A (one call)</td><td><code>react_step_limit</code>, default 10, real code counter</td></tr>
+          <tr><td>Max-tokens handling</td><td>Returns <code>result.text</code> as-is (no tools to conflict)</td><td>Explicitly surfaces a capacity error (footgun: tool_uses may be non-empty on max_tokens stop)</td></tr>
+          <tr><td>Terminal conditions</td><td>stop_reason is end_turn</td><td>stop_reason != tool_use (answer), max_tokens (capacity error), or cap hit</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="scaffold-note">Scaffold Note</h2>
+    <div class="callout callout-roadmap">
+      <div class="callout-title">Roadmap &mdash; empty scaffolds</div>
+      <ul>
+        <li><code>chatbot/strategies/react/hooks/</code> &mdash; <code>__init__.py</code> only. A placeholder for future ReAct hook points (pre/post tool, step callback). No functioning code.</li>
+        <li><code>chatbot/strategies/deep_agent/</code> and <code>chatbot/strategies/deep_agent/agents/</code> &mdash; <code>__init__.py</code> only. The deep agent scaffold. No strategy class, no registration. See <a href="12-roadmap-phase4.html">Chapter 12</a>.</li>
+      </ul>
+    </div>
+
+    <a href="#" class="back-top">Back to top</a>
+  </div>
+</main>
+</body>
+</html>

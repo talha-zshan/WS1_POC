@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Skills Subsystem - WS1 Documentation</title>
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<nav class="sidebar">
+  <div class="sidebar-wordmark">Nordea<span>WS1 Engineering Docs</span></div>
+  <ul class="sidebar-nav">
+    <li class="sidebar-section">Home</li>
+    <li><a href="index.html">WS1 Documentation</a></li>
+    <li class="sidebar-section">Chapters</li>
+    <li><a href="01-overview.html"><span class="chapter-num">01</span> Overview &amp; Design Philosophy</a></li>
+    <li><a href="02-architecture.html"><span class="chapter-num">02</span> Architecture</a></li>
+    <li><a href="03-request-lifecycle.html"><span class="chapter-num">03</span> Request Lifecycle</a></li>
+    <li><a href="04-conversation-and-state.html"><span class="chapter-num">04</span> Conversation &amp; State</a></li>
+    <li><a href="05-routing.html"><span class="chapter-num">05</span> Routing &amp; Classification</a></li>
+    <li><a href="06-strategies.html"><span class="chapter-num">06</span> Strategies</a></li>
+    <li class="active"><a href="07-skills.html"><span class="chapter-num">07</span> Skills Subsystem</a></li>
+    <li><a href="08-tools.html"><span class="chapter-num">08</span> Tools</a></li>
+    <li><a href="09-models-and-cost.html"><span class="chapter-num">09</span> Models &amp; Cost</a></li>
+    <li><a href="10-tracing.html"><span class="chapter-num">10</span> Tracing &amp; Audit</a></li>
+    <li><a href="11-invariants-security-storage.html"><span class="chapter-num">11</span> Invariants &amp; Security</a></li>
+    <li><a href="12-roadmap-phase4.html"><span class="chapter-num">12</span> Roadmap: Phase 4</a></li>
+  </ul>
+</nav>
+<main class="content">
+  <div class="breadcrumb">
+    <a href="index.html">WS1 Documentation</a>
+    <span class="sep">/</span>
+    <span class="current">Skills Subsystem</span>
+  </div>
+  <div class="content-inner">
+
+    <div class="page-header">
+      <div class="chapter-label">Chapter 07</div>
+      <h1>Skills Subsystem</h1>
+      <p class="page-desc">Three-tier skill composition, source-agnostic user-skill store, fragment format, and the ingest write-path.</p>
+    </div>
+
+    <div class="key-files">
+      <div class="key-files-label">Key files</div>
+      <table>
+        <tr><td>chatbot/skills/composer.py</td><td>compose &mdash; concatenates tiers into system prompt</td></tr>
+        <tr><td>chatbot/skills/registry.py</td><td>SkillRegistry &mdash; resolve / resolve_always_on</td></tr>
+        <tr><td>chatbot/skills/fragment.py</td><td>SkillFragment, load_fragment, load_fragments</td></tr>
+        <tr><td>chatbot/skills/store_interface.py</td><td>SkillStore protocol, LocalSkillStore, user_skill_dir</td></tr>
+        <tr><td>chatbot/skills/ingest.py</td><td>add_user_skill, remove_user_skill (write-path only)</td></tr>
+      </table>
+    </div>
+
+    <h2 id="three-tiers">Three Tiers</h2>
+    <p>Every system prompt is composed from up to three tiers of instruction fragments. The tiers are applied in a fixed order: <strong>strategy &rarr; org &rarr; user</strong>.</p>
+
+    <div class="diagram">
+      <div class="diagram-title">Three-tier composition</div>
+      <div class="diag-row" style="justify-content:center;align-items:flex-start;gap:24px;">
+        <div class="diag-col" style="gap:4px;min-width:170px;">
+          <div class="tier-block tier-strategy">Strategy tier<br><small style="font-weight:normal;">chatbot/strategies/&lt;name&gt;/skills/*.md</small></div>
+          <div class="tier-block tier-org">Org tier<br><small style="font-weight:normal;">chatbot/skills/org/*.md</small></div>
+          <div class="tier-block tier-user">User tier<br><small style="font-weight:normal;">data/user_skills/&lt;user_id&gt;/*.md</small></div>
+        </div>
+        <div class="diag-col" style="align-items:center;justify-content:center;padding-top:40px;">
+          <div style="font-size:24px;color:#9CA3AF;">&rarr;</div>
+          <div style="font-size:11px;color:#6B7280;text-align:center;margin-top:4px;">concatenate<br>first-tier-wins</div>
+        </div>
+        <div class="diag-col" style="min-width:180px;justify-content:center;padding-top:30px;">
+          <div class="tier-block tier-combined">Composed system prompt<br><small style="font-weight:normal;">resolved_system_prompt_hash recorded in trace</small></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="table-wrap">
+      <table class="doc-table">
+        <thead>
+          <tr><th>Tier</th><th>Controlled by</th><th>Ships where</th><th>Delivery in Fast</th><th>Delivery in ReAct</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Strategy</strong></td>
+            <td>Dev (code)</td>
+            <td><code>chatbot/strategies/&lt;name&gt;/skills/*.md</code></td>
+            <td>Always-on (code-injected)</td>
+            <td>Always-on (code-injected)</td>
+          </tr>
+          <tr>
+            <td><strong>Org</strong></td>
+            <td>Dev (code)</td>
+            <td><code>chatbot/skills/org/*.md</code></td>
+            <td>Always-on (code-injected)</td>
+            <td>Always-on (code-injected)</td>
+          </tr>
+          <tr>
+            <td><strong>User</strong></td>
+            <td>User (personal instructions)</td>
+            <td><code>data/user_skills/&lt;user_id&gt;/*.md</code></td>
+            <td>Always-on (injected by <code>resolve</code>)</td>
+            <td>On-demand via <code>SkillTool</code> (Decision D10)</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p>The org and strategy tiers are always code-injected, unconditionally. They carry org-wide conventions and guardrails that must always apply. Only the user tier differs by strategy: Fast injects user skills always-on (the single call has no opportunity to pull them on demand); ReAct pulls them on demand via the <code>SkillTool</code>, so each use is recorded as a tool call in the trace.</p>
+
+    <h2 id="composition">Composition: compose()</h2>
+    <p><code>compose</code> in <code>chatbot/skills/composer.py</code> takes three tuples of <code>SkillFragment</code> and returns <code>(system_prompt: str, SkillsResolved)</code>.</p>
+    <p><strong>Name collision rule:</strong> if two fragments from different tiers share the same name, the higher-priority tier wins (strategy beats org beats user). The loser is dropped and the drop is recorded in <code>SkillsResolved.conflicts_detected</code>. This keeps the audit honest: the trace shows exactly what survived and what was suppressed.</p>
+    <p>The composed prompt is the bodies of the surviving fragments, concatenated with double-newline separators, in tier order. The <code>resolved_system_prompt_hash</code> in <code>SkillsResolved</code> is <code>hash_text(composed)</code>. This hash is also what the strategy records in the trace's LLM call block, so the trace proves what the model was actually instructed to do &mdash; the hash in the trace and the hash computed from the composed prompt are the same value by construction. See <a href="10-tracing.html">Chapter 10</a> for the integrity chain.</p>
+
+    <h2 id="registry">SkillRegistry</h2>
+    <p><code>SkillRegistry</code> in <code>chatbot/skills/registry.py</code> is the single seam strategies call. It knows where each tier lives relative to the package:</p>
+    <ul>
+      <li><code>strategy_skills(strategy: str)</code> &rarr; loads fragments from <code>strategies/&lt;strategy&gt;/skills/</code> relative to the package.</li>
+      <li><code>org_skills()</code> &rarr; loads from <code>skills/org/</code> relative to the package.</li>
+      <li><code>user_skills(user_id: str)</code> &rarr; delegates to the injected <code>SkillStore</code>; returns empty tuple if no store is configured.</li>
+      <li><code>resolve(strategy, user_id)</code> &rarr; reads all three tiers and calls <code>compose</code>. Used by Fast.</li>
+      <li><code>resolve_always_on(strategy)</code> &rarr; reads strategy + org, passes empty tuple for user. Used by ReAct.</li>
+    </ul>
+    <p><code>with_defaults</code> is a classmethod factory that wires the shipped directories relative to the installed package location, not the current working directory. This means the registry behaves identically regardless of where the process is started.</p>
+
+    <h2 id="fragment-format">Fragment Format</h2>
+    <p>A fragment is a <code>.md</code> file with a YAML frontmatter header and a body. The loader is strict: a missing or malformed frontmatter raises immediately rather than silently contributing an unidentifiable instruction to an audited prompt.</p>
+    <div class="code-block">
+      <div class="code-caption">Example skill fragment &mdash; chatbot/skills/org/example.md</div>
+      <pre>---
+name: example-skill
+version: "1.0"
+---
+
+The instruction text that will appear in the model's system prompt goes here.
+Multiple paragraphs are fine. The body is everything after the closing ---.
+</pre>
+    </div>
+    <p>Fragment names must match <code>[A-Za-z0-9][A-Za-z0-9._-]*</code> with no <code>..</code> component. This pattern is enforced by <code>is_valid_skill_name</code> in <code>fragment.py</code>: the name becomes a filename (<code>&lt;name&gt;.md</code>) and a trace token (<code>&lt;tier&gt;:&lt;name&gt;</code>), so unsafe characters would escape the user-skill directory or corrupt the trace.</p>
+    <p><code>load_fragments(directory)</code> loads all <code>*.md</code> files in a directory sorted by filename, giving a deterministic composition order.</p>
+
+    <h2 id="store">Source-Agnostic User-Skill Store</h2>
+    <p>User skills are the only tier that varies per user at runtime. They are read through the narrow <code>SkillStore</code> protocol:</p>
+    <div class="code-block">
+      <div class="code-caption">chatbot/skills/store_interface.py</div>
+      <pre>class SkillStore(Protocol):
+    def get_user_skills(self, user_id: str) -&gt; tuple[SkillFragment, ...]: ...</pre>
+    </div>
+    <p>The POC implementation is <code>LocalSkillStore</code>, which reads <code>&lt;root&gt;/&lt;user_id&gt;/*.md</code> from the local filesystem. The store root defaults to <code>data/user_skills/</code> (configured in <code>settings.user_skills_dir</code>). No code outside <code>store_interface.py</code> and <code>build_pipeline</code> knows or cares that the store is local (Decision A).</p>
+
+    <div class="callout callout-invariant">
+      <div class="callout-title">Invariant &mdash; source-agnostic skill store</div>
+      Callers use <code>store.get_user_skills(user_id)</code>. No hardcoded repository path or file path appears in calling code. A future remote source (a database, a Bitbucket repo, a REST service) drops in behind the same <code>SkillStore</code> protocol with zero change to the read path. See <a href="11-invariants-security-storage.html">Chapter 11</a>.
+    </div>
+
+    <p><code>user_skill_dir(root, user_id)</code> is the shared containment guard used by both the read path and the ingest write path. It returns <code>None</code> for an empty <code>user_id</code> (which would otherwise resolve to the store root) or one that escapes the root via path traversal (<code>../x</code>). A <code>None</code> result causes <code>LocalSkillStore</code> to return an empty tuple; it causes the ingest path to raise <code>ValueError</code>.</p>
+
+    <h2 id="ingest">Ingest Write-Path</h2>
+    <p><code>chatbot/skills/ingest.py</code> provides the POC write-path for user skills. It lives entirely <em>outside</em> the request pipeline &mdash; no LLM is involved, no trace is written. It exists to prove the store is source-agnostic and additive: a write path can install a new user skill with zero change to the Stage 1 read path.</p>
+    <ul>
+      <li><code>add_user_skill(source, user_id, store_root)</code>: parse-checks the source file (raises on malformed frontmatter or unsafe name), then copies the validated content to <code>&lt;store_root&gt;/&lt;user_id&gt;/&lt;name&gt;.md</code>. Re-adding a skill with the same name updates it in place.</li>
+      <li><code>remove_user_skill(name, user_id, store_root)</code>: deletes <code>&lt;store_root&gt;/&lt;user_id&gt;/&lt;name&gt;.md</code> if present. Returns <code>True</code> if a file was removed, <code>False</code> if already absent.</li>
+    </ul>
+    <p>The ingest path validates <code>user_id</code> through the shared <code>user_skill_dir</code> containment guard and validates <code>name</code> through <code>is_valid_skill_name</code>. Neither can escape the store root.</p>
+
+    <a href="#" class="back-top">Back to top</a>
+  </div>
+</main>
+</body>
+</html>

@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Invariants, Security &amp; Storage - WS1 Documentation</title>
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<nav class="sidebar">
+  <div class="sidebar-wordmark">Nordea<span>WS1 Engineering Docs</span></div>
+  <ul class="sidebar-nav">
+    <li class="sidebar-section">Home</li>
+    <li><a href="index.html">WS1 Documentation</a></li>
+    <li class="sidebar-section">Chapters</li>
+    <li><a href="01-overview.html"><span class="chapter-num">01</span> Overview &amp; Design Philosophy</a></li>
+    <li><a href="02-architecture.html"><span class="chapter-num">02</span> Architecture</a></li>
+    <li><a href="03-request-lifecycle.html"><span class="chapter-num">03</span> Request Lifecycle</a></li>
+    <li><a href="04-conversation-and-state.html"><span class="chapter-num">04</span> Conversation &amp; State</a></li>
+    <li><a href="05-routing.html"><span class="chapter-num">05</span> Routing &amp; Classification</a></li>
+    <li><a href="06-strategies.html"><span class="chapter-num">06</span> Strategies</a></li>
+    <li><a href="07-skills.html"><span class="chapter-num">07</span> Skills Subsystem</a></li>
+    <li><a href="08-tools.html"><span class="chapter-num">08</span> Tools</a></li>
+    <li><a href="09-models-and-cost.html"><span class="chapter-num">09</span> Models &amp; Cost</a></li>
+    <li><a href="10-tracing.html"><span class="chapter-num">10</span> Tracing &amp; Audit</a></li>
+    <li class="active"><a href="11-invariants-security-storage.html"><span class="chapter-num">11</span> Invariants &amp; Security</a></li>
+    <li><a href="12-roadmap-phase4.html"><span class="chapter-num">12</span> Roadmap: Phase 4</a></li>
+  </ul>
+</nav>
+<main class="content">
+  <div class="breadcrumb">
+    <a href="index.html">WS1 Documentation</a>
+    <span class="sep">/</span>
+    <span class="current">Invariants, Security &amp; Storage</span>
+  </div>
+  <div class="content-inner">
+
+    <div class="page-header">
+      <div class="chapter-label">Chapter 11</div>
+      <h1>Invariants, Security &amp; Storage</h1>
+      <p class="page-desc">System guarantees enforced in code, input and route validation, security hygiene, on-disk layout, configuration settings, and known deferred items.</p>
+    </div>
+
+    <div class="key-files">
+      <div class="key-files-label">Key files</div>
+      <table>
+        <tr><td>chatbot/validation/input.py</td><td>validate_input</td></tr>
+        <tr><td>chatbot/validation/route.py</td><td>validate_route</td></tr>
+        <tr><td>chatbot/identifiers.py</td><td>validate_identifier &mdash; path-safe identifiers</td></tr>
+        <tr><td>chatbot/tracing/trace.py:308,324</td><td>record_tool_call / record_external_data_access write guards</td></tr>
+        <tr><td>chatbot/skills/store_interface.py</td><td>user_skill_dir containment guard</td></tr>
+        <tr><td>chatbot/tracing/store.py</td><td>TraceStore write-once guard</td></tr>
+        <tr><td>config/settings.py</td><td>Settings &mdash; all limits and paths</td></tr>
+      </table>
+    </div>
+
+    <h2 id="invariants">System Invariants</h2>
+    <p>The following guarantees are enforced in code, not just documented. Each invariant is independently verifiable from the source.</p>
+
+    <div class="table-wrap">
+      <table class="doc-table">
+        <thead>
+          <tr><th>Invariant</th><th>Why it matters</th><th>Enforced where</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Single writer of conversation state</strong></td>
+            <td>Makes state transitions auditable and prevents race conditions.</td>
+            <td><code>ConversationAgent</code> is the only component that calls <code>ConversationStore.save</code>. No other component imports or calls the store directly.</td>
+          </tr>
+          <tr>
+            <td><strong>One trace per request even on failure</strong></td>
+            <td>Audit completeness: every request leaves an audit trail regardless of what goes wrong.</td>
+            <td>Top-level <code>try/except</code> in <code>Pipeline.process</code>; <code>builder.finalise()</code> and <code>trace_store.write</code> guarded with their own try/except so an audit-write failure never crashes the caller.</td>
+          </tr>
+          <tr>
+            <td><strong>actions_taken always ()</strong></td>
+            <td>WS1 changes nothing real. The empty tuple is structural proof.</td>
+            <td>No <code>add_action</code> method exists on <code>TraceBuilder</code>. <code>finalise()</code> hard-codes <code>actions_taken=()</code>.</td>
+          </tr>
+          <tr>
+            <td><strong>access_mode never "write"</strong></td>
+            <td>WS1 tools and external data access are read-only by design.</td>
+            <td><code>AccessMode</code> enum has no WRITE member. <code>record_tool_call</code> (trace.py:308) and <code>record_external_data_access</code> (trace.py:324) both raise <code>ValueError</code> on access_mode="write" (case-insensitive).</td>
+          </tr>
+          <tr>
+            <td><strong>Source-agnostic skill store</strong></td>
+            <td>User-skill source can be swapped (local &rarr; remote) without touching any calling code.</td>
+            <td><code>SkillStore</code> is a protocol. <code>LocalSkillStore</code> is the only implementation. Callers access skills via <code>registry.user_skills(user_id)</code>, never directly via a path.</td>
+          </tr>
+          <tr>
+            <td><strong>Hard step cap is real code</strong></td>
+            <td>The ReAct loop cannot exceed the cap regardless of model behaviour.</td>
+            <td><code>for _ in range(step_limit)</code> in <code>run_react_loop</code>. Not a prompt instruction.</td>
+          </tr>
+          <tr>
+            <td><strong>Skill-blind router</strong></td>
+            <td>Routing decisions are stable across skill changes; router logic does not couple to skill content.</td>
+            <td><code>Router.route</code> receives no skill data; <code>RouteClassifier.classify</code> receives only the message text.</td>
+          </tr>
+          <tr>
+            <td><strong>Strategy owns response; pipeline owns trace</strong></td>
+            <td>Guarantees the "one trace per request even on failure" invariant. A strategy that raises still produces a finalised trace.</td>
+            <td>Strategies call <code>context.trace.record_*</code> and <code>add_cost</code>, never <code>finalise</code> or <code>write</code>. Pipeline calls those in its guarded finally path.</td>
+          </tr>
+          <tr>
+            <td><strong>Composed-prompt integrity</strong></td>
+            <td>The trace proves what the model was instructed to do, with no gap between the recorded hash and the sent string.</td>
+            <td><code>resolved_system_prompt_hash = hash_text(composed)</code> in <code>composer.py</code>. The strategy records this exact hash in the <code>LLMCall</code> block. Equal by construction.</td>
+          </tr>
+          <tr>
+            <td><strong>Write-once traces</strong></td>
+            <td>Audit records cannot be mutated after the fact.</td>
+            <td><code>TraceStore.write</code> raises <code>FileExistsError</code> if the trace file already exists.</td>
+          </tr>
+          <tr>
+            <td><strong>Fail-fast pricing</strong></td>
+            <td>An unpriced model immediately surfaces a configuration gap rather than silently recording $0.00.</td>
+            <td><code>Pricing.cost_for</code> raises <code>ValueError</code> when the model has no entry in the pricing table.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="validation">Validation Boundaries</h2>
+    <p>WS1 has two validation checkpoints. Both produce a <code>ValidationCheckpoint</code> trace block and stop the request on failure.</p>
+
+    <h3>1. Input Validation (<code>validate_input</code>)</h3>
+    <p>Called at the very start of <code>_run</code>, before user message is recorded:</p>
+    <ul>
+      <li><code>well_formed</code>: the message is non-empty text OR at least one attachment is present.</li>
+      <li><code>attachment_size_ok</code>: every attachment is within <code>attachment_max_bytes</code> (default 10&nbsp;MB from settings).</li>
+    </ul>
+    <p>No attachment <em>type</em> gating: the system prefers honest failure downstream over pre-rejection. The model reads common formats natively.</p>
+
+    <h3>2. Route Validation (<code>validate_route</code>)</h3>
+    <p>Called after routing, before dispatch:</p>
+    <ul>
+      <li><code>attachment_routes_to_react</code>: if the request has attachments, the strategy must be <code>react</code>. Any other route with an attachment is inconsistent and halts.</li>
+    </ul>
+
+    <h2 id="security">Security Hygiene</h2>
+    <ul>
+      <li><strong>API key never in repr.</strong> <code>AnthropicLLMClient.__repr__</code> returns <code>AnthropicLLMClient(api_key=&lt;redacted&gt;)</code>. The key never appears in logs or debugger output.</li>
+      <li><strong>Trace error sanitisation.</strong> <code>_safe_error(exc)</code> in <code>pipeline.py</code> redacts any string matching <code>sk-ant-[A-Za-z0-9_-]+</code> before writing an error message to the trace. An SDK error containing an API key cannot leak into the audit record.</li>
+      <li><strong>Path-traversal guards on identifiers.</strong> <code>validate_identifier(value)</code> in <code>chatbot/identifiers.py</code> enforces <code>^[A-Za-z0-9_-]+$</code>. Any conversation_id or trace_id that does not match raises <code>ValueError</code> before becoming a filename. This prevents <code>../../etc/passwd</code>-style escapes from the store directories.</li>
+      <li><strong>User-skill directory containment.</strong> <code>user_skill_dir(root, user_id)</code> resolves the candidate path and checks it is within <code>root</code> and is not equal to <code>root</code> itself. Returns <code>None</code> for empty or traversal <code>user_id</code> values. Both the read store and the ingest write path use this guard.</li>
+      <li><strong>Skill name validation.</strong> <code>is_valid_skill_name(name)</code> in <code>fragment.py</code> enforces <code>[A-Za-z0-9][A-Za-z0-9._-]*</code> with no <code>..</code> component. Names become filenames; unsafe names are rejected at parse time.</li>
+      <li><strong>Blob name validation.</strong> <code>TraceBuilder.add_blob</code> rejects names containing <code>/</code>, <code>\</code>, or <code>..</code> to prevent path escape when blob refs are resolved.</li>
+    </ul>
+
+    <h2 id="known-deferrals">Known Deferrals</h2>
+    <p>The following are documented gaps, intentionally out of POC scope. They are not bugs; they are known trade-offs with a plan to address before any external-facing deployment.</p>
+    <div class="table-wrap">
+      <table class="doc-table">
+        <thead>
+          <tr><th>Item</th><th>What is deferred</th><th>Risk / Impact</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>D7 &mdash; No max input-length cap</td>
+            <td>There is no limit on the size of the input message text. A very long message is sent to the LLM as-is with unbounded cost.</td>
+            <td>Cost / DoS risk before any external-facing deploy.</td>
+          </tr>
+          <tr>
+            <td>D8 &mdash; Raw user content in traces/blobs</td>
+            <td><code>data/traces/</code> and <code>data/traces/blobs/</code> store full LLM inputs and outputs, including raw user messages. These directories require access control.</td>
+            <td>Data privacy concern. Must be covered by deployment guide before production.</td>
+          </tr>
+          <tr>
+            <td>D9 &mdash; Cache tokens ignored in cost</td>
+            <td>Prompt caching is not used. <code>cache_creation_input_tokens</code> and <code>cache_read_input_tokens</code> are intentionally ignored in cost computation.</td>
+            <td>If caching is ever enabled, these must be folded into the cost calculation (they bill at different rates).</td>
+          </tr>
+          <tr>
+            <td>D5 &mdash; model_config_version unpopulated</td>
+            <td><code>Environment.model_config_version</code> in the trace is always <code>None</code>. Model selection is not fully reproducible from the trace alone.</td>
+            <td>Minor audit gap. The pricing table version is recorded; model selection requires checking models.yaml at the commit referenced by codebase_ref.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="on-disk-layout">On-Disk Layout</h2>
+    <div class="code-block">
+      <div class="code-caption">data/ and config/ layout</div>
+      <pre>data/
+  conversations/
+    &lt;conversation_id&gt;.json          one file per conversation
+  plans/                            empty today (Phase 4 placeholder)
+  traces/
+    &lt;trace_id&gt;.json                 one trace per request (write-once)
+    blobs/
+      &lt;trace_id&gt;/
+        llm-1-output.json           full LLM response blob
+        tool-1-result.json          tool observation blob
+        final.json                  final response blob
+  user_skills/
+    &lt;user_id&gt;/
+      &lt;name&gt;.md                     user skill fragments
+
+config/
+  models.yaml                       model assignments by role
+  pricing.yaml                      per-model token rates (versioned)
+  settings.py                       Settings dataclass (pydantic)
+
+chatbot/skills/org/
+  *.md                              org-tier skill fragments (ship with code)
+chatbot/strategies/&lt;name&gt;/skills/
+  *.md                              strategy-tier skill fragments (ship with code)</pre>
+    </div>
+
+    <h2 id="settings">Configuration Settings</h2>
+    <div class="table-wrap">
+      <table class="doc-table">
+        <thead>
+          <tr><th>Setting</th><th>Default</th><th>Purpose</th><th>Active / Reserved</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><code>anthropic_api_key</code></td><td>(required)</td><td>Anthropic API authentication; from environment / .env</td><td>Active</td></tr>
+          <tr><td><code>react_step_limit</code></td><td>10</td><td>Hard cap on ReAct loop iterations</td><td>Active</td></tr>
+          <tr><td><code>fix_verify_cap</code></td><td>5</td><td>Fix-and-verify iteration cap (deep agent, Phase 4)</td><td>Reserved</td></tr>
+          <tr><td><code>low_confidence_threshold</code></td><td>0.6</td><td>Below this classifier confidence, ask for clarification</td><td>Active</td></tr>
+          <tr><td><code>attachment_max_bytes</code></td><td>10 485 760 (10&nbsp;MB)</td><td>Per-attachment size cap for input validation</td><td>Active</td></tr>
+          <tr><td><code>data_dir</code></td><td><code>&lt;root&gt;/data</code></td><td>Root of all mutable data</td><td>Active</td></tr>
+          <tr><td><code>conversations_dir</code></td><td><code>data/conversations</code></td><td>Flat-JSON conversation store</td><td>Active</td></tr>
+          <tr><td><code>plans_dir</code></td><td><code>data/plans</code></td><td>Plan store for deep agent</td><td>Reserved</td></tr>
+          <tr><td><code>traces_dir</code></td><td><code>data/traces</code></td><td>Write-once trace store</td><td>Active</td></tr>
+          <tr><td><code>user_skills_dir</code></td><td><code>data/user_skills</code></td><td>LocalSkillStore root; keyed by user_id</td><td>Active</td></tr>
+          <tr><td><code>skills_store_url</code> / <code>skills_store_token</code></td><td>(empty)</td><td>Reserved for a future remote skill source</td><td>Reserved</td></tr>
+          <tr><td><code>sandbox_image</code></td><td><code>ws1-sandbox:latest</code></td><td>Container image for deep agent sandbox execution</td><td>Reserved (Phase 4)</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <a href="#" class="back-top">Back to top</a>
+  </div>
+</main>
+</body>
+</html>

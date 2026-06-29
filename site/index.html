@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>WS1 Documentation</title>
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<nav class="sidebar">
+  <div class="sidebar-wordmark">Nordea<span>WS1 Engineering Docs</span></div>
+  <ul class="sidebar-nav">
+    <li class="sidebar-section">Home</li>
+    <li class="active"><a href="index.html">WS1 Documentation</a></li>
+    <li class="sidebar-section">Chapters</li>
+    <li><a href="01-overview.html"><span class="chapter-num">01</span> Overview &amp; Design Philosophy</a></li>
+    <li><a href="02-architecture.html"><span class="chapter-num">02</span> Architecture</a></li>
+    <li><a href="03-request-lifecycle.html"><span class="chapter-num">03</span> Request Lifecycle</a></li>
+    <li><a href="04-conversation-and-state.html"><span class="chapter-num">04</span> Conversation &amp; State</a></li>
+    <li><a href="05-routing.html"><span class="chapter-num">05</span> Routing &amp; Classification</a></li>
+    <li><a href="06-strategies.html"><span class="chapter-num">06</span> Strategies</a></li>
+    <li><a href="07-skills.html"><span class="chapter-num">07</span> Skills Subsystem</a></li>
+    <li><a href="08-tools.html"><span class="chapter-num">08</span> Tools</a></li>
+    <li><a href="09-models-and-cost.html"><span class="chapter-num">09</span> Models &amp; Cost</a></li>
+    <li><a href="10-tracing.html"><span class="chapter-num">10</span> Tracing &amp; Audit</a></li>
+    <li><a href="11-invariants-security-storage.html"><span class="chapter-num">11</span> Invariants &amp; Security</a></li>
+    <li><a href="12-roadmap-phase4.html"><span class="chapter-num">12</span> Roadmap: Phase 4</a></li>
+  </ul>
+</nav>
+<main class="content">
+  <div class="breadcrumb">
+    <span class="current">WS1 Documentation</span>
+  </div>
+  <div class="content-inner">
+
+    <div class="page-header">
+      <div class="chapter-label">Engineering Documentation</div>
+      <h1>WS1 Chatbot System</h1>
+      <p class="page-desc">A multi-strategy conversational chatbot POC built on the raw Anthropic SDK, developed for Nordea Bank Abp.</p>
+    </div>
+
+    <div class="phase-banner">
+      <h3>Phase Status</h3>
+      <p>Phases 0&ndash;3 (scaffold, spine, fast path, react + routing) are <strong>complete and documented here as built reality</strong>.
+         Phase 4 (deep agent) is a roadmap item: an empty scaffold exists but no deep logic is built.
+         See <a href="12-roadmap-phase4.html" style="color:#FFD080;">Chapter 12</a> for the Phase 4 plan.</p>
+    </div>
+
+    <h2>About This Site</h2>
+    <p>This site documents the WS1 chatbot system as it exists at the current commit. It is generated from a thorough reading of the source code and is not speculative. All described behavior is exercised and tested. Chapters 01&ndash;11 cover built, running code. Chapter 12 is explicitly marked roadmap and covers only the planned design for the deep agent strategy.</p>
+    <p>The canonical reference for the trace record shape is <a href="../docs/TRACE_SCHEMA.md"><code>docs/TRACE_SCHEMA.md</code></a> (frozen 2026-06-22). This site summarises the trace subsystem in <a href="10-tracing.html">Chapter 10</a> and links back to that document rather than restating the schema.</p>
+
+    <h2>How to Read This Documentation</h2>
+    <p>The recommended reading path is:</p>
+    <ol>
+      <li><strong>Orient</strong> &mdash; read <a href="01-overview.html">Chapter 01 (Overview)</a> and <a href="02-architecture.html">Chapter 02 (Architecture)</a> to understand what WS1 is and how the components relate.</li>
+      <li><strong>Follow the spine</strong> &mdash; read <a href="03-request-lifecycle.html">Chapter 03 (Request Lifecycle)</a> to trace a request end-to-end through <code>Pipeline.process</code>.</li>
+      <li><strong>Dive into subsystems</strong> &mdash; chapters 04 through 10 each own one subsystem, in the order the spine touches them.</li>
+      <li><strong>Cross-cutting concerns</strong> &mdash; <a href="11-invariants-security-storage.html">Chapter 11</a> collects invariants, security hygiene, and storage layout.</li>
+      <li><strong>Roadmap last</strong> &mdash; <a href="12-roadmap-phase4.html">Chapter 12</a> is entirely fenced as roadmap; read it only when planning Phase 4.</li>
+    </ol>
+
+    <h2>Chapter Index</h2>
+    <div class="card-grid">
+      <a class="card" href="01-overview.html">
+        <div class="card-num">Chapter 01</div>
+        <h4>Overview &amp; Design Philosophy</h4>
+        <p>What WS1 is, design constraints, the four-strategy model, built vs roadmap, glossary.</p>
+      </a>
+      <a class="card" href="02-architecture.html">
+        <div class="card-num">Chapter 02</div>
+        <h4>Architecture</h4>
+        <p>Component map, layering, synchronous single-threaded model, composition root.</p>
+      </a>
+      <a class="card" href="03-request-lifecycle.html">
+        <div class="card-num">Chapter 03</div>
+        <h4>Request Lifecycle</h4>
+        <p>Pipeline.process end-to-end: every step, branch table, failure handling.</p>
+      </a>
+      <a class="card" href="04-conversation-and-state.html">
+        <div class="card-num">Chapter 04</div>
+        <h4>Conversation &amp; State</h4>
+        <p>Single-writer ConversationAgent, immutable model, state machine, flat-JSON store.</p>
+      </a>
+      <a class="card" href="05-routing.html">
+        <div class="card-num">Chapter 05</div>
+        <h4>Routing &amp; Classification</h4>
+        <p>State-first skill-blind router, Haiku two-question classifier, Decision J rubric.</p>
+      </a>
+      <a class="card" href="06-strategies.html">
+        <div class="card-num">Chapter 06</div>
+        <h4>Strategies</h4>
+        <p>Dispatch plumbing, Strategy protocol, Fast path, ReAct tool loop.</p>
+      </a>
+      <a class="card" href="07-skills.html">
+        <div class="card-num">Chapter 07</div>
+        <h4>Skills Subsystem</h4>
+        <p>Three-tier composition, source-agnostic store, fragment format, ingest write-path.</p>
+      </a>
+      <a class="card" href="08-tools.html">
+        <div class="card-num">Chapter 08</div>
+        <h4>Tools</h4>
+        <p>Tool protocol, AccessMode (no WRITE), Jira stub, SkillTool, external-data access.</p>
+      </a>
+      <a class="card" href="09-models-and-cost.html">
+        <div class="card-num">Chapter 09</div>
+        <h4>Models, LLM Client &amp; Cost</h4>
+        <p>ModelResolver hierarchy, single SDK touchpoint, versioned fail-fast pricing.</p>
+      </a>
+      <a class="card" href="10-tracing.html">
+        <div class="card-num">Chapter 10</div>
+        <h4>Tracing &amp; Audit</h4>
+        <p>TraceBuilder lifecycle, write-once store, blobs, integrity hashing.</p>
+      </a>
+      <a class="card" href="11-invariants-security-storage.html">
+        <div class="card-num">Chapter 11</div>
+        <h4>Invariants, Security &amp; Storage</h4>
+        <p>System guarantees, validation, security hygiene, on-disk layout, config settings.</p>
+      </a>
+      <a class="card" href="12-roadmap-phase4.html">
+        <div class="card-num">Chapter 12 &mdash; Roadmap</div>
+        <h4>Deep Agent (Phase 4)</h4>
+        <p>Dormant scaffold, planned design, pricing gap. Not built today.</p>
+      </a>
+    </div>
+
+    <h2>Document Map</h2>
+    <div class="diagram">
+      <div class="diagram-title">Documentation structure</div>
+      <div class="diag-row">
+        <div>
+          <div style="font-size:11px;font-weight:700;color:#0000A0;margin-bottom:8px;text-transform:uppercase;letter-spacing:.06em;">Orientation</div>
+          <div class="diag-col" style="gap:4px;">
+            <div class="diag-box" style="min-width:140px;">01 Overview</div>
+            <div class="diag-box" style="min-width:140px;">02 Architecture</div>
+          </div>
+        </div>
+        <div class="diag-arrow">&rarr;</div>
+        <div>
+          <div style="font-size:11px;font-weight:700;color:#0000A0;margin-bottom:8px;text-transform:uppercase;letter-spacing:.06em;">The Spine</div>
+          <div class="diag-box center-primary" style="min-width:140px;">03 Request Lifecycle</div>
+        </div>
+        <div class="diag-arrow">&rarr;</div>
+        <div>
+          <div style="font-size:11px;font-weight:700;color:#0000A0;margin-bottom:8px;text-transform:uppercase;letter-spacing:.06em;">Subsystems</div>
+          <div class="diag-col" style="gap:4px;">
+            <div class="diag-box" style="min-width:140px;">04 Conversation &amp; State</div>
+            <div class="diag-box" style="min-width:140px;">05 Routing</div>
+            <div class="diag-box" style="min-width:140px;">06 Strategies</div>
+            <div class="diag-box" style="min-width:140px;">07 Skills</div>
+            <div class="diag-box" style="min-width:140px;">08 Tools</div>
+            <div class="diag-box" style="min-width:140px;">09 Models &amp; Cost</div>
+            <div class="diag-box" style="min-width:140px;">10 Tracing</div>
+          </div>
+        </div>
+        <div class="diag-arrow">&rarr;</div>
+        <div>
+          <div style="font-size:11px;font-weight:700;color:#0000A0;margin-bottom:8px;text-transform:uppercase;letter-spacing:.06em;">Cross-cutting</div>
+          <div class="diag-box" style="min-width:130px;">11 Invariants &amp; Security</div>
+        </div>
+        <div class="diag-arrow" style="color:#D9A441;">&rarr;</div>
+        <div>
+          <div style="font-size:11px;font-weight:700;color:#92620A;margin-bottom:8px;text-transform:uppercase;letter-spacing:.06em;">Roadmap</div>
+          <div class="diag-box roadmap" style="min-width:130px;">12 Phase 4 Deep Agent</div>
+        </div>
+      </div>
+    </div>
+
+    <a href="#" class="back-top">Back to top</a>
+  </div>
+</main>
+</body>
+</html>

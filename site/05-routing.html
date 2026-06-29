@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Routing &amp; Classification - WS1 Documentation</title>
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<nav class="sidebar">
+  <div class="sidebar-wordmark">Nordea<span>WS1 Engineering Docs</span></div>
+  <ul class="sidebar-nav">
+    <li class="sidebar-section">Home</li>
+    <li><a href="index.html">WS1 Documentation</a></li>
+    <li class="sidebar-section">Chapters</li>
+    <li><a href="01-overview.html"><span class="chapter-num">01</span> Overview &amp; Design Philosophy</a></li>
+    <li><a href="02-architecture.html"><span class="chapter-num">02</span> Architecture</a></li>
+    <li><a href="03-request-lifecycle.html"><span class="chapter-num">03</span> Request Lifecycle</a></li>
+    <li><a href="04-conversation-and-state.html"><span class="chapter-num">04</span> Conversation &amp; State</a></li>
+    <li class="active"><a href="05-routing.html"><span class="chapter-num">05</span> Routing &amp; Classification</a></li>
+    <li><a href="06-strategies.html"><span class="chapter-num">06</span> Strategies</a></li>
+    <li><a href="07-skills.html"><span class="chapter-num">07</span> Skills Subsystem</a></li>
+    <li><a href="08-tools.html"><span class="chapter-num">08</span> Tools</a></li>
+    <li><a href="09-models-and-cost.html"><span class="chapter-num">09</span> Models &amp; Cost</a></li>
+    <li><a href="10-tracing.html"><span class="chapter-num">10</span> Tracing &amp; Audit</a></li>
+    <li><a href="11-invariants-security-storage.html"><span class="chapter-num">11</span> Invariants &amp; Security</a></li>
+    <li><a href="12-roadmap-phase4.html"><span class="chapter-num">12</span> Roadmap: Phase 4</a></li>
+  </ul>
+</nav>
+<main class="content">
+  <div class="breadcrumb">
+    <a href="index.html">WS1 Documentation</a>
+    <span class="sep">/</span>
+    <span class="current">Routing &amp; Classification</span>
+  </div>
+  <div class="content-inner">
+
+    <div class="page-header">
+      <div class="chapter-label">Chapter 05</div>
+      <h1>Routing &amp; Classification</h1>
+      <p class="page-desc">State-first, skill-blind routing. Layer 1: deterministic pre-checks. Layer 2: the Haiku two-question classifier (Decision J).</p>
+    </div>
+
+    <div class="key-files">
+      <div class="key-files-label">Key files</div>
+      <table>
+        <tr><td>chatbot/core/router.py:63</td><td>Router.route &mdash; entry point</td></tr>
+        <tr><td>chatbot/core/router.py:80</td><td>AWAITING_INPUT continuation branch (dormant hook)</td></tr>
+        <tr><td>chatbot/core/router.py:94</td><td>_classify_new_request</td></tr>
+        <tr><td>chatbot/core/classifier.py</td><td>RouteClassifier, ClassifierResult, _parse, _extract_json</td></tr>
+      </table>
+    </div>
+
+    <h2 id="responsibility">Responsibility</h2>
+    <p><code>Router.route</code> takes a <code>Conversation</code> and the incoming message, and returns a <code>RouteDecision</code>. The router classifies the <strong>shape of the work</strong> (does this need external data? is it substantial enough for a plan?) &mdash; never which skills are relevant.</p>
+
+    <div class="callout callout-invariant">
+      <div class="callout-title">Invariant &mdash; skill-blind router</div>
+      The router has no knowledge of what skills exist or which are relevant to the request. Skill relevance is the strategy's concern, not the router's. This keeps routing logic stable as skills are added or changed. See <a href="11-invariants-security-storage.html">Chapter 11</a>.
+    </div>
+
+    <h2 id="decision-flow">Routing Decision Flow</h2>
+
+    <div class="diagram">
+      <div class="diagram-title">Router.route &mdash; decision flow</div>
+      <div class="diag-col" style="align-items:center;gap:8px;">
+        <div class="diag-box center-primary" style="min-width:180px;">Router.route(conv, message)</div>
+        <div class="diag-arrow-down">&darr;</div>
+        <div style="font-size:12px;color:#6B7280;font-style:italic;">Check conversation.state</div>
+        <div class="diag-arrow-down">&darr;</div>
+        <div class="diag-row" style="justify-content:center;gap:24px;">
+          <div class="diag-col" style="align-items:center;gap:4px;">
+            <div class="diag-box terminal">BUSY</div>
+            <div class="diag-label">RouteDecision(accepted=False)</div>
+            <div class="diag-label">&rarr; "still working" reply</div>
+          </div>
+          <div class="diag-col" style="align-items:center;gap:4px;">
+            <div class="diag-box roadmap">AWAITING_INPUT</div>
+            <div class="diag-label">continuation branch</div>
+            <div class="diag-label">&rarr; resume paused strategy</div>
+            <div class="diag-label" style="color:#D9A441;">(dormant &mdash; roadmap)</div>
+          </div>
+          <div class="diag-col" style="align-items:center;gap:4px;">
+            <div class="diag-box">IDLE</div>
+            <div class="diag-label">&darr; _classify_new_request</div>
+          </div>
+        </div>
+        <div class="diag-arrow-down">&darr;</div>
+        <div style="font-size:12px;color:#6B7280;font-style:italic;">Layer 1 &mdash; deterministic pre-check (no model call)</div>
+        <div class="diag-arrow-down">&darr;</div>
+        <div class="diag-row" style="justify-content:center;gap:24px;">
+          <div class="diag-col" style="align-items:center;gap:4px;">
+            <div class="diag-box">Attachment present?</div>
+            <div class="diag-label">&rarr; YES: route=react, method=deterministic</div>
+          </div>
+        </div>
+        <div class="diag-arrow-down">&darr; NO</div>
+        <div style="font-size:12px;color:#6B7280;font-style:italic;">Layer 2 &mdash; Haiku classifier (one LLM call)</div>
+        <div class="diag-arrow-down">&darr;</div>
+        <div class="diag-row" style="justify-content:center;gap:16px;">
+          <div class="diag-col" style="align-items:center;gap:4px;">
+            <div class="diag-box">confidence &lt; 0.6?</div>
+            <div class="diag-label">&rarr; YES: route_label=clarification</div>
+            <div class="diag-label">&rarr; NO dispatch</div>
+          </div>
+          <div class="diag-col" style="align-items:center;gap:4px;">
+            <div class="diag-box">route == "deep"?</div>
+            <div class="diag-label">&rarr; YES: route_label=deep</div>
+            <div class="diag-label">&rarr; NO dispatch (stub)</div>
+          </div>
+          <div class="diag-col" style="align-items:center;gap:4px;">
+            <div class="diag-box">route == "fast" or "react"</div>
+            <div class="diag-label">&rarr; dispatch to strategy</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <h2 id="state-first">Layer 0: State-First Precedence</h2>
+    <p><code>Router.route</code> reads <code>conversation.state</code> before doing anything else:</p>
+    <ul>
+      <li><strong><code>BUSY</code>:</strong> a task is already running. Returns <code>RouteDecision(accepted=False)</code> immediately; no LLM call is made. The pipeline returns the "still working" constant.</li>
+      <li><strong><code>AWAITING_INPUT</code> (lines 80&ndash;91):</strong> a deep-agent task is paused and waiting for the user. Returns <code>RouteDecision(accepted=True, is_continuation=True, strategy_name=conversation.active_strategy)</code>. This wires the resume path for Phase 4 but is never reached today because no built code sets <code>AWAITING_INPUT</code>.</li>
+      <li><strong><code>IDLE</code>:</strong> calls <code>_classify_new_request</code>.</li>
+    </ul>
+
+    <h2 id="layer1">Layer 1: Deterministic Pre-Checks</h2>
+    <p>Inside <code>_classify_new_request</code>, the first check runs entirely in Python, with no LLM call:</p>
+    <ul>
+      <li><strong>Attachment present:</strong> returns <code>RouteDecision(strategy_name="react", method="deterministic", deterministic_override="attachment", route_label="react")</code>. Attachments always route to ReAct because only ReAct has a SkillTool and can handle additional context; fast is tool-less.</li>
+    </ul>
+
+    <h2 id="classifier">Layer 2: The Haiku Classifier</h2>
+    <p>If no deterministic pre-check applies, <code>RouteClassifier.classify</code> makes one call to the Haiku model (<code>claude-haiku-4-5-20251001</code> &mdash; the system default from <code>config/models.yaml</code>) with a fixed rubric prompt.</p>
+
+    <h3>The Two-Question Rubric (Decision J)</h3>
+    <p>The classifier system prompt begins with <code>ROUTER_SYSTEM_PREFIX = "You are a request router."</code> and asks the model to answer two questions in sequence:</p>
+
+    <div class="callout callout-info">
+      <div class="callout-title">Classifier rubric &mdash; Decision J</div>
+      <p><strong>Q1.</strong> Does answering require fetching external data or taking any action beyond pure reasoning?<br>
+      &rarr; <strong>No</strong> &rarr; route = <code>fast</code>.<br>
+      &rarr; <strong>Yes</strong> &rarr; proceed to Q2.</p>
+      <p><strong>Q2.</strong> Is the work substantial enough to warrant showing a plan and getting the user's confirmation before executing?<br>
+      &rarr; <strong>No</strong> &rarr; route = <code>react</code>.<br>
+      &rarr; <strong>Yes</strong> &rarr; route = <code>deep</code>.</p>
+      <p>The model replies with a single JSON object: <code>{"route": "fast|react|deep", "confidence": 0.0&ndash;1.0, "reason": "&lt;short phrase&gt;"}</code>. No prose, no code fences.</p>
+    </div>
+
+    <div class="table-wrap">
+      <table class="doc-table">
+        <thead>
+          <tr><th>Route</th><th>Q1 answer</th><th>Q2 answer</th><th>Example request shape</th><th>Dispatched today?</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>fast</code></td>
+            <td>No</td>
+            <td>&mdash;</td>
+            <td>Explain a concept, draft a text, summarise provided content</td>
+            <td><span class="tag tag-built">Yes</span></td>
+          </tr>
+          <tr>
+            <td><code>react</code></td>
+            <td>Yes</td>
+            <td>No</td>
+            <td>Look up a Jira issue, retrieve user skills, answer with external data</td>
+            <td><span class="tag tag-built">Yes</span></td>
+          </tr>
+          <tr>
+            <td><code>deep</code></td>
+            <td>Yes</td>
+            <td>Yes</td>
+            <td>Plan and execute a multi-step task with a user-confirmable plan</td>
+            <td><span class="tag tag-roadmap">No (stub) &mdash; see below</span></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>Rubric Design Notes</h3>
+    <ul>
+      <li>The react/deep boundary (Q2) is the consciously accepted fuzzy seam. Under ambiguity, the rubric biases toward the cheaper tier: an ambiguous request that could be react or deep lands in react, not deep, because over-routing to deep is the expensive mistake (it halts for confirmation and is not built yet).</li>
+      <li>Soft guidance inside Q2: a plan that would be pure guesswork leans react; a large decomposable task whose plan can be sketched and revised leans deep. This is an input to the model's judgment, not a hard additional gate.</li>
+      <li>The react/deep seam is expected to be tuned once both strategies actually run.</li>
+    </ul>
+
+    <h3>Defensive Parsing</h3>
+    <p><code>_parse</code> and <code>_extract_json</code> are deliberately defensive. Any malformed or out-of-vocabulary output collapses to a sentinel <code>("fast", 0.0, "unparseable classifier output")</code>. Since the sentinel has confidence 0.0 (below the 0.6 threshold), the router treats it as low-confidence and asks for clarification rather than guessing. The classifier never raises.</p>
+
+    <h2 id="low-confidence">Low-Confidence and Deep Handling</h2>
+    <ul>
+      <li><strong>Low confidence (<code>&lt; 0.6</code>):</strong> the route decision is set to <code>route_label="clarification"</code>, <code>strategy_name=None</code>, <code>low_confidence_action="clarify"</code>. The pipeline calls <code>_respond_without_strategy</code> and the user sees a clarification prompt.</li>
+      <li><strong>Deep:</strong> the decision is recorded with <code>route_label="deep"</code> but <code>strategy_name=None</code>. The pipeline calls <code>_respond_without_strategy</code> and returns the "under construction" stub message. The decision is audited; no strategy is dispatched.</li>
+    </ul>
+
+    <h2 id="what-router-records">What the Router Records in the Trace</h2>
+    <p>The pipeline converts the <code>RouteDecision</code> into a <code>Routing</code> trace block via <code>_to_routing</code>. The block records field-for-field what the router decided: <code>decision</code> (the <code>route_label</code> or strategy name), <code>reason</code>, <code>confidence</code>, <code>method</code> (deterministic / classifier / continuation / rejected), <code>classifier_model</code>, <code>deterministic_override</code>, <code>low_confidence_action</code>, <code>is_continuation</code>, <code>pending_plan_id</code>. This is the frozen Routing block from <a href="../docs/TRACE_SCHEMA.md"><code>docs/TRACE_SCHEMA.md</code></a>; no schema change was required for Decision J. See <a href="10-tracing.html">Chapter 10</a>.</p>
+
+    <div class="callout callout-roadmap">
+      <div class="callout-title">Roadmap &mdash; continuation branch (router.py:80&ndash;91)</div>
+      The <code>AWAITING_INPUT</code> branch in <code>Router.route</code> (lines 80&ndash;91) is wired and present. It returns a <code>RouteDecision</code> with <code>is_continuation=True</code> and the paused strategy name. This branch will be exercised in Phase 4 when the deep agent pauses for confirmation and the next user message resumes it. It is unreachable today. See <a href="12-roadmap-phase4.html">Chapter 12</a>.
+    </div>
+
+    <a href="#" class="back-top">Back to top</a>
+  </div>
+</main>
+</body>
+</html>

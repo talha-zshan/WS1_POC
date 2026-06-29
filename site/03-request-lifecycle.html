@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Request Lifecycle - WS1 Documentation</title>
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<nav class="sidebar">
+  <div class="sidebar-wordmark">Nordea<span>WS1 Engineering Docs</span></div>
+  <ul class="sidebar-nav">
+    <li class="sidebar-section">Home</li>
+    <li><a href="index.html">WS1 Documentation</a></li>
+    <li class="sidebar-section">Chapters</li>
+    <li><a href="01-overview.html"><span class="chapter-num">01</span> Overview &amp; Design Philosophy</a></li>
+    <li><a href="02-architecture.html"><span class="chapter-num">02</span> Architecture</a></li>
+    <li class="active"><a href="03-request-lifecycle.html"><span class="chapter-num">03</span> Request Lifecycle</a></li>
+    <li><a href="04-conversation-and-state.html"><span class="chapter-num">04</span> Conversation &amp; State</a></li>
+    <li><a href="05-routing.html"><span class="chapter-num">05</span> Routing &amp; Classification</a></li>
+    <li><a href="06-strategies.html"><span class="chapter-num">06</span> Strategies</a></li>
+    <li><a href="07-skills.html"><span class="chapter-num">07</span> Skills Subsystem</a></li>
+    <li><a href="08-tools.html"><span class="chapter-num">08</span> Tools</a></li>
+    <li><a href="09-models-and-cost.html"><span class="chapter-num">09</span> Models &amp; Cost</a></li>
+    <li><a href="10-tracing.html"><span class="chapter-num">10</span> Tracing &amp; Audit</a></li>
+    <li><a href="11-invariants-security-storage.html"><span class="chapter-num">11</span> Invariants &amp; Security</a></li>
+    <li><a href="12-roadmap-phase4.html"><span class="chapter-num">12</span> Roadmap: Phase 4</a></li>
+  </ul>
+</nav>
+<main class="content">
+  <div class="breadcrumb">
+    <a href="index.html">WS1 Documentation</a>
+    <span class="sep">/</span>
+    <span class="current">Request Lifecycle</span>
+  </div>
+  <div class="content-inner">
+
+    <div class="page-header">
+      <div class="chapter-label">Chapter 03</div>
+      <h1>Request Lifecycle</h1>
+      <p class="page-desc">The spine: <code>Pipeline.process</code> end-to-end, from caller to response, including every branch and the failure path.</p>
+    </div>
+
+    <div class="key-files">
+      <div class="key-files-label">Key files</div>
+      <table>
+        <tr><td>chatbot/core/pipeline.py:101</td><td>Pipeline.process &mdash; entry point</td></tr>
+        <tr><td>chatbot/core/pipeline.py:149</td><td>Pipeline._run &mdash; inner orchestrator</td></tr>
+        <tr><td>chatbot/core/pipeline.py:273</td><td>_record_classifier_cost</td></tr>
+        <tr><td>chatbot/core/pipeline.py:287</td><td>_respond_without_strategy (clarify / deep stub)</td></tr>
+        <tr><td>chatbot/core/pipeline.py:314</td><td>_reset_to_idle (failure recovery)</td></tr>
+        <tr><td>chatbot/core/pipeline.py:321</td><td>build_pipeline &mdash; composition root</td></tr>
+        <tr><td>chatbot/validation/input.py</td><td>validate_input</td></tr>
+        <tr><td>chatbot/validation/route.py</td><td>validate_route</td></tr>
+      </table>
+    </div>
+
+    <h2 id="entry-point">Entry Point and Contract</h2>
+    <p><code>Pipeline.process</code> is the single public entry point for all requests. Its contract:</p>
+    <ul>
+      <li><strong>In:</strong> <code>conversation_id</code>, <code>message</code>, <code>principal</code> (user_id / org_id / session), optional <code>attachments</code>, optional <code>channel</code>.</li>
+      <li><strong>Out:</strong> <code>PipelineResult(response: str, trace_id: str)</code>.</li>
+      <li><strong>Side effects:</strong> the conversation is saved to <code>ConversationStore</code>; one trace is written to <code>TraceStore</code>.</li>
+    </ul>
+
+    <div class="callout callout-invariant">
+      <div class="callout-title">Invariant &mdash; one trace per request even on failure</div>
+      <code>process</code> wraps the entire inner call in a top-level <code>try/except</code>. Whether the request succeeds, is rejected, or raises an unhandled exception, <code>builder.finalise()</code> is always called and the trace is always written. The audit-write itself is also guarded: a trace-store failure is logged but never re-raises to the caller. See <a href="11-invariants-security-storage.html">Chapter 11</a>.
+    </div>
+
+    <h2 id="steps">Step-by-Step Walk-Through</h2>
+
+    <div class="diagram">
+      <div class="diagram-title">Pipeline.process sequence &mdash; happy path</div>
+      <div class="seq-diagram">
+        <div class="seq-row seq-header">
+          <div class="seq-step">#</div>
+          <div class="seq-actor">Actor</div>
+          <div class="seq-desc" style="font-weight:600;font-size:12px;color:#00005E;">Action</div>
+        </div>
+        <div class="seq-row">
+          <div class="seq-step">1</div>
+          <div class="seq-actor">ConversationAgent</div>
+          <div class="seq-desc"><code>load(conversation_id)</code> &mdash; <code>get_or_create</code> from flat-JSON store. Returns existing or fresh <code>Conversation</code>.</div>
+        </div>
+        <div class="seq-row">
+          <div class="seq-step">2</div>
+          <div class="seq-actor">TraceBuilder</div>
+          <div class="seq-desc"><code>TraceBuilder.start()</code> seeds the trace with identity, input hash, start timestamp, and a zero-cost baseline.</div>
+        </div>
+        <div class="seq-row">
+          <div class="seq-step">3</div>
+          <div class="seq-actor">Validation</div>
+          <div class="seq-desc"><code>validate_input</code> &mdash; checks well-formed (non-empty text or attachment) and attachment size cap (10&nbsp;MB default). Records <code>ValidationCheckpoint</code>. <span class="seq-note">Halt on fail</span></div>
+        </div>
+        <div class="seq-row">
+          <div class="seq-step">4</div>
+          <div class="seq-actor">ConversationAgent</div>
+          <div class="seq-desc"><code>record_user_message</code> &mdash; appends the user message to the immutable history, returns a new <code>Conversation</code>.</div>
+        </div>
+        <div class="seq-row">
+          <div class="seq-step">5</div>
+          <div class="seq-actor">Router</div>
+          <div class="seq-desc"><code>router.route()</code> &mdash; reads state first, then classifies. Returns <code>RouteDecision</code>. Pipeline records routing block; classifier cost accumulated via <code>_record_classifier_cost</code> even when nothing is dispatched.</div>
+        </div>
+        <div class="seq-row">
+          <div class="seq-step">6</div>
+          <div class="seq-actor">Pipeline</div>
+          <div class="seq-desc">Branch resolution. See branch table below.</div>
+        </div>
+        <div class="seq-row">
+          <div class="seq-step">7</div>
+          <div class="seq-actor">Validation</div>
+          <div class="seq-desc"><code>validate_route</code> &mdash; attachment must route to react. Records second <code>ValidationCheckpoint</code>. <span class="seq-note">Halt on fail</span></div>
+        </div>
+        <div class="seq-row">
+          <div class="seq-step">8</div>
+          <div class="seq-actor">ConversationAgent</div>
+          <div class="seq-desc"><code>begin_strategy</code> &mdash; transitions state to <strong>BUSY</strong> and records the active strategy name. <code>save</code> is called immediately: BUSY is persisted <em>before</em> dispatch. A crash mid-strategy cannot lose the user message.</div>
+        </div>
+        <div class="seq-row">
+          <div class="seq-step">9</div>
+          <div class="seq-actor">Pipeline</div>
+          <div class="seq-desc">Builds <code>StrategyContext</code> (conversation_id, user_message, history, attachments, user_id, live TraceBuilder reference).</div>
+        </div>
+        <div class="seq-row">
+          <div class="seq-step">10</div>
+          <div class="seq-actor">Dispatcher</div>
+          <div class="seq-desc"><code>dispatcher.dispatch(strategy_name, context)</code> &mdash; resolves the registered strategy by name and calls <code>execute</code>. Returns <code>StrategyResult(response, next_state)</code>.</div>
+        </div>
+        <div class="seq-row">
+          <div class="seq-step">11</div>
+          <div class="seq-actor">ConversationAgent</div>
+          <div class="seq-desc"><code>record_response</code> &mdash; appends the assistant reply and transitions to <code>result.next_state</code> (IDLE for fast/react). If IDLE, clears <code>active_strategy</code>. <code>save</code> persists.</div>
+        </div>
+        <div class="seq-row">
+          <div class="seq-step">12</div>
+          <div class="seq-actor">TraceBuilder</div>
+          <div class="seq-desc"><code>add_blob("final", ...)</code> stores the final response; <code>set_outcome</code> records status, summary, hash.</div>
+        </div>
+        <div class="seq-row">
+          <div class="seq-step">13</div>
+          <div class="seq-actor">TraceStore</div>
+          <div class="seq-desc"><code>builder.finalise()</code> stamps timing and integrity hash; <code>trace_store.write</code> persists trace + blobs. Both calls are guarded: failure is logged, never re-raised.</div>
+        </div>
+      </div>
+    </div>
+
+    <h2 id="branch-table">Branch Table</h2>
+    <p>After the router returns a <code>RouteDecision</code>, the pipeline resolves the branch before validation step 7.</p>
+    <div class="table-wrap">
+      <table class="doc-table">
+        <thead>
+          <tr>
+            <th>Condition</th>
+            <th>Branch taken</th>
+            <th>Dispatched?</th>
+            <th>Resulting state</th>
+            <th>Trace written?</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>decision.accepted == False</code> (conversation BUSY)</td>
+            <td>Return <em>"I'm still working..."</em> immediately</td>
+            <td>No</td>
+            <td>BUSY (unchanged)</td>
+            <td>Yes &mdash; outcome=rejected</td>
+          </tr>
+          <tr>
+            <td><code>route_label == "clarification"</code> (low confidence)</td>
+            <td><code>_respond_without_strategy</code> &mdash; asks the user to clarify</td>
+            <td>No</td>
+            <td>IDLE (conversation message + reply saved)</td>
+            <td>Yes &mdash; outcome=success</td>
+          </tr>
+          <tr>
+            <td><code>route_label == "deep"</code></td>
+            <td><code>_respond_without_strategy</code> &mdash; returns "under construction" stub</td>
+            <td>No</td>
+            <td>IDLE (conversation message + reply saved)</td>
+            <td>Yes &mdash; outcome=success</td>
+          </tr>
+          <tr>
+            <td>Attachment + wrong strategy (not react)</td>
+            <td><code>validate_route</code> halts; pipeline returns route error</td>
+            <td>No</td>
+            <td>IDLE (conversation saved)</td>
+            <td>Yes &mdash; outcome=failure</td>
+          </tr>
+          <tr>
+            <td>Normal dispatching path (fast or react)</td>
+            <td>BUSY saved, then <code>dispatcher.dispatch</code></td>
+            <td>Yes</td>
+            <td><code>result.next_state</code> (IDLE for fast/react)</td>
+            <td>Yes &mdash; outcome=success</td>
+          </tr>
+          <tr>
+            <td>Unhandled exception anywhere in <code>_run</code></td>
+            <td>Top-level except; <code>_reset_to_idle</code> best-effort; <code>_ERROR_RESPONSE</code> returned</td>
+            <td>Possibly partial</td>
+            <td>IDLE (best-effort)</td>
+            <td>Yes &mdash; outcome=failure</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="failure-handling">Failure Handling</h2>
+    <p>The top-level <code>try/except</code> in <code>process</code> catches any exception that propagates out of <code>_run</code>. On exception:</p>
+    <ol>
+      <li>The error response constant <code>_ERROR_RESPONSE</code> is set as the reply.</li>
+      <li>The trace builder records a failure outcome. The error message is sanitised through <code>_safe_error</code>, which redacts any string matching <code>sk-ant-...</code> to <code>&lt;redacted&gt;</code> before writing.</li>
+      <li><code>_reset_to_idle</code> attempts to reload and save the conversation in IDLE state. This is a best-effort recovery wrapped in <code>contextlib.suppress</code>; it does not raise.</li>
+      <li>Regardless of all the above, <code>builder.finalise()</code> and <code>trace_store.write</code> are always called. The guard around the trace write means the caller always receives a response, even if the trace cannot be persisted.</li>
+    </ol>
+
+    <div class="callout callout-info">
+      <div class="callout-title">BUSY saved before dispatch</div>
+      Step 8 saves the BUSY state <em>before</em> calling the dispatcher. This means if a strategy raises an unhandled exception, the conversation on disk shows BUSY rather than IDLE. The <code>_reset_to_idle</code> recovery in the except clause then corrects it. The approach guarantees that the user message appended in step 4 is never lost, even on a crash mid-strategy.
+    </div>
+
+    <h2 id="strategy-divergence">Where the Two Built Paths Diverge</h2>
+    <p>The pipeline hands off at step 10 to either <code>FastStrategy</code> or <code>ReactStrategy</code>. From that point, the strategies diverge:</p>
+    <ul>
+      <li><strong>Fast:</strong> one <code>llm.complete</code> call, no tools, skill prompt always-on, returns immediately. See <a href="06-strategies.html#fast">Chapter 06 &sect; Fast path</a>.</li>
+      <li><strong>ReAct:</strong> iterative loop of up to 10 <code>llm.complete_with_tools</code> calls; tool results fed back as observations; terminates on a non-tool-use stop reason or the step cap. See <a href="06-strategies.html#react">Chapter 06 &sect; ReAct</a>.</li>
+    </ul>
+    <p>Both strategies record their LLM calls and costs directly into the shared <code>TraceBuilder</code> reference carried in <code>StrategyContext.trace</code>. The pipeline remains the sole finaliser and writer of the trace (Decision B1).</p>
+
+    <a href="#" class="back-top">Back to top</a>
+  </div>
+</main>
+</body>
+</html>

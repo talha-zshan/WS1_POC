@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Models, LLM Client &amp; Cost - WS1 Documentation</title>
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<nav class="sidebar">
+  <div class="sidebar-wordmark">Nordea<span>WS1 Engineering Docs</span></div>
+  <ul class="sidebar-nav">
+    <li class="sidebar-section">Home</li>
+    <li><a href="index.html">WS1 Documentation</a></li>
+    <li class="sidebar-section">Chapters</li>
+    <li><a href="01-overview.html"><span class="chapter-num">01</span> Overview &amp; Design Philosophy</a></li>
+    <li><a href="02-architecture.html"><span class="chapter-num">02</span> Architecture</a></li>
+    <li><a href="03-request-lifecycle.html"><span class="chapter-num">03</span> Request Lifecycle</a></li>
+    <li><a href="04-conversation-and-state.html"><span class="chapter-num">04</span> Conversation &amp; State</a></li>
+    <li><a href="05-routing.html"><span class="chapter-num">05</span> Routing &amp; Classification</a></li>
+    <li><a href="06-strategies.html"><span class="chapter-num">06</span> Strategies</a></li>
+    <li><a href="07-skills.html"><span class="chapter-num">07</span> Skills Subsystem</a></li>
+    <li><a href="08-tools.html"><span class="chapter-num">08</span> Tools</a></li>
+    <li class="active"><a href="09-models-and-cost.html"><span class="chapter-num">09</span> Models &amp; Cost</a></li>
+    <li><a href="10-tracing.html"><span class="chapter-num">10</span> Tracing &amp; Audit</a></li>
+    <li><a href="11-invariants-security-storage.html"><span class="chapter-num">11</span> Invariants &amp; Security</a></li>
+    <li><a href="12-roadmap-phase4.html"><span class="chapter-num">12</span> Roadmap: Phase 4</a></li>
+  </ul>
+</nav>
+<main class="content">
+  <div class="breadcrumb">
+    <a href="index.html">WS1 Documentation</a>
+    <span class="sep">/</span>
+    <span class="current">Models, LLM Client &amp; Cost</span>
+  </div>
+  <div class="content-inner">
+
+    <div class="page-header">
+      <div class="chapter-label">Chapter 09</div>
+      <h1>Models, LLM Client &amp; Cost</h1>
+      <p class="page-desc">ModelResolver hierarchy, the single Anthropic SDK touchpoint, versioned fail-fast pricing, and the opus-4-8 pricing gap.</p>
+    </div>
+
+    <div class="key-files">
+      <div class="key-files-label">Key files</div>
+      <table>
+        <tr><td>chatbot/models/resolver.py</td><td>ModelResolver &mdash; three-level resolution</td></tr>
+        <tr><td>chatbot/models/client.py</td><td>AnthropicLLMClient &mdash; sole SDK touchpoint</td></tr>
+        <tr><td>chatbot/models/pricing.py</td><td>Pricing &mdash; versioned fail-fast cost computation</td></tr>
+        <tr><td>config/models.yaml</td><td>Model assignments by role</td></tr>
+        <tr><td>config/pricing.yaml</td><td>Per-million-token rates (versioned)</td></tr>
+      </table>
+    </div>
+
+    <h2 id="model-resolver">Model Resolution</h2>
+    <p><code>ModelResolver</code> in <code>chatbot/models/resolver.py</code> resolves a model ID by walking three levels: <strong>agent override &rarr; strategy default &rarr; system default</strong>. Only the strategy level is populated today; the per-agent slot is a comment in <code>config/models.yaml</code> (a config edit, not a code change, when needed).</p>
+
+    <div class="diagram">
+      <div class="diagram-title">Resolution hierarchy</div>
+      <div class="diag-col" style="align-items:center;gap:8px;">
+        <div class="diag-box" style="min-width:200px;">resolver.resolve("fast", agent=None)</div>
+        <div class="diag-arrow-down">&darr; check agents dict in strategy config</div>
+        <div class="diag-box secondary" style="min-width:200px;">agent override? (unpopulated today)</div>
+        <div class="diag-arrow-down">&darr; no agent override &rarr;</div>
+        <div class="diag-box" style="min-width:200px;">strategy default (strategies.fast.default)</div>
+        <div class="diag-arrow-down">&darr; no strategy default &rarr;</div>
+        <div class="diag-box secondary" style="min-width:200px;">system default (config.default)</div>
+      </div>
+    </div>
+
+    <p><code>resolve</code> returns a <code>ModelChoice(model_id, source)</code>. The <code>source</code> field (<code>"strategy:fast"</code>, <code>"system_default"</code>, <code>"agent:react.researcher"</code>) is recorded in every LLM call trace block for audit reproducibility.</p>
+
+    <p>The current model assignments from <code>config/models.yaml</code>:</p>
+    <div class="table-wrap">
+      <table class="doc-table">
+        <thead>
+          <tr><th>Role</th><th>Model ID</th><th>Priced?</th><th>Built?</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>System default (router classifier)</td>
+            <td><code>claude-haiku-4-5-20251001</code></td>
+            <td><span class="tag tag-built">Yes</span></td>
+            <td><span class="tag tag-built">Yes</span></td>
+          </tr>
+          <tr>
+            <td>Fast strategy default</td>
+            <td><code>claude-sonnet-4-6</code></td>
+            <td><span class="tag tag-built">Yes</span></td>
+            <td><span class="tag tag-built">Yes</span></td>
+          </tr>
+          <tr>
+            <td>ReAct strategy default</td>
+            <td><code>claude-sonnet-4-6</code></td>
+            <td><span class="tag tag-built">Yes</span></td>
+            <td><span class="tag tag-built">Yes</span></td>
+          </tr>
+          <tr>
+            <td>Deep agent default</td>
+            <td><code>claude-opus-4-8</code></td>
+            <td><span class="tag tag-warning">No &mdash; see gap below</span></td>
+            <td><span class="tag tag-roadmap">Roadmap</span></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="callout callout-warning">
+      <div class="callout-title">Known gap &mdash; opus-4-8 is configured but unpriced</div>
+      <p><code>config/models.yaml</code> assigns <code>claude-opus-4-8</code> to the deep agent. <code>config/pricing.yaml</code> prices <code>claude-opus-4-6</code>, not <code>claude-opus-4-8</code>. This means <code>Pricing.cost_for("claude-opus-4-8", ...)</code> would raise a <code>ValueError</code> the moment a deep-agent request ran (the fail-fast invariant).</p>
+      <p><strong>Today this is harmless</strong> because the deep strategy is not registered and no deep request ever dispatches. It becomes a Phase-4 prerequisite: either add a <code>claude-opus-4-8</code> entry to <code>pricing.yaml</code> or update the deep agent's model assignment. See <a href="12-roadmap-phase4.html">Chapter 12</a>.</p>
+    </div>
+
+    <h2 id="llm-client">Single SDK Touchpoint: AnthropicLLMClient</h2>
+    <p><code>AnthropicLLMClient</code> in <code>chatbot/models/client.py</code> is the sole place the <code>anthropic</code> package is imported. It wraps two operations:</p>
+    <ul>
+      <li><code>complete(...)</code> &mdash; a non-tool Messages call. Used by Fast and the Haiku classifier.</li>
+      <li><code>complete_with_tools(...)</code> &mdash; a tool-enabled Messages call. Used by ReAct.</li>
+    </ul>
+    <p>Both make a single SDK call (<code>client.messages.create</code>), measure latency, and normalise the response into <code>LLMResult</code> or <code>LLMToolResult</code>. Neither owns iteration or the step cap &mdash; that is the loop's responsibility.</p>
+    <p>Design choices embedded in the client:</p>
+    <ul>
+      <li><strong>Temperature is not sent.</strong> Opus-tier models reject an explicit temperature parameter. Omitting it keeps the client model-agnostic; the API default of 1.0 is what WS1 records in the trace for auditing (Decision C).</li>
+      <li><strong>max_tokens defaults to 16 000.</strong> This is large enough for meaningful responses and well within the API's non-streaming timeout guard.</li>
+      <li><strong><code>__repr__</code> redacts the API key.</strong> <code>AnthropicLLMClient(api_key=&lt;redacted&gt;)</code> is what appears in logs and debuggers, never the actual key.</li>
+      <li><strong>Prompt caching fields are ignored</strong> (Decision D9). <code>usage.cache_creation_input_tokens</code> and <code>cache_read_input_tokens</code> are not used. If caching is ever enabled they must be included in cost computation (they bill at different rates).</li>
+    </ul>
+
+    <div class="callout callout-warning">
+      <div class="callout-title">Caller footgun &mdash; max_tokens stop with tool_uses non-empty</div>
+      When <code>stop_reason == "max_tokens"</code>, the model may have generated <code>tool_use</code> blocks before running out of tokens. <code>LLMToolResult.tool_uses</code> can be non-empty on a max-tokens stop. A loop that simply checks <code>stop_reason != "tool_use"</code> as its terminal condition would silently drop those in-flight tool calls. The ReAct loop handles this explicitly: a max-tokens stop always returns the honest capacity error constant, regardless of whether tool_uses is non-empty.
+    </div>
+
+    <h2 id="pricing">Cost and Pricing</h2>
+    <p><code>Pricing</code> in <code>chatbot/models/pricing.py</code> loads a versioned pricing table from <code>config/pricing.yaml</code> and computes a <code>Cost</code> dataclass from token counts.</p>
+    <p>The current pricing table (version <code>2026-06-23</code>):</p>
+    <div class="table-wrap">
+      <table class="doc-table">
+        <thead>
+          <tr><th>Model</th><th>Input (USD/MTok)</th><th>Output (USD/MTok)</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><code>claude-sonnet-4-6</code></td><td>$3.00</td><td>$15.00</td></tr>
+          <tr><td><code>claude-haiku-4-5-20251001</code></td><td>$1.00</td><td>$5.00</td></tr>
+          <tr><td><code>claude-opus-4-6</code></td><td>$5.00</td><td>$25.00</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="callout callout-invariant">
+      <div class="callout-title">Invariant &mdash; fail-fast pricing</div>
+      <code>Pricing.cost_for(model, input_tokens, output_tokens)</code> raises <code>ValueError</code> if the model has no entry in the pricing table. An unpriced model is a configuration gap that would silently record a zero cost; the fail-fast design makes it impossible to miss. This invariant fires if deep ever dispatches and the opus-4-8 gap has not been resolved.
+    </div>
+
+    <h2 id="cost-flow">How Cost Flows into the Trace</h2>
+    <p>Each strategy calls <code>context.trace.add_cost(pricing.cost_for(model_id, input_tokens, output_tokens))</code> after each LLM call. <code>add_cost</code> merges into the running total, collapsing the <code>model_breakdown</code> so each model keeps exactly one entry with summed tokens. The classifier's cost is also accumulated by the pipeline (via <code>_record_classifier_cost</code>) even when no strategy is dispatched &mdash; so the Haiku classification cost always appears in the trace, never silently zero.</p>
+    <p>Pricing uses the <em>configured</em> model ID (the resolver's <code>model_id</code>, which is the pricing-table key) &mdash; not the API-echoed model ID, which may carry a date suffix that does not match any pricing entry.</p>
+    <p>The <code>pricing_table_version</code> from the loaded <code>pricing.yaml</code> is recorded in the trace's <code>Cost</code> block. This means every recorded cost figure is reproducible: given the trace, you can find the exact pricing table version that produced it. Decisions D6 (add_cost for multi-call accumulation) and D9 (cache tokens ignored) apply. See <a href="10-tracing.html">Chapter 10</a>.</p>
+
+    <a href="#" class="back-top">Back to top</a>
+  </div>
+</main>
+</body>
+</html>
