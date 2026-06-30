@@ -11,20 +11,24 @@
 
 ```
 PHASE:          4 — Deep agent core
-STATUS:         IN_PROGRESS (blocks 4a + 4-seam + 4-loop BUILT + reviewed + green; 289 tests)
-WORKING ON:     block 4c (Sandbox + code_generator: Docker sandbox implementing
-                ExecutionTool, code_generator LLM-output tool)
-NEXT STEP:      build block 4c under TDD -> python-reviewer + ws1-invariants
+STATUS:         IN_PROGRESS (blocks 4a + 4-seam + 4-loop + 4c BUILT + reviewed + green; 311 tests)
+WORKING ON:     block 4b (GitHub MCP tools: mcp_client.py option-(b) +
+                github_read_tool + github_write_tool recording ActionTaken;
+                Jira stub retained; +security-reviewer)
+NEXT STEP:      build block 4b under TDD -> python-reviewer + ws1-invariants
                 + security-reviewer -> commit
 BLOCKED ON:     nothing
 NOTE:           TRACE_SCHEMA.md frozen amendment (Decisions P4-B + K) APPLIED
                 atomically at block 4a. Schema file is now up to date.
-                4-seam + 4-loop BUILT + reviewed + green (289 tests); stub lead
+                4c BUILT + reviewed + green (311 tests): DockerSandbox
+                implements ExecutionTool — Docker --network none, resource
+                caps, PRD §8.2 outcome classification (ran+failed = step
+                success; could-not-run = step failure), invariant-4 enforced
+                three ways; sandbox/Dockerfile premade image. Stub lead still
                 makes no LLM calls + never opens write gate; llm_calls==[] and
                 actions_taken==[] for all deep requests until block 4e.
-                4-loop: react loop now returns LoopResult (text + outcome +
-                ref tuples), refs builder-owned (no collision), ExecutionTool
-                Protocol seam ready for the sandbox.
+                Build order: 4a, 4-seam, 4-loop, 4c done; 4b, 4d, 4e, flagship
+                remain.
 PHASE DETAIL:   → read PHASE_PLAN.md § "Phase 4 — Deep agent core"
 ```
 

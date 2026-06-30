@@ -8,7 +8,7 @@
 > (decisions + reasoning). `TRACE_SCHEMA.md` defines the audit record. This
 > document explains the *built system* and is kept current as code lands.
 >
-> **Status:** Current through Phase 4 block 4-loop (react loop refactored for specialist reuse; ExecutionTool seam added). Update when a component
+> **Status:** Current through Phase 4 block 4c (Docker sandbox built; DockerSandbox implements ExecutionTool). Update when a component
 > differs from what is described, or when a pending section can be filled in.
 
 ---
@@ -351,9 +351,11 @@ access_mode=="write"). Two specialised subtypes: `ExternalDataTool` adds
 (added in block 4-loop) adds `describe_execution(call_raised: bool)` for the
 ExecutionEvent trace record — the boolean encodes whether the sandbox raised
 (could not run) vs returned normally (ran, results available). POC tools:
-`JiraSearchIssuesStub` (read, returns canned issues) and `SkillTool` (read,
-the on-demand user-skill accessor for react/deep). The Docker sandbox and MCP
-tools will implement these interfaces in later blocks.
+`JiraSearchIssuesStub` (read, returns canned issues), `SkillTool` (read,
+the on-demand user-skill accessor for react/deep), and `DockerSandbox` (block
+4c — implements `ExecutionTool`; Docker `--network none`, resource caps, PRD
+§8.2 outcome classification, `sandbox/Dockerfile` premade image). MCP tools
+(GitHub read/write, block 4b) will implement these interfaces in a later block.
 
 ---
 

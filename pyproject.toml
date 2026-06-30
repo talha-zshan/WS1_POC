@@ -26,6 +26,9 @@ dev-dependencies = [
 asyncio_mode = "auto"
 testpaths = ["tests"]
 addopts = "--cov=chatbot --cov-report=term-missing"
+markers = [
+    "integration: tests that touch a real external service (e.g. Docker daemon)",
+]
 
 [tool.coverage.run]
 omit = ["tests/*"]
@@ -36,3 +39,9 @@ select = ["E", "F", "I", "UP", "B", "SIM"]
 [tool.mypy]
 python_version = "3.12"
 strict = true
+
+# docker-py ships no type information (no py.typed, no stub package); the SDK is
+# only touched by DockerRunner, which is exercised by the integration test.
+[[tool.mypy.overrides]]
+module = "docker.*"
+ignore_missing_imports = true
