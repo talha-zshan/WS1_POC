@@ -32,18 +32,32 @@ class ConversationAgent:
         )
 
     def record_response(
-        self, conversation: Conversation, text: str, *, state: ConversationState
+        self,
+        conversation: Conversation,
+        text: str,
+        *,
+        state: ConversationState,
+        pending_plan_id: str | None = None,
     ) -> Conversation:
         updated = conversation.add_message(
             Message(role="assistant", content=text)
         ).with_state(state)
         if state is ConversationState.IDLE:
-            return updated.with_active_strategy(None)
-        return updated
+            # terminal: drop the active strategy AND any pending plan, so the next
+            # message is treated as a fresh request, not a continuation.
+            return updated.with_active_strategy(None).with_pending_plan_id(None)
+        # paused/busy: carry the pending plan id (if any) so the next turn resumes.
+        return updated.with_pending_plan_id(pending_plan_id)
 
     def to_idle(self, conversation: Conversation) -> Conversation:
-        return conversation.with_state(ConversationState.IDLE).with_active_strategy(
-            None
+        # Symmetric with the IDLE branch of record_response: clear BOTH the active
+        # strategy and any pending plan. This is the error-recovery reset, so a
+        # crash mid-deep-agent must not leave a dangling pending_plan_id that a
+        # later fresh request would mistake for a continuation.
+        return (
+            conversation.with_state(ConversationState.IDLE)
+            .with_active_strategy(None)
+            .with_pending_plan_id(None)
         )
 
     def save(self, conversation: Conversation) -> None:

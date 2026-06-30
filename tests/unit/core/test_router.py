@@ -72,14 +72,17 @@ def test_idle_request_is_classified_to_react() -> None:
     assert decision.route_label == "react"
 
 
-def test_deep_is_recorded_but_not_dispatched() -> None:
+def test_deep_routes_to_the_deep_agent_strategy() -> None:
+    # block 4-seam: a "deep" classification now dispatches to the deep_agent
+    # strategy (the under-construction stub is gone). The audit label stays the
+    # classifier's "deep"; the dispatch target is the registered strategy name.
     decision = build_router(route="deep").route(
         Conversation(conversation_id="c-1"),
         message="plan a migration",
         has_attachments=False,
     )
     assert decision.accepted is True
-    assert decision.strategy_name is None  # not dispatched in the POC
+    assert decision.strategy_name == "deep_agent"
     assert decision.route_label == "deep"
 
 

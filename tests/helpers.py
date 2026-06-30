@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 from collections import deque
 from collections.abc import Mapping, Sequence
+from pathlib import Path
 from typing import Any
 
 from chatbot.core.classifier import ROUTER_SYSTEM_PREFIX, RouteClassifier
@@ -18,6 +19,8 @@ from chatbot.models.client import LLMClient, LLMResult, LLMToolResult
 from chatbot.models.pricing import Pricing
 from chatbot.models.resolver import ModelResolver
 from chatbot.skills.registry import SkillRegistry
+from chatbot.strategies.deep_agent.plan_store import PlanStore
+from chatbot.strategies.deep_agent.strategy import DeepAgentStrategy
 from chatbot.strategies.fast.strategy import FastStrategy
 from chatbot.strategies.react.strategy import ReactStrategy
 from chatbot.tools.jira_stub import JiraSearchIssuesStub
@@ -180,6 +183,11 @@ def build_react_strategy(
         tool_registry=tool_registry or build_tool_registry(),
         step_limit=step_limit,
     )
+
+
+def build_deep_agent_strategy(plans_dir: Path) -> DeepAgentStrategy:
+    """The deep-agent stub lead wired to a PlanStore under the given dir."""
+    return DeepAgentStrategy(plan_store=PlanStore(plans_dir))
 
 
 def build_router(

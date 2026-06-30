@@ -60,11 +60,50 @@ def test_record_response_keeps_strategy_when_not_idle(tmp_path: Path) -> None:
     assert conversation.history[-1].role == "assistant"
 
 
+def test_record_response_sets_pending_plan_id_when_pausing(tmp_path: Path) -> None:
+    # The deep agent pauses for plan confirmation; the conversation must carry the
+    # plan id so a continuation turn can resume it (single-writer of state).
+    agent = _agent(tmp_path)
+    conversation = agent.begin_strategy(agent.load("c-1"), "deep_agent")
+    conversation = agent.record_response(
+        conversation,
+        "here's my plan — confirm?",
+        state=ConversationState.AWAITING_INPUT,
+        pending_plan_id="plan-7",
+    )
+    assert conversation.pending_plan_id == "plan-7"
+
+
+def test_record_response_to_idle_clears_pending_plan_id(tmp_path: Path) -> None:
+    # Completing (IDLE) clears the pending plan so a fresh request is not mistaken
+    # for a continuation of the finished one.
+    agent = _agent(tmp_path)
+    conversation = agent.begin_strategy(agent.load("c-1"), "deep_agent")
+    conversation = conversation.with_pending_plan_id("plan-7")
+    conversation = agent.record_response(
+        conversation, "done", state=ConversationState.IDLE
+    )
+    assert conversation.pending_plan_id is None
+    assert conversation.active_strategy is None
+
+
 def test_to_idle_resets_state_and_strategy(tmp_path: Path) -> None:
     agent = _agent(tmp_path)
     conversation = agent.begin_strategy(agent.load("c-1"), "fast")
     conversation = agent.to_idle(conversation)
     assert conversation.state is ConversationState.IDLE
+    assert conversation.active_strategy is None
+    assert conversation.pending_plan_id is None
+
+
+def test_to_idle_clears_a_dangling_pending_plan_id(tmp_path: Path) -> None:
+    # Error recovery: a crash mid-deep-agent must not leave a stale pending plan
+    # that a later fresh request would mistake for a continuation.
+    agent = _agent(tmp_path)
+    conversation = agent.begin_strategy(agent.load("c-1"), "deep_agent")
+    conversation = conversation.with_pending_plan_id("plan-7")
+    conversation = agent.to_idle(conversation)
+    assert conversation.pending_plan_id is None
     assert conversation.active_strategy is None
 
 

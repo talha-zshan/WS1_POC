@@ -39,7 +39,11 @@ def make_pipeline(
     from chatbot.core.registries import StrategyRegistry
     from chatbot.models.pricing import Pricing
     from chatbot.tracing.store import TraceStore
-    from tests.helpers import build_fast_strategy, build_router
+    from tests.helpers import (
+        build_deep_agent_strategy,
+        build_fast_strategy,
+        build_router,
+    )
 
     def _make(
         strategy: Strategy | None = None,
@@ -51,6 +55,9 @@ def make_pipeline(
         registry.register(
             strategy if strategy is not None else build_fast_strategy()
         )
+        # the deep-agent stub is always available so a route="deep" pipeline can
+        # dispatch it; harmless to the fast/react/clarification tests.
+        registry.register(build_deep_agent_strategy(tmp_path / "plans"))
         agent = ConversationAgent(ConversationStore(tmp_path / "conversations"))
         pipeline = Pipeline(
             conversation_agent=agent,

@@ -11,14 +11,18 @@
 
 ```
 PHASE:          4 — Deep agent core
-STATUS:         IN_PROGRESS (block 4a BUILT + reviewed + green; 259 tests)
-WORKING ON:     block 4-seam (deep dispatch + state skeleton + pending_plan_id
-                channel + stub lead)
-NEXT STEP:      build block 4-seam under TDD -> python-reviewer + ws1-invariants
-                + trace-builder -> commit
+STATUS:         IN_PROGRESS (blocks 4a + 4-seam BUILT + reviewed + green; 274 tests)
+WORKING ON:     block 4-loop (React loop refactor for reuse: builder-owned
+                next_tool_ref, LoopResult return type, step_id threading,
+                ExecutionTool branch recording ExecutionEvent)
+NEXT STEP:      build block 4-loop under TDD -> python-reviewer + ws1-invariants
+                -> commit; regression-gate react's existing tests
 BLOCKED ON:     nothing
 NOTE:           TRACE_SCHEMA.md frozen amendment (Decisions P4-B + K) APPLIED
                 atomically at block 4a. Schema file is now up to date.
+                4-seam BUILT + reviewed + green (274 tests); stub lead makes no
+                LLM calls + never opens write gate; llm_calls==[] and
+                actions_taken==[] for all deep requests until block 4e.
 PHASE DETAIL:   → read PHASE_PLAN.md § "Phase 4 — Deep agent core"
 ```
 

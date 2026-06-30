@@ -199,28 +199,52 @@ def test_low_confidence_routes_to_a_clarification_response(
     assert conversation.history[-1].role == "assistant"
 
 
-def test_deep_classification_is_recorded_but_returns_under_construction(
+def test_deep_request_dispatches_to_the_deep_agent_and_pauses(
     make_pipeline: MakePipeline, principal: Principal
 ) -> None:
+    # block 4-seam: a deep classification now dispatches to the deep_agent stub,
+    # which proposes a plan and pauses for confirmation (AWAITING_INPUT).
     pipeline, root = make_pipeline(route="deep")
 
     result = pipeline.process(
         conversation_id="c-1", message="plan a big migration", principal=principal
     )
 
-    assert "under construction" in result.response.lower()
     trace = _trace(root, result.trace_id)
-    # honest audit: the decision is recorded as "deep" even though nothing ran
     assert trace["routing"]["decision"] == "deep"  # type: ignore[index]
+    # the stub reasons by fiat: no strategy LLM call, and it writes nothing
     assert trace["llm_calls"] == []  # type: ignore[index]
     assert trace["actions_taken"] == []  # type: ignore[index]
-    # only the classifier (Haiku) is priced — the deep strategy never ran
+    # only the classifier (Haiku) is priced — the stub made no model call
     breakdown = trace["cost"]["model_breakdown"]  # type: ignore[index]
     assert {b["model"] for b in breakdown} == {HAIKU_MODEL_ID}  # type: ignore[index]
-    assert len(breakdown) == 1
+    # the conversation is paused with a pending plan to resume next turn
+    conversation = ConversationStore(root / "conversations").get("c-1")
+    assert conversation is not None
+    assert conversation.state is ConversationState.AWAITING_INPUT
+    assert conversation.active_strategy == "deep_agent"
+    assert conversation.pending_plan_id is not None
+
+
+def test_deep_continuation_turn_resumes_the_plan_and_completes(
+    make_pipeline: MakePipeline, principal: Principal
+) -> None:
+    # A paused deep agent resumes on the next turn (state-based continuation,
+    # not re-classification) and completes back to IDLE, clearing the plan.
+    pipeline, root = make_pipeline(route="deep")
+    pipeline.process(
+        conversation_id="c-1", message="plan a big migration", principal=principal
+    )
+
+    pipeline.process(
+        conversation_id="c-1", message="looks good, go ahead", principal=principal
+    )
+
     conversation = ConversationStore(root / "conversations").get("c-1")
     assert conversation is not None
     assert conversation.state is ConversationState.IDLE
+    assert conversation.pending_plan_id is None
+    assert conversation.active_strategy is None
 
 
 def test_pipeline_honours_strategy_next_state(
@@ -463,6 +487,7 @@ def test_build_pipeline_factory_wires_a_working_pipeline(
 ) -> None:
     settings = SimpleNamespace(
         conversations_dir=tmp_path / "conversations",
+        plans_dir=tmp_path / "plans",
         traces_dir=tmp_path / "traces",
         attachment_max_bytes=_TEN_MB,
         anthropic_api_key="not-used-fake-client",

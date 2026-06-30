@@ -8,7 +8,7 @@
 > (decisions + reasoning). `TRACE_SCHEMA.md` defines the audit record. This
 > document explains the *built system* and is kept current as code lands.
 >
-> **Status:** Current through Phase 3 (router + react). Update when a component
+> **Status:** Current through Phase 4 block 4-seam (deep dispatch + plan store + stub lead). Update when a component
 > differs from what is described, or when a pending section can be filled in.
 
 ---
@@ -46,10 +46,10 @@ router ───────────────  reads conversation state F
    │                              Q2: plan-worthy? no → react, yes → deep
    │                              low confidence → ask for clarification
    ▼
-pipeline ─────────────  handles clarification / deep-stub before dispatch
+pipeline ─────────────  handles clarification before dispatch
    │                    (clarification → short reply, no strategy runs;
-   │                     deep → "under construction" response in the POC;
-   │                     adds classifier's Haiku cost to the trace)
+   │                     adds classifier's Haiku cost to the trace;
+   │                     threads pending_plan_id in/out of record_response)
    ▼
 dispatcher ───────────  resolves the strategy from the strategy registry
    │

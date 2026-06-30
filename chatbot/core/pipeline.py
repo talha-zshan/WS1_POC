@@ -59,10 +59,6 @@ _CLARIFY_RESPONSE = (
     "I want to make sure I help with the right thing — could you say a bit more "
     "about what you're asking for?"
 )
-_DEEP_UNAVAILABLE_RESPONSE = (
-    "Under construction: that request needs the deep agent, which isn't "
-    "available yet. Try rephrasing it as something simpler for now."
-)
 
 
 @dataclass(frozen=True)
@@ -73,6 +69,7 @@ class PipelineResult:
 
 class PipelineSettings(Protocol):
     conversations_dir: Path
+    plans_dir: Path
     traces_dir: Path
     attachment_max_bytes: int
     anthropic_api_key: str
@@ -206,13 +203,6 @@ class Pipeline:
             return self._respond_without_strategy(
                 builder, conversation, _CLARIFY_RESPONSE, "clarification requested"
             )
-        if decision.route_label == "deep":
-            return self._respond_without_strategy(
-                builder,
-                conversation,
-                _DEEP_UNAVAILABLE_RESPONSE,
-                "deep strategy not available (under construction)",
-            )
 
         strategy_name = decision.strategy_name
         if strategy_name is None:
@@ -250,11 +240,17 @@ class Pipeline:
             attachments=tuple(dict(a) for a in attachments),
             user_id=principal.user_id,
             trace=builder,
+            # carry the conversation's pending plan so a continuation turn resumes
+            # it; None for a fresh request (begin_strategy does not touch it).
+            pending_plan_id=conversation.pending_plan_id,
         )
         result = self._dispatcher.dispatch(strategy_name, context)
 
         conversation = self._agent.record_response(
-            conversation, result.response, state=result.next_state
+            conversation,
+            result.response,
+            state=result.next_state,
+            pending_plan_id=result.pending_plan_id,
         )
         self._agent.save(conversation)
 
@@ -291,7 +287,7 @@ class Pipeline:
         response: str,
         summary: str,
     ) -> str:
-        """A completed turn that dispatches no strategy (clarify / deep stub).
+        """A completed turn that dispatches no strategy (clarification).
 
         The conversation stays IDLE (no work began); the user message AND this
         assistant reply are both recorded so the next turn has full context.
@@ -343,6 +339,8 @@ def build_pipeline(
     from chatbot.models.resolver import ModelResolver as _ModelResolver
     from chatbot.skills.registry import SkillRegistry as _SkillRegistry
     from chatbot.skills.store_interface import LocalSkillStore
+    from chatbot.strategies.deep_agent.plan_store import PlanStore
+    from chatbot.strategies.deep_agent.strategy import DeepAgentStrategy
     from chatbot.strategies.fast.strategy import FastStrategy
     from chatbot.strategies.react.strategy import ReactStrategy
     from chatbot.tools.jira_stub import JiraSearchIssuesStub
@@ -381,6 +379,11 @@ def build_pipeline(
             skill_registry=skills,
             tool_registry=tools,
         )
+    )
+    # block 4-seam: the deep agent's lead is a stub (propose -> pause -> approve).
+    # It owns the plan store; the real LLM-driven lead lands at block 4e.
+    registry.register(
+        DeepAgentStrategy(plan_store=PlanStore(settings.plans_dir))
     )
     return Pipeline(
         conversation_agent=ConversationAgent(ConversationStore(settings.conversations_dir)),

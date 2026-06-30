@@ -9,9 +9,9 @@ Routing of a new (IDLE) request is layered (Decision J):
 1. Deterministic pre-checks in code, before any model call: an attachment routes
    to react (§12.1).
 2. A cheap Haiku classifier answers the two-question rubric -> fast / react /
-   deep. Low confidence -> ask for clarification rather than guess. A "deep"
-   result is recorded honestly but not dispatched in the POC (the deep strategy
-   is not built yet).
+   deep. Low confidence -> ask for clarification rather than guess. Each shape
+   maps to a registered strategy (deep -> deep_agent); the trace records the
+   shape via route_label while dispatch uses the strategy name.
 """
 from __future__ import annotations
 
@@ -21,6 +21,15 @@ from chatbot.core.classifier import LOW_CONFIDENCE_THRESHOLD, RouteClassifier
 from chatbot.core.conversation import Conversation
 from chatbot.core.state import ConversationState
 from chatbot.tracing.schema import RoutingAlternative
+
+# The classifier names a work-shape ("fast"/"react"/"deep"); dispatch needs the
+# registered strategy name. fast/react match 1:1; "deep" dispatches to the
+# deep_agent strategy (the audit still records the shape via route_label).
+_STRATEGY_FOR_ROUTE: dict[str, str] = {
+    "fast": "fast",
+    "react": "react",
+    "deep": "deep_agent",
+}
 
 
 @dataclass(frozen=True)
@@ -43,8 +52,9 @@ class RouteDecision:
     alternatives: tuple[RoutingAlternative, ...] = ()
     # The authoritative label of this decision for the audit (e.g. "fast",
     # "react", "deep", "clarification"). When None the trace falls back to
-    # strategy_name. Lets a non-dispatching decision (deep "under construction",
-    # clarification) still record what was decided (F2).
+    # strategy_name. Lets a non-dispatching decision (clarification) still record
+    # what was decided, and keeps "deep" in the audit while dispatch targets the
+    # deep_agent strategy (F2).
     route_label: str | None = None
 
 
@@ -112,7 +122,7 @@ class Router:
         result = self._classifier.classify(message)
         base = RouteDecision(
             accepted=True,
-            strategy_name=result.route,
+            strategy_name=_STRATEGY_FOR_ROUTE.get(result.route, result.route),
             reason=result.reason,
             method="classifier",
             is_continuation=False,
@@ -135,8 +145,4 @@ class Router:
                 low_confidence_action="clarify",
                 route_label="clarification",
             )
-        if result.route == "deep":
-            # the deep strategy is not built in the POC: record the decision
-            # honestly, but do not dispatch (handled in the pipeline).
-            return replace(base, strategy_name=None, route_label="deep")
         return base

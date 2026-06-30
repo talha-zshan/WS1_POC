@@ -438,7 +438,7 @@ ARCHITECTURE.md     full — understand the fast path you're building on top of
 **Goal:** a multi-step request plans, confirms, executes, synthesises —
 free-planned, happy path only. This is the hardest phase.
 
-**Status:** IN_PROGRESS (plan locked + approved 2026-06-29; build NOT started, paused on context budget)
+**Status:** IN_PROGRESS (blocks 4a + 4-seam BUILT + reviewed + green; 274 tests)
 
 **PRD build-order steps:** 18 (sandbox), 19 (code generator), 20 (plan store),
 21 (specialists), 22 (lead), 23 (plan validation)
@@ -552,10 +552,10 @@ Per-block conventions (apply to every block):
 MCP server + a PAT in env; everything through blocks 4a–4c is buildable and
 testable offline.
 
-**Done:** Block 4a — schema + trace foundations (llm_call_refs plural, AccessMode.WRITE, write-gate flip forbid→gate, ActionTaken + record_action + tool_call_ref field, exec-event invariant-4 guards, builder-owned next_tool_ref/next_exec_ref counters, non-raising validate_cross_refs). TRACE_SCHEMA.md frozen amendment applied atomically. 259 tests green, ruff + mypy strict clean. Reviewed by python-reviewer + ws1-invariants + trace-builder (all approve).
+**Done:** Block 4a — schema + trace foundations (llm_call_refs plural, AccessMode.WRITE, write-gate flip forbid→gate, ActionTaken + record_action + tool_call_ref field, exec-event invariant-4 guards, builder-owned next_tool_ref/next_exec_ref counters, non-raising validate_cross_refs). TRACE_SCHEMA.md frozen amendment applied atomically. 259 tests green, ruff + mypy strict clean. Reviewed by python-reviewer + ws1-invariants + trace-builder (all approve). Block 4-seam — deep dispatch + state skeleton + pending_plan_id channel + stub lead: PlanStore + StoredPlan (flat-JSON, one file per plan); DeepAgentStrategy stub (turn 1 → fake plan + AWAITING_INPUT; turn 2 treated as approval → IDLE; missing-plan-on-resume → graceful IDLE); StrategyContext/Result.pending_plan_id fields; conversation_agent.record_response threads pending_plan_id, to_idle clears it; router dispatches "deep" to deep_agent strategy; pipeline removes deep-stub, threads pending_plan_id in/out, wires PlanStore. 274 tests green, ruff + mypy strict clean. Reviewed by python-reviewer + ws1-invariants (all 6 invariants PASS).
 **Working:** —
 **Broken / in progress:** —
-**Next step:** Block 4-seam — deep dispatch + state skeleton + pending_plan_id channel + stub lead.
+**Next step:** Block 4-loop — React loop refactor for reuse (builder-owned next_tool_ref for global-unique refs, LoopResult return type, step_id threading, ExecutionTool branch recording ExecutionEvent; regression-gate react's existing tests).
 
 ---
 
@@ -733,6 +733,7 @@ ARCHITECTURE.md     full — you are about to finalise this; read it critically.
 | 2026-06-29 | 3->4 | Human confirmed Phase 3 complete (router classifier + react, 3a–3g, 233 tests, H3/H4 frozen-doc reconciliation done). Phase 3 CLOSED. Beginning Phase 4 (deep agent core) planning. | Phase 4 planning |
 | 2026-06-29 | 4 (design) | Locked all Phase 4 design decisions — no code written. MCP choices finalised (GitHub read+write + Jira read; Confluence dropped). Docker confirmed as sandbox runtime. Specialist shape: tool-capable mini-agents reusing react/loop.py (P4-A). AgentInvocation.llm_call_refs plural amendment (P4-B, frozen schema, human sign-off). Lead/specialist model split + opus-4-8 pricing placeholder (P4-C). Flagship journey updated: deep agent understands a repo + builds a UI, opening real GitHub PR/issue (P4-D + K). Gated external write path unlocked for deep agent under approved plan; read-only invariant retained for fast/react (Decision K). D12 deferred (write target for e2e). CLAUDE.md §4/§5/§6/§7 + PHASE_PLAN.md updated. | Start Phase 4 build at block 4a (schema amendment + ActionTaken record) |
 | 2026-06-29 | 4 (4a) | Block 4a built under TDD (schema + trace foundations): llm_call_refs plural (P4-B), AccessMode.WRITE, write-gate flip forbid→gate, ActionTaken + record_action + tool_call_ref field added (per trace-builder pre-freeze recommendation), exec-event invariant-4 guards (access_mode=="execute", network=="none"), builder-owned next_tool_ref()/next_exec_ref() counters, non-raising validate_cross_refs(). 259 tests green, ruff + mypy strict clean. Reviewed by python-reviewer + ws1-invariants + trace-builder (all approve). TRACE_SCHEMA.md frozen amendment applied atomically. | Block 4-seam: deep dispatch + state skeleton + pending_plan_id channel + stub lead |
+| 2026-06-30 | 4 (4-seam) | Block 4-seam built under TDD (deep dispatch + state skeleton): PlanStore + StoredPlan (flat-JSON per-plan files, validate_identifier guard, minimal status/identity fields — steps/revisions deferred to 4e); DeepAgentStrategy stub (turn 1 proposes fake plan, persists, pauses at AWAITING_INPUT + pending_plan_id; turn 2 treated as approval per Decision K.1, marks approved, IDLE, clears pending_plan_id; missing-plan-on-resume → graceful IDLE); StrategyContext.pending_plan_id + StrategyResult.pending_plan_id (both defaulted — fast/react unaffected); conversation_agent.record_response threads pending_plan_id (set on pause, cleared on IDLE); to_idle now also clears pending_plan_id (error-recovery symmetry — HIGH review finding fixed); router dispatches "deep" route to deep_agent strategy (old "recorded but not dispatched" behaviour removed); pipeline removes deep-stub, threads pending_plan_id in/out of record_response, wires PlanStore(settings.plans_dir); PipelineSettings Protocol gained plans_dir. Stub makes NO LLM calls and never opens the write gate: llm_calls==[] and actions_taken==[] for all deep requests at this block. All 6 ws1-invariants PASS. 274 tests green, ruff + mypy strict clean. Reviewed by python-reviewer + ws1-invariants (all approve). No TRACE_SCHEMA.md change. | Block 4-loop: React loop refactor for reuse (builder-owned tool refs, LoopResult, step_id, ExecutionTool branch) |
 
 ---
 

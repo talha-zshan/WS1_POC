@@ -27,6 +27,10 @@ class StrategyContext:
     # recorded before a mid-run failure still gets persisted. The reference is
     # frozen even though the builder it points at is mutable (cf. decision D2).
     trace: TraceBuilder
+    # The conversation's pending plan id, if it is resuming a paused task. The
+    # deep agent reads this to tell a fresh request (None -> propose a new plan)
+    # from a continuation (set -> resume that plan). Fast/ReAct ignore it.
+    pending_plan_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -37,6 +41,10 @@ class StrategyResult:
     # return AWAITING_INPUT (needs the user) or BUSY (still running) in later
     # phases. Defaulted so existing strategies need no change. (Decision D1)
     next_state: ConversationState = ConversationState.IDLE
+    # The plan id to carry on the conversation when pausing (AWAITING_INPUT), so
+    # the next turn resumes it. None on completion (IDLE) clears any pending plan.
+    # Only the deep agent sets this; the conversation agent persists it.
+    pending_plan_id: str | None = None
 
 
 class Strategy(Protocol):
