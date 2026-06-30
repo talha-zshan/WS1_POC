@@ -2,28 +2,52 @@
 
 This is the only place WS1 iterates over tool calls. The hard step cap is a real
 counter here (``range(step_limit)``), not a prompt instruction — at most
-``step_limit`` LLM calls are made (PRD §9.3 / WS1 critical rule). Each LLM call
-and each tool call is recorded into the per-request trace as it happens, so the
-audit is complete even if the loop is cut short by the cap or a crash.
+``step_limit`` LLM calls are made (PRD §9.3 / WS1 critical rule). Each LLM call,
+tool call, and sandbox execution is recorded into the per-request trace as it
+happens, so the audit is complete even if the loop is cut short by the cap or a
+crash.
 
 The loop owns iteration; the LLM client stays thin (one call per turn). A tool
 failure becomes an observation fed back to the model — it never raises out of the
 loop, so one bad tool call degrades rather than kills the turn.
+
+Reuse (block 4-loop): this loop backs both the react strategy and the deep
+agent's tool-capable specialists (Decision P4-A). Two properties make it safe to
+share one trace across several agents:
+
+* refs are allocated by the *builder* (:meth:`TraceBuilder.next_tool_ref` /
+  :meth:`next_exec_ref`), never a loop-local counter, so two specialists running
+  against one trace cannot collide on ``tool-1``;
+* it returns a :class:`LoopResult` carrying the refs it produced, so the lead can
+  assemble a cross-ref-clean ``AgentInvocation`` correct-by-construction.
+
+``step_id`` threads the authorising plan step into every recorded ToolCall /
+ExecutionEvent (``None`` for react, which has no plan).
 """
 from __future__ import annotations
 
 import json
+import logging
 import time
 from collections.abc import Sequence
-from typing import Any
+from dataclasses import dataclass
+from typing import Any, Final, Literal
 
 from chatbot.models.client import LLMClient, LLMToolResult, ToolUseBlock
 from chatbot.models.pricing import Pricing
-from chatbot.tools.interface import ExternalDataTool, Tool
+from chatbot.tools.interface import ExecutionTool, ExternalDataTool, Tool
 from chatbot.tracing.formatting import summarise
 from chatbot.tracing.hashing import hash_text
-from chatbot.tracing.schema import Tokens, ToolCall
+from chatbot.tracing.schema import (
+    ExecutionEvent,
+    ExternalDataAccess,
+    ResourceLimits,
+    Tokens,
+    ToolCall,
+)
 from chatbot.tracing.trace import TraceBuilder, now_iso
+
+logger = logging.getLogger(__name__)
 
 _STEP_LIMIT_NOTE = (
     "I reached the maximum number of steps before fully completing this; "
@@ -37,6 +61,47 @@ _CAPACITY_RESPONSE = (
     "limit. Please try a more focused question."
 )
 _INCOMPLETE_RESPONSE = "I wasn't able to produce a complete response."
+
+# Outcome strings on LoopResult. "completed" = the model produced a final answer;
+# the rest are honest non-success terminations the lead can act on. Typed as a
+# Literal so a consumer (the deep-agent lead) that pattern-matches on the value
+# can't silently typo a branch past mypy.
+LoopOutcome = Literal["completed", "incomplete", "capacity", "step_limit"]
+_OUTCOME_COMPLETED: Final[LoopOutcome] = "completed"
+_OUTCOME_INCOMPLETE: Final[LoopOutcome] = "incomplete"
+_OUTCOME_CAPACITY: Final[LoopOutcome] = "capacity"
+_OUTCOME_STEP_LIMIT: Final[LoopOutcome] = "step_limit"
+
+
+@dataclass(frozen=True)
+class LoopResult:
+    """What one ReAct loop produced: the answer plus the trace refs behind it.
+
+    ``text`` is always a non-empty human-facing string. ``outcome`` is one of the
+    :data:`LoopOutcome` values. The three ref tuples are everything this loop
+    recorded into the trace, in order, so a caller (the deep-agent lead) can build
+    an ``AgentInvocation`` whose cross-refs are correct by construction.
+    """
+
+    text: str
+    outcome: LoopOutcome
+    llm_call_refs: tuple[str, ...]
+    tool_call_refs: tuple[str, ...]
+    execution_event_refs: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class _Dispatched:
+    """The result of dispatching one tool_use: its observation and trace ref.
+
+    ``observation`` is a mutable dict on a frozen dataclass (Decision D2 posture):
+    accepted as-is — this is a private type consumed within the same loop
+    iteration, never shared, and serialised immediately.
+    """
+
+    observation: dict[str, Any]
+    ref: str
+    is_execution: bool
 
 
 def run_react_loop(
@@ -52,8 +117,9 @@ def run_react_loop(
     builder: TraceBuilder,
     agent: str,
     step_limit: int,
-) -> str:
-    """Run the reason/act/observe loop and return the final response text."""
+    step_id: int | None = None,
+) -> LoopResult:
+    """Run the reason/act/observe loop and return a :class:`LoopResult`."""
     tool_by_name = {tool.name: tool for tool in tools}
     tools_payload = [
         {
@@ -65,33 +131,52 @@ def run_react_loop(
     ]
 
     working: list[dict[str, Any]] = list(messages)
-    tool_seq = 0
+    llm_refs: list[str] = []
+    tool_refs: list[str] = []
+    exec_refs: list[str] = []
     last_text = ""
 
-    for _step in range(step_limit):
+    def _result(text: str, outcome: LoopOutcome) -> LoopResult:
+        return LoopResult(
+            text=text,
+            outcome=outcome,
+            llm_call_refs=tuple(llm_refs),
+            tool_call_refs=tuple(tool_refs),
+            execution_event_refs=tuple(exec_refs),
+        )
+
+    # `iteration` is the 0-indexed loop step; it is threaded into every
+    # ExecutionEvent.iteration recorded this turn. Phase 5's fix-and-verify loop
+    # must use the same 0-indexed convention so the field reads consistently
+    # across react and deep-agent traces.
+    for iteration in range(step_limit):
         result = llm.complete_with_tools(
             model=model_id,
             messages=working,
             tools=tools_payload,
             system=system_prompt,
         )
-        builder.record_llm_call_with_blob(
-            agent=agent,
-            model=result.model,
-            model_source=model_source,
-            system_prompt_hash=system_prompt_hash,
-            input_messages_hash=hash_text(
-                json.dumps(working, sort_keys=True, default=str)
-            ),
-            stop_reason=result.stop_reason,
-            tokens=Tokens(input=result.input_tokens, output=result.output_tokens),
-            latency_ms=result.latency_ms,
-            temperature=result.temperature,
-            output_summary=summarise(result.text),
-            output_content={
-                "response": result.text,
-                "tool_uses": [tu.name for tu in result.tool_uses],
-            },
+        llm_refs.append(
+            builder.record_llm_call_with_blob(
+                agent=agent,
+                model=result.model,
+                model_source=model_source,
+                system_prompt_hash=system_prompt_hash,
+                input_messages_hash=hash_text(
+                    json.dumps(working, sort_keys=True, default=str)
+                ),
+                stop_reason=result.stop_reason,
+                tokens=Tokens(
+                    input=result.input_tokens, output=result.output_tokens
+                ),
+                latency_ms=result.latency_ms,
+                temperature=result.temperature,
+                output_summary=summarise(result.text),
+                output_content={
+                    "response": result.text,
+                    "tool_uses": [tu.name for tu in result.tool_uses],
+                },
+            )
         )
         # price by the configured id (pricing-table key), not the API echo
         builder.add_cost(
@@ -102,38 +187,43 @@ def run_react_loop(
         # explicitly rather than silently dropping any in-flight tool_uses or
         # returning an empty cut-off string: surface an honest capacity error.
         if result.stop_reason == "max_tokens":
-            return _CAPACITY_RESPONSE
+            return _result(_CAPACITY_RESPONSE, _OUTCOME_CAPACITY)
         if result.stop_reason != "tool_use":
             # any other terminal reason (end_turn, stop_sequence, refusal, ...):
             # return the answer, guarding an empty cut-off response.
-            return result.text or _INCOMPLETE_RESPONSE
+            if result.text:
+                return _result(result.text, _OUTCOME_COMPLETED)
+            return _result(_INCOMPLETE_RESPONSE, _OUTCOME_INCOMPLETE)
 
         if result.text:
             last_text = result.text  # last non-empty reasoning, for the step cap
         working.append({"role": "assistant", "content": _assistant_content(result)})
         tool_results: list[dict[str, Any]] = []
         for tool_use in result.tool_uses:
-            tool_seq += 1
-            observation = _run_tool(
+            dispatched = _dispatch_tool(
                 tool=tool_by_name.get(tool_use.name),
                 tool_use=tool_use,
-                ref=f"tool-{tool_seq}",
                 builder=builder,
                 agent=agent,
+                step_id=step_id,
+                iteration=iteration,
+            )
+            (exec_refs if dispatched.is_execution else tool_refs).append(
+                dispatched.ref
             )
             tool_results.append(
                 {
                     "type": "tool_result",
                     "tool_use_id": tool_use.id,
-                    "content": json.dumps(observation, default=str),
+                    "content": json.dumps(dispatched.observation, default=str),
                 }
             )
         working.append({"role": "user", "content": tool_results})
 
     # the cap stopped us before the model produced a final answer
     if last_text:
-        return f"{last_text}\n\n{_STEP_LIMIT_NOTE}"
-    return _STEP_LIMIT_RESPONSE
+        return _result(f"{last_text}\n\n{_STEP_LIMIT_NOTE}", _OUTCOME_STEP_LIMIT)
+    return _result(_STEP_LIMIT_RESPONSE, _OUTCOME_STEP_LIMIT)
 
 
 def _assistant_content(result: LLMToolResult) -> list[dict[str, Any]]:
@@ -153,20 +243,55 @@ def _assistant_content(result: LLMToolResult) -> list[dict[str, Any]]:
     return content
 
 
+def _dispatch_tool(
+    *,
+    tool: Tool | None,
+    tool_use: ToolUseBlock,
+    builder: TraceBuilder,
+    agent: str,
+    step_id: int | None,
+    iteration: int,
+) -> _Dispatched:
+    """Route one tool_use to the execution branch or the read/tool branch.
+
+    A sandbox execution (an :class:`ExecutionTool`) is recorded as an
+    ``ExecutionEvent``; every other tool — including an unknown one — is recorded
+    as a ``ToolCall``. The two branches allocate refs from disjoint builder
+    sequences (``exec-N`` vs ``tool-N``).
+    """
+    if tool is not None and isinstance(tool, ExecutionTool):
+        return _run_execution_tool(
+            tool=tool,
+            tool_use=tool_use,
+            builder=builder,
+            agent=agent,
+            step_id=step_id,
+            iteration=iteration,
+        )
+    return _run_tool(
+        tool=tool,
+        tool_use=tool_use,
+        builder=builder,
+        agent=agent,
+        step_id=step_id,
+    )
+
+
 def _run_tool(
     *,
     tool: Tool | None,
     tool_use: ToolUseBlock,
-    ref: str,
     builder: TraceBuilder,
     agent: str,
-) -> dict[str, Any]:
-    """Run one tool, record it in the trace, and return the observation dict.
+    step_id: int | None,
+) -> _Dispatched:
+    """Run one read/tool call, record it in the trace, return its observation.
 
     Never raises: a tool error (unknown tool, exception, or an error result) is
     captured as the observation and recorded with ``result_status="error"`` so
     the model can read it and adjust.
     """
+    ref = builder.next_tool_ref()
     at = now_iso()
     # pre-call snapshot: what the model actually asked for, captured before the
     # tool runs so a tool that mutates its params can't rewrite the audit record.
@@ -191,11 +316,11 @@ def _run_tool(
                 latency_ms=0,
                 hooks_fired=(),
                 invoked_by_agent=agent,
-                step_id=None,
+                step_id=step_id,
                 at=at,
             )
         )
-        return {"error": error}
+        return _Dispatched({"error": error}, ref, is_execution=False)
 
     started = time.monotonic()
     try:
@@ -231,19 +356,142 @@ def _run_tool(
             latency_ms=latency_ms,
             hooks_fired=(),
             invoked_by_agent=agent,
-            step_id=None,
+            step_id=step_id,
             at=at,
         )
     )
-    # record external data access only for a genuine read (not an error)
+    # record external data access only for a genuine read (not an error). The
+    # tool's describe_access builds the record; guard it so a buggy implementation
+    # cannot break the loop's never-raises contract (the ToolCall above is already
+    # recorded — we fall back to an "unknown" access rather than losing the audit).
     if status == "success" and isinstance(tool, ExternalDataTool):
-        builder.record_external_data_access(
-            tool.describe_access(params=params, result=observation, at=at)
+        try:
+            access = tool.describe_access(params=params, result=observation, at=at)
+        except Exception:
+            logger.exception("describe_access raised for tool %s", tool.name)
+            access = _fallback_external_access(at)
+        builder.record_external_data_access(access)
+    return _Dispatched(observation, ref, is_execution=False)
+
+
+def _run_execution_tool(
+    *,
+    tool: ExecutionTool,
+    tool_use: ToolUseBlock,
+    builder: TraceBuilder,
+    agent: str,
+    step_id: int | None,
+    iteration: int,
+) -> _Dispatched:
+    """Run one sandbox execution, record an ``ExecutionEvent``, return its output.
+
+    The loop owns the ``exec-N`` ref and the output blob; the tool builds the
+    event from the sandbox facts. Like :func:`_run_tool`, never raises — a
+    sandbox failure becomes an observation the model can read.
+
+    ``call_raised`` is threaded into ``describe_execution`` so the tool can tell
+    "the sandbox never ran" (``could_not_run`` — a step failure) from "it ran and
+    reported failures" (``completed_with_failures`` — a step success); the loop
+    strips no signal the tool needs to set ``outcome`` correctly. If the tool's
+    own ``describe_execution`` raises, the loop records a fallback
+    ``could_not_run`` event rather than propagating — the never-raises contract
+    covers event construction too. The TraceBuilder still asserts invariant 4 on
+    record (access_mode "execute", network "none"); a malformed-but-returned event
+    is intentionally left loud.
+    """
+    ref = builder.next_exec_ref()
+    at = now_iso()
+    params = dict(tool_use.input)
+
+    try:
+        observation = tool.call(dict(params))  # tool gets its own copy
+        call_raised = False
+    except Exception as exc:  # sandbox failure -> observation, never propagate
+        observation = {"error": str(exc)}
+        call_raised = True
+    # store the full output so an auditor can reconstruct exactly what ran.
+    output_ref = builder.add_blob(f"{ref}-output", observation)
+
+    try:
+        event = tool.describe_execution(
+            params=params,
+            result=observation,
+            at=at,
+            ref=ref,
+            output_ref=output_ref,
+            invoked_by_agent=agent,
+            step_id=step_id,
+            iteration=iteration,
+            call_raised=call_raised,
         )
-    return observation
+    except Exception:
+        logger.exception("describe_execution raised for tool %s", tool.name)
+        event = _fallback_execution_event(
+            ref=ref,
+            agent=agent,
+            step_id=step_id,
+            iteration=iteration,
+            output_ref=output_ref,
+            at=at,
+        )
+    builder.record_execution_event(event)
+    return _Dispatched(observation, ref, is_execution=True)
 
 
 def _result_error(observation: dict[str, Any]) -> str | None:
-    """Extract a string error from a tool result, if it reported one."""
+    """Extract a string error from a tool result, if it reported one.
+
+    Guards on ``is not None``, not truthiness: a present-but-falsy error (e.g. a
+    tool surfacing ``{"error": 0}``) is a real error, not a success.
+    """
     error = observation.get("error")
-    return str(error) if error else None
+    return str(error) if error is not None else None
+
+
+def _fallback_execution_event(
+    *,
+    ref: str,
+    agent: str,
+    step_id: int | None,
+    iteration: int,
+    output_ref: str | None,
+    at: str,
+) -> ExecutionEvent:
+    """A minimal ``could_not_run`` event for when ``describe_execution`` raises.
+
+    The loop has no sandbox facts to report (the tool that owns them just
+    failed), so fields are ``"unknown"``. Built invariant-4-clean by construction
+    (access_mode ``execute``, network ``none``) so recording it never raises.
+    """
+    return ExecutionEvent(
+        ref=ref,
+        invoked_by_agent=agent,
+        step_id=step_id,
+        iteration=iteration,
+        sandbox_id="unknown",
+        sandbox_image="unknown",
+        resource_limits=ResourceLimits(
+            cpu="unknown", memory_mb=0, timeout_ms=0, network="none"
+        ),
+        command="unknown",
+        exit_code=None,
+        outcome="could_not_run",
+        stdout_hash=None,
+        stderr_hash=None,
+        output_ref=output_ref,
+        duration_ms=None,
+        access_mode="execute",
+        at=at,
+    )
+
+
+def _fallback_external_access(at: str) -> ExternalDataAccess:
+    """A minimal read-access record for when ``describe_access`` raises."""
+    return ExternalDataAccess(
+        system="unknown",
+        access_mode="read",
+        scope="unknown",
+        records_accessed=0,
+        data_classification="unknown",
+        at=at,
+    )

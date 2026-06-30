@@ -8,7 +8,7 @@
 > (decisions + reasoning). `TRACE_SCHEMA.md` defines the audit record. This
 > document explains the *built system* and is kept current as code lands.
 >
-> **Status:** Current through Phase 4 block 4-seam (deep dispatch + plan store + stub lead). Update when a component
+> **Status:** Current through Phase 4 block 4-loop (react loop refactored for specialist reuse; ExecutionTool seam added). Update when a component
 > differs from what is described, or when a pending section can be filled in.
 
 ---
@@ -129,7 +129,7 @@ docs/                PRD, TRACE_SCHEMA, this file
 | Conversation agent | `core/conversation_agent.py` | No | Owns state + history; single writer of state. |
 | Router | `core/router.py` | Yes (cheap) | Reads state; classifies when IDLE. |
 | Lead | `strategies/deep_agent/lead.py` | Yes | Plans, delegates, synthesises. |
-| Specialists | `strategies/deep_agent/agents/` | Yes (each) | Stateless: task in, result out. |
+| Specialists | `strategies/deep_agent/agents/` | Yes (each) | Tool-capable mini-agents: each runs a scoped ReAct loop (reusing `react/loop.py`); task in, LoopResult out; self-serves data via read tools. |
 
 The conversation agent and registries are plumbing — no reasoning. The
 intelligence is distributed across the router and the strategies/specialists.
@@ -177,9 +177,14 @@ the outside the strategy is one atomic step.
 4. If stop_reason == max_tokens → return an honest capacity error; loop done.
 5. For each tool_use block:
      - look up the tool in the registry
-     - call tool.call(input); capture errors without raising
-     - record a ToolCall into the trace (access_mode enforced by the write-guard)
-     - if the tool is an external data source, record an ExternalDataAccess entry
+     - if the tool is an ExecutionTool: call it as an execution tool; record an
+       ExecutionEvent (not a ToolCall) — gated by invariant-4 guard (access_mode=
+       "execute", network="none"). The tool's describe_execution(call_raised: bool)
+       encodes PRD §8's classification: a sandbox that raised → outcome="could_not_run"
+       (step failure); one that returned normally → step success, even if tests failed.
+     - otherwise: call tool.call(input); capture errors without raising; record a
+       ToolCall (access_mode enforced by the write-guard); if the tool is an external
+       data source, record an ExternalDataAccess entry
 6. Append all tool results to the message history as the observation
 7. If steps used == step_limit → return partial answer; loop done.  ← HARD CAP in code
 8. Go to step 2.
@@ -189,6 +194,11 @@ The step cap is a **real counter in code** (not a prompt instruction) — a mode
 that requests tools forever will be stopped at `step_limit` LLM calls regardless
 of what it says. On cap, the partial result gathered so far is returned and the
 conversation returns to IDLE (not paused).
+
+The loop returns a `LoopResult` (text, outcome Literal, accumulated ref tuples
+for llm_calls/tool_calls/execution_events). Deep agent specialists run the same
+loop with a `step_id` identifying the authorising plan step, enabling the lead to
+assemble cross-ref-clean `AgentInvocation` records correct-by-construction.
 
 **User skills in react** are on-demand only (Decision D10): the model may call the
 `user_skills` tool at any step to list or read the user's personal skill
@@ -228,8 +238,11 @@ plan store.** Specialists are stateless and receive their context from the lead.
 
 Specialists never talk to each other. The lead holds the plan and the
 accumulated step results, and hands each specialist exactly the slice it needs
-(its task + the results of steps it depends on). All plain function calls in one
-process — no inter-agent protocol.
+(its task + the results of steps it depends on). Specialists are tool-capable
+mini-agents — each runs a scoped ReAct loop (reusing `react/loop.py`) to
+self-serve data from external systems. Their results come back as `LoopResult`
+objects; the lead assembles the accumulated refs into `AgentInvocation` records
+for the trace. All plain function calls in one process — no inter-agent protocol.
 
 ---
 
@@ -330,12 +343,17 @@ resolution: agent → strategy → system default. Only the strategy level is
 populated now; the resolver walks all three so per-agent is a later config edit.
 No runtime model selection.
 
-**Tools** (`tools/`) — one interface (`name`, `input_schema`, `call`,
+**Tools** (`tools/`) — one base interface (`name`, `input_schema`, `call`,
 `access_mode`). Every tool declares its access mode; the trace builder enforces
 the write-guard (record_tool_call and record_external_data_access raise if
-access_mode=="write"). POC tools: `JiraSearchIssuesStub` (read, returns canned
-issues) and `SkillTool` (read, the on-demand user-skill accessor for react/deep).
-MCP tools and a real Jira integration will self-register in later phases.
+access_mode=="write"). Two specialised subtypes: `ExternalDataTool` adds
+`describe_access()` for the ExternalDataAccess trace record; `ExecutionTool`
+(added in block 4-loop) adds `describe_execution(call_raised: bool)` for the
+ExecutionEvent trace record — the boolean encodes whether the sandbox raised
+(could not run) vs returned normally (ran, results available). POC tools:
+`JiraSearchIssuesStub` (read, returns canned issues) and `SkillTool` (read,
+the on-demand user-skill accessor for react/deep). The Docker sandbox and MCP
+tools will implement these interfaces in later blocks.
 
 ---
 

@@ -11,18 +11,20 @@
 
 ```
 PHASE:          4 — Deep agent core
-STATUS:         IN_PROGRESS (blocks 4a + 4-seam BUILT + reviewed + green; 274 tests)
-WORKING ON:     block 4-loop (React loop refactor for reuse: builder-owned
-                next_tool_ref, LoopResult return type, step_id threading,
-                ExecutionTool branch recording ExecutionEvent)
-NEXT STEP:      build block 4-loop under TDD -> python-reviewer + ws1-invariants
-                -> commit; regression-gate react's existing tests
+STATUS:         IN_PROGRESS (blocks 4a + 4-seam + 4-loop BUILT + reviewed + green; 289 tests)
+WORKING ON:     block 4c (Sandbox + code_generator: Docker sandbox implementing
+                ExecutionTool, code_generator LLM-output tool)
+NEXT STEP:      build block 4c under TDD -> python-reviewer + ws1-invariants
+                + security-reviewer -> commit
 BLOCKED ON:     nothing
 NOTE:           TRACE_SCHEMA.md frozen amendment (Decisions P4-B + K) APPLIED
                 atomically at block 4a. Schema file is now up to date.
-                4-seam BUILT + reviewed + green (274 tests); stub lead makes no
-                LLM calls + never opens write gate; llm_calls==[] and
+                4-seam + 4-loop BUILT + reviewed + green (289 tests); stub lead
+                makes no LLM calls + never opens write gate; llm_calls==[] and
                 actions_taken==[] for all deep requests until block 4e.
+                4-loop: react loop now returns LoopResult (text + outcome +
+                ref tuples), refs builder-owned (no collision), ExecutionTool
+                Protocol seam ready for the sandbox.
 PHASE DETAIL:   → read PHASE_PLAN.md § "Phase 4 — Deep agent core"
 ```
 

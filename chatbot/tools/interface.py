@@ -3,7 +3,7 @@ from __future__ import annotations
 from enum import Enum
 from typing import Any, Protocol, runtime_checkable
 
-from chatbot.tracing.schema import ExternalDataAccess
+from chatbot.tracing.schema import ExecutionEvent, ExternalDataAccess
 
 
 class AccessMode(Enum):
@@ -52,3 +52,41 @@ class ExternalDataTool(Protocol):
     def describe_access(
         self, *, params: dict[str, Any], result: dict[str, Any], at: str
     ) -> ExternalDataAccess: ...
+
+
+@runtime_checkable
+class ExecutionTool(Tool, Protocol):
+    """A Tool that runs code in the sandbox rather than reading external data.
+
+    The loop records an ``ExecutionEvent`` (not a ToolCall) for each such call,
+    so the "ran code but changed nothing real" boundary stays machine-checkable
+    (TRACE_SCHEMA: ``execution_events`` is a separate block from ``tool_calls``).
+    Detected by ``isinstance(tool, ExecutionTool)``, mirroring how the loop
+    detects an :class:`ExternalDataTool`.
+
+    The loop owns ref allocation and the output blob; the tool owns the sandbox
+    facts (id/image, resource limits, command, exit code, outcome, output
+    hashes, duration) and assembles them into the event. ``describe_execution``
+    must build an event with ``access_mode="execute"`` and ``network="none"`` —
+    the TraceBuilder enforces this when recording (invariant 4).
+
+    ``call_raised`` is ``True`` when the tool's own ``call`` raised before
+    producing a result (the sandbox never ran). The tool must map that to
+    ``outcome="could_not_run"`` (a step *failure*), distinct from a clean run
+    that reported failures (``outcome="completed_with_failures"``, a step
+    *success*) — the loop cannot infer this from the result shape alone.
+    """
+
+    def describe_execution(
+        self,
+        *,
+        params: dict[str, Any],
+        result: dict[str, Any],
+        at: str,
+        ref: str,
+        output_ref: str | None,
+        invoked_by_agent: str,
+        step_id: int | None,
+        iteration: int,
+        call_raised: bool,
+    ) -> ExecutionEvent: ...

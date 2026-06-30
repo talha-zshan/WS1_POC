@@ -11,6 +11,8 @@ the model, composes the prompt, assembles the tools, and hands off.
 """
 from __future__ import annotations
 
+import logging
+
 from chatbot.core.registries import ToolRegistry
 from chatbot.models.client import LLMClient
 from chatbot.models.pricing import Pricing
@@ -20,6 +22,8 @@ from chatbot.strategies.base import StrategyContext, StrategyResult
 from chatbot.strategies.react.loop import run_react_loop
 from chatbot.tools.interface import Tool
 from chatbot.tools.skill_tool import SkillTool
+
+logger = logging.getLogger(__name__)
 
 _AGENT = "react"
 _DEFAULT_STEP_LIMIT = 10
@@ -61,7 +65,10 @@ class ReactStrategy:
         system_prompt, skills_resolved = self._skills.resolve_always_on(self.name)
         context.trace.set_skills_resolved(skills_resolved)
 
-        response = run_react_loop(
+        # react has no plan, so step_id stays None; it does not assemble
+        # AgentInvocations, so it ignores the refs the loop returns and keeps
+        # only the final text.
+        loop_result = run_react_loop(
             llm=self._llm,
             model_id=model.model_id,
             model_source=model.source,
@@ -74,7 +81,15 @@ class ReactStrategy:
             agent=_AGENT,
             step_limit=self._step_limit,
         )
-        return StrategyResult(response=response)
+        # A non-"completed" outcome (step cap, capacity, incomplete) is invisible
+        # to the user beyond the canned message; surface it for operators.
+        if loop_result.outcome != "completed":
+            logger.warning(
+                "react loop ended with outcome=%s for conversation %s",
+                loop_result.outcome,
+                context.conversation_id,
+            )
+        return StrategyResult(response=loop_result.text)
 
     def _assemble_tools(self, user_id: str) -> list[Tool]:
         """The skill tool (request-scoped to this user) plus the external tools."""
