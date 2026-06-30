@@ -485,6 +485,34 @@ D12 — write target for e2e build-a-UI journey  DEFERRED 2026-06-29
   Consequence of deferring: does not block the build — the GitHub write tool
     takes the repo coordinate at call time (target-agnostic).
   Revisit when: before running the e2e journey end-to-end.
+
+D13 — skill discovery index via `description` frontmatter (+ fast user-skill bloat)
+  What it is: user skills are advertised for on-demand loading in react/deep via the
+    `user_skills` tool, but the catalog "preview" is currently SCRAPED from the body's
+    first non-empty line (chatbot/tools/skill_tool.py `_preview`). A curated, optional
+    `description` frontmatter field on skill fragments would be a better discovery index
+    (author-controlled, stable). Additive: chatbot/skills/fragment.py `load_fragment`
+    already ignores unknown frontmatter keys; SkillFragment would gain a `description`
+    field and skill_tool's catalog would use it, falling back to the first-line scrape.
+  Fast-specific bloat (the trigger for this): fast injects ALL user-skill bodies
+    always-on (one LLM call, no tools), so its system-prompt cost scales with the user's
+    skill count. Lazy load CANNOT apply to fast — lazy load needs a discover-then-fetch
+    second step that fast structurally lacks (adding a fetch tool would turn fast into
+    react). Natural grain that bounds the problem: large procedural skills are
+    react/deep-shaped (already lazy + model-selected); the small always-relevant
+    personal-context skills fast actually needs are cheap to always-inject.
+  Agreed approach: ADD the `description` frontmatter index (small, additive — improves
+    react/deep discovery immediately and is the prerequisite for any future fast
+    selector). To be slotted in alongside/just before further react/deep user-skill
+    work — NOT part of block 4b. DEFER any fast-path cost reduction until fast prompts
+    are MEASURED to actually bloat (YAGNI); if/when measured, options are (a) status quo
+    bounded set, (b) code-side relevance selection at compose time using the
+    `description` field (keeps one call; a code proxy for relevance, weaker than
+    model-in-the-loop selection, and a miss is unrecoverable), or (c) let skill-heavy
+    requests route to react/deep where lazy load already works. D10 is UNCHANGED (router
+    stays skill-blind; model-in-the-loop selection preferred wherever a round-trip exists).
+  Revisit when: doing the next react/deep user-skill work (add the frontmatter then), or
+    when fast system prompts measurably bloat from large user-skill libraries.
 ```
 
 ---
