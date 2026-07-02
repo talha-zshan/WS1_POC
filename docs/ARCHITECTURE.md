@@ -314,16 +314,20 @@ not a step failure.
 ## 9. Capabilities and the safety boundary
 
 ```
-read     observe external systems (Jira, Confluence, repo, files, APIs)
+read     observe external systems (Jira, GitHub, repo, files, APIs)
 execute  run code in a SEALED sandbox (isolated container, no network) to
          gather information — changes nothing real
 generate produce code / docs / fixes as proposals a human applies
-write    NOT in WS1 — changing real systems is WS2
+write    GATED — changing a real external system (e.g. opening a GitHub
+         issue), only for the deep agent, only under a plan the human has
+         already approved (Decision K)
 ```
 
 - The sandbox (`tools/sandbox.py`) is a real isolated container, not a subprocess. Information-only. For the POC: one known test repo, mounted in, non-sensitive.
 - A deep agent specialist may run a **capped fix-and-verify loop** (change → run tests → check → repeat) up to a hard, code-enforced limit; on hitting the cap it pauses for the user. The cap is what keeps WS1 advisory, not an autonomous debugger.
-- The trace proves the boundary: `execution_events` populated, `actions_taken` always empty.
+- **Write is gated, not open.** `AccessMode.WRITE` exists, but nothing can act on it without two things both being true: the trace builder's `write_gate_open` flag, and the tool itself declaring `access_mode="write"` and implementing `ActionTool`. Fast and react never see the gate open — it is only the deep agent, and only after the human has approved a plan that named the write, that a `WRITE` tool call is allowed through. Everywhere else, `record_tool_call` and `record_external_data_access` still raise on `access_mode=="write"` — the read-only invariant is not removed, only conditionally lifted for the one approved path.
+- The gate itself lives in the shared `react/loop.py` (`_run_tool`), not in any one tool — a WRITE tool call with the gate closed produces no `ToolCall`, no `ActionTaken`, and no external side effect. A successful write is linked to its audit record: the `ToolCall` it produced and the `ActionTaken` describing what changed are cross-referenced, and `validate_cross_refs()` checks that link resolves.
+- The trace proves the boundary either way: `execution_events` record every sandboxed run; `actions_taken` is empty for every fast/react request and for any deep-agent request whose plan was never approved — it is populated only when a real, approved write happened.
 
 ---
 
@@ -346,16 +350,37 @@ No runtime model selection.
 **Tools** (`tools/`) — one base interface (`name`, `input_schema`, `call`,
 `access_mode`). Every tool declares its access mode; the trace builder enforces
 the write-guard (record_tool_call and record_external_data_access raise if
-access_mode=="write"). Two specialised subtypes: `ExternalDataTool` adds
-`describe_access()` for the ExternalDataAccess trace record; `ExecutionTool`
-(added in block 4-loop) adds `describe_execution(call_raised: bool)` for the
-ExecutionEvent trace record — the boolean encodes whether the sandbox raised
-(could not run) vs returned normally (ran, results available). POC tools:
-`JiraSearchIssuesStub` (read, returns canned issues), `SkillTool` (read,
-the on-demand user-skill accessor for react/deep), and `DockerSandbox` (block
-4c — implements `ExecutionTool`; Docker `--network none`, resource caps, PRD
-§8.2 outcome classification, `sandbox/Dockerfile` premade image). MCP tools
-(GitHub read/write, block 4b) will implement these interfaces in a later block.
+access_mode=="write" *unless* the builder's write gate is open — see §9).
+Three specialised subtypes: `ExternalDataTool` adds `describe_access()` for the
+ExternalDataAccess trace record; `ExecutionTool` (added in block 4-loop) adds
+`describe_execution(call_raised: bool)` for the ExecutionEvent trace record —
+the boolean encodes whether the sandbox raised (could not run) vs returned
+normally (ran, results available); `ActionTool` (block 4b) adds
+`describe_action(...)` for the linked ActionTaken record, and is the only
+subtype `access_mode="write"` is legal on. POC tools: `JiraSearchIssuesStub`
+(read, returns canned issues), `SkillTool` (read, the on-demand user-skill
+accessor for react/deep), `DockerSandbox` (block 4c — implements
+`ExecutionTool`; Docker `--network none`, resource caps, PRD §8.2 outcome
+classification, `sandbox/Dockerfile` premade image), and the two GitHub MCP
+tools (block 4b) — `GitHubReadTool` (`ExternalDataTool`, reads file contents)
+and `GitHubWriteTool` (`ActionTool`, opens an issue; gated per §9).
+
+**MCP** (`tools/mcp_client.py`) — WS1 talks to MCP servers through its own
+synchronous stdio/JSON-RPC 2.0 client, not the Anthropic SDK's MCP connector
+(Decision K.1, option b): the SDK connector would execute tool calls inside
+the API and WS1 would lose ownership of what goes in the trace. `McpClient`
+spawns the server as a local subprocess, does the `initialize` →
+`notifications/initialized` → `tools/call` handshake, and matches responses to
+requests by id over an injected `McpTransport` (a fake for offline unit tests,
+`StdioTransport` for the real subprocess — line-delimited JSON with a
+read-timeout, a line-size cap, and stderr surfaced into error messages).
+`tools/github_mcp.py` builds the concrete GitHub client: PAT from the
+`GITHUB_PERSONAL_ACCESS_TOKEN` env var (never on argv or in the trace), server
+image pinned by digest (not `:latest`, to stop a swapped image exfiltrating
+the PAT). Secret management is otherwise waived for the POC (Decision K) — the
+PAT is visible via `docker inspect` while the server container runs, and the
+full host environment is forwarded to the `docker run` subprocess; both are
+recorded as accepted POC-scope gaps, not fixed.
 
 ---
 
@@ -367,7 +392,11 @@ authoritatively in `TRACE_SCHEMA.md`. What to know while working in the code:
 
 - Hashes throughout (input, prompt, plan, output, whole-trace) — tamper-evidence.
 - Full prompt/output/tool content goes in referenced **blobs**, not inline.
-- `actions_taken` is **always empty** in WS1 — there's an acceptance test for it.
+- `actions_taken` is **empty for fast and react, always** — there's an
+  acceptance test for it. For the deep agent it is empty too, *unless* a plan
+  the human approved authorised a real write (Decision K, §9) — in that case
+  it holds one linked `ActionTaken` per write, cross-referenced to the
+  `ToolCall` that performed it.
 - `execution_events` records every sandboxed run; separate from `actions_taken`.
 - The `environment` block (codebase SHA, tool/config/skill versions) is the lineage seam WS2 extends.
 
@@ -391,7 +420,9 @@ later (for concurrency) without restructuring.
 
 ## 13. What this system deliberately does NOT do
 
-- No writing to real systems (WS2).
+- No *unauthorised* writing to real systems — the only write path is the deep
+  agent, gated behind a plan the human has already approved (Decision K, §9);
+  everything else (fast, react, an unapproved deep-agent plan) stays read-only.
 - No autonomous debugging — code iteration is hard-capped (WS2 owns the unbounded version).
 - No concurrency — one conversation at a time.
 - No real/sensitive data — non-sensitive test data only.

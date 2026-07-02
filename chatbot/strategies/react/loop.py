@@ -35,10 +35,17 @@ from typing import Any, Final, Literal
 
 from chatbot.models.client import LLMClient, LLMToolResult, ToolUseBlock
 from chatbot.models.pricing import Pricing
-from chatbot.tools.interface import ExecutionTool, ExternalDataTool, Tool
+from chatbot.tools.interface import (
+    AccessMode,
+    ActionTool,
+    ExecutionTool,
+    ExternalDataTool,
+    Tool,
+)
 from chatbot.tracing.formatting import summarise
 from chatbot.tracing.hashing import hash_text
 from chatbot.tracing.schema import (
+    ActionTaken,
     ExecutionEvent,
     ExternalDataAccess,
     ResourceLimits,
@@ -100,7 +107,12 @@ class _Dispatched:
     """
 
     observation: dict[str, Any]
-    ref: str
+    # None when the dispatch recorded nothing in the trace (a write tool refused
+    # because the gate was closed, or an illegal execution+write tool) — no ref
+    # exists to enter the LoopResult, or a cross-ref would point at a tool_call
+    # that does not exist. Structural (str | None) rather than a separate flag so
+    # mypy enforces the invariant, not just convention.
+    ref: str | None
     is_execution: bool
 
 
@@ -208,9 +220,10 @@ def run_react_loop(
                 step_id=step_id,
                 iteration=iteration,
             )
-            (exec_refs if dispatched.is_execution else tool_refs).append(
-                dispatched.ref
-            )
+            if dispatched.ref is not None:
+                (exec_refs if dispatched.is_execution else tool_refs).append(
+                    dispatched.ref
+                )
             tool_results.append(
                 {
                     "type": "tool_result",
@@ -260,6 +273,20 @@ def _dispatch_tool(
     sequences (``exec-N`` vs ``tool-N``).
     """
     if tool is not None and isinstance(tool, ExecutionTool):
+        # Structural guard (block-4b review): the execution branch has no write-
+        # gate check, so a tool claiming BOTH ExecutionTool and WRITE access
+        # would bypass Decision K's gate if routed there. No legal WS1 tool has
+        # that shape — a sandbox execution is access_mode "execute" with network
+        # "none" (invariant 4) — so refuse it outright rather than route it.
+        if tool.access_mode is AccessMode.WRITE:
+            return _Dispatched(
+                {
+                    "error": f"tool {tool.name!r} claims both execution and "
+                    "write access; refused"
+                },
+                ref=None,
+                is_execution=True,
+            )
         return _run_execution_tool(
             tool=tool,
             tool_use=tool_use,
@@ -287,10 +314,31 @@ def _run_tool(
 ) -> _Dispatched:
     """Run one read/tool call, record it in the trace, return its observation.
 
-    Never raises: a tool error (unknown tool, exception, or an error result) is
-    captured as the observation and recorded with ``result_status="error"`` so
-    the model can read it and adjust.
+    Never raises for a tool failure: a tool error (unknown tool, exception, or
+    an error result) is captured as the observation and recorded with
+    ``result_status="error"`` so the model can read it and adjust. The one
+    deliberate exception: ``builder.record_action`` (like
+    ``record_execution_event``) stays LOUD if a buggy tool RETURNS a
+    structurally invariant-violating record — masking that would hide a real
+    breach (see the comment above the ActionTool branch).
+
+    A write tool (``access_mode`` WRITE) is refused before it runs when the write
+    gate is closed (Decision K): no external write happens, and nothing is
+    recorded (a write tool_call with the gate closed is itself forbidden) — the
+    model just sees an error. The gate is opened only by the lead post plan-
+    approval, so this is the loop-level defence behind that guarantee.
     """
+    if (
+        tool is not None
+        and tool.access_mode is AccessMode.WRITE
+        and not builder.write_gate_open
+    ):
+        return _Dispatched(
+            {"error": "the write gate is closed; no write was performed"},
+            ref=None,
+            is_execution=False,
+        )
+
     ref = builder.next_tool_ref()
     at = now_iso()
     # pre-call snapshot: what the model actually asked for, captured before the
@@ -371,6 +419,29 @@ def _run_tool(
             logger.exception("describe_access raised for tool %s", tool.name)
             access = _fallback_external_access(at)
         builder.record_external_data_access(access)
+    # A write tool emits an ActionTaken in addition to the ToolCall, linked by the
+    # ToolCall's ref (the canonical record of what WS1 changed outside itself,
+    # Decision K). record_action is left LOUD on a malformed action (mirroring
+    # record_execution_event) — only describe_action raising falls back, so the
+    # never-raises contract holds without masking a real invariant breach. We are
+    # here only with the gate open (the write tool_call recorded above requires
+    # it), so record_action will not raise on the gate.
+    if status == "success" and isinstance(tool, ActionTool):
+        try:
+            action = tool.describe_action(
+                params=params,
+                result=observation,
+                at=at,
+                tool_call_ref=ref,
+                invoked_by_agent=agent,
+                step_id=step_id,
+            )
+        except Exception:
+            logger.exception("describe_action raised for tool %s", tool.name)
+            action = _fallback_action(
+                at=at, agent=agent, step_id=step_id, tool_call_ref=ref
+            )
+        builder.record_action(action)
     return _Dispatched(observation, ref, is_execution=False)
 
 
@@ -494,4 +565,31 @@ def _fallback_external_access(at: str) -> ExternalDataAccess:
         records_accessed=0,
         data_classification="unknown",
         at=at,
+    )
+
+
+def _fallback_action(
+    *, at: str, agent: str, step_id: int | None, tool_call_ref: str
+) -> ActionTaken:
+    """A minimal action record for when ``describe_action`` raises.
+
+    The tool's ``call`` already succeeded (this runs only on ``status=="success"``)
+    so the external write DID happen — only the description failed. ``result_status``
+    is therefore ``success`` and ``reversible`` is ``False`` (assume the worst-case
+    blast radius when the tool that knew couldn't report it). Built invariant-clean
+    (``access_mode="write"``, linked to its ToolCall) so recording never raises.
+    """
+    return ActionTaken(
+        system="unknown",
+        operation="unknown",
+        target="unknown",
+        result_status="success",
+        result_ref=None,
+        error=None,
+        invoked_by_agent=agent,
+        step_id=step_id,
+        at=at,
+        reversible=False,
+        access_mode="write",
+        tool_call_ref=tool_call_ref,
     )

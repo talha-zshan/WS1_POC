@@ -1,8 +1,19 @@
 # WS1 Tests Registry
 
 > Canonical list of every test in the WS1 suite, built from the actual test
-> files. 233 tests, 98% coverage. Updated when tests are added, deleted, or
-> change what behaviour they verify.
+> files. Updated when tests are added, deleted, or change what behaviour they
+> verify.
+>
+> **Coverage note (2026-07-03):** the verified current suite total is 349 unit
+> tests (5 deselected without Docker/a PAT) + 5 integration tests, 96%
+> coverage (confirmed by block 4b's test run). The per-file tables below are
+> NOT all current with that total: blocks 4a, 4-seam, 4-loop, and 4c (Phase 4)
+> added tests to `tests/unit/tracing/test_trace.py`, `tests/unit/tools/test_sandbox.py`,
+> and `tests/unit/strategies/test_react_loop.py` (loop-refactor tests) that
+> were not catalogued here at build time. Block 4b's own new tests ARE fully
+> catalogued below. Treat file sections not touched since Phase 3 as
+> potentially incomplete until a dedicated Phase-4 backfill pass reconciles
+> them against the actual test files.
 
 ---
 
@@ -313,6 +324,39 @@ Shared fixtures only (no tests). Provides:
 
 ---
 
+## tests/unit/strategies/test_react_loop.py
+
+19 tests. Module under test: `chatbot.strategies.react.loop` (`run_react_loop` /
+`LoopResult`), exercised directly rather than through `ReactStrategy` — this
+file pins the contract the deep agent's tool-capable specialists (block 4d)
+will rely on. Block 4-loop built the first 15 tests (loop reuse: builder-owned
+refs, `LoopResult`, `step_id`, the `ExecutionTool` branch); block 4b added the
+final 4 (the gated write seam).
+
+| Test name | What it checks | Type | Notes |
+|-----------|---------------|------|-------|
+| `test_a_sandbox_tool_satisfies_the_execution_tool_protocol` | A fake sandbox tool matches `isinstance(tool, ExecutionTool)`; a plain read tool does not. | unit | |
+| `test_loop_returns_loopresult_with_text_outcome_and_llm_refs` | A no-tool answer returns a `LoopResult` with `text`, `outcome="completed"`, and one `llm_call_ref`. | unit | |
+| `test_llm_refs_are_collected_across_every_turn` | A tool-then-answer run collects `llm_call_refs` for every turn and the tool's `tool_call_refs`. | unit | |
+| `test_tool_refs_are_builder_owned_and_collision_free` | Tool refs continue the `TraceBuilder`'s own sequence (e.g. `tool-2` after a prior `tool-1`) instead of restarting at `tool-1` — no collision when specialists share one trace. | unit | |
+| `test_step_id_is_threaded_into_recorded_tool_calls` | A `step_id` passed into the loop appears on the recorded `ToolCall`. | unit | |
+| `test_react_default_step_id_is_none` | React's default call (no `step_id`) records `step_id=None` on the `ToolCall`. | unit | |
+| `test_execution_tool_records_an_execution_event_not_a_tool_call` | An `ExecutionTool` call is recorded as an `ExecutionEvent` (not a `ToolCall`); `step_id`, `iteration`, `command`, `outcome`, `output_ref`, and `access_mode="execute"` are all set correctly. | unit | Invariant 4 |
+| `test_execution_tool_failure_is_recorded_as_could_run_with_failures` | A sandbox run with a non-zero exit code records `outcome="completed_with_failures"` (ran, reported a failure — still a step success per PRD §8.2). | unit | PRD §8.2 |
+| `test_a_raising_sandbox_tool_is_captured_not_propagated` | An `ExecutionTool` whose `call()` raises is captured as an observation, not propagated; the event's `outcome="could_not_run"` (a genuine step failure — the sandbox never ran). | unit | PRD §8.2 |
+| `test_a_raising_describe_access_falls_back_without_crashing` | A read tool whose `describe_access` raises still gets its `ToolCall` recorded; a fallback `ExternalDataAccess` (`system="unknown"`) stands in instead of crashing the loop. | unit | |
+| `test_a_raising_describe_execution_falls_back_without_crashing` | A sandbox tool whose `describe_execution` raises produces a fallback `could_not_run` `ExecutionEvent`, still invariant-4 clean, instead of crashing the loop. | unit | |
+| `test_one_turn_with_a_read_tool_and_a_sandbox_tool_splits_refs` | One LLM turn requesting both a read tool and a sandbox tool records one `ToolCall` and one `ExecutionEvent` with correctly split refs. | unit | |
+| `test_outcome_is_step_limit_when_the_cap_stops_the_loop` | A model that requests tools forever is stopped at `step_limit`; `outcome="step_limit"` with a non-empty explanatory response. | unit | PRD §9.3 |
+| `test_outcome_is_capacity_on_max_tokens` | A `stop_reason="max_tokens"` turn yields `outcome="capacity"` with "limit" in the response text. | unit | |
+| `test_outcome_is_incomplete_on_an_empty_terminal_answer` | An empty terminal answer yields `outcome="incomplete"` with a non-empty fallback response (never an empty string to the user). | unit | |
+| `test_write_tool_records_a_tool_call_and_a_linked_action_when_gate_open` | With `builder.open_write_gate()` called, a `WRITE` `ActionTool` call records a `ToolCall` (`access_mode="write"`) and a linked `ActionTaken` whose `tool_call_ref` points at it. | unit | Decision K |
+| `test_write_tool_is_refused_when_gate_closed_with_no_side_effect` | With the gate closed (default), a `WRITE` tool call is refused: no `ToolCall`, no `ActionTaken`, no ref enters the `LoopResult`; the loop still completes off the refusal observation. | unit | Decision K |
+| `test_describe_action_raising_falls_back_without_crashing_the_loop` | A write tool whose `describe_action` raises still gets its `ToolCall` recorded; a fallback `ActionTaken` (`system="unknown"`) stands in rather than crashing the loop. | unit | |
+| `test_a_tool_claiming_both_execution_and_write_is_refused` | A structurally illegal tool (satisfies `ExecutionTool` AND declares `access_mode=WRITE`) is refused outright, even with the gate open — closes a shape that could otherwise bypass Decision K's gate via the execution branch (which has no gate check). | unit | Decision K, Invariant 4, python-reviewer/security finding |
+
+---
+
 ## tests/unit/tools/test_skill_tool.py
 
 10 tests. Module under test: `chatbot.tools.skill_tool` (Phase 3 — new file)
@@ -329,6 +373,78 @@ Shared fixtures only (no tests). Provides:
 | `test_call_reads_user_skills_fresh_each_time` | A change to the backing store between calls is reflected without re-creating the SkillTool (no internal caching). | unit | Decision E |
 | `test_call_rejects_a_non_string_name` | Passing a non-string `name` (e.g. 7) returns an error containing "string". | unit | |
 | `test_preview_truncates_a_long_first_line_at_the_limit` | A first line longer than `_PREVIEW_MAX_CHARS` is truncated with "..." in the preview. | unit | |
+
+---
+
+## tests/unit/tools/test_mcp_client.py
+
+18 tests. Module under test: `chatbot.tools.mcp_client` (block 4b — new file)
+
+WS1's own stdio/JSON-RPC 2.0 MCP client (Decision K.1 option-b). Client units
+run over a fake transport (no subprocess); `StdioTransport` robustness units
+run over trivial real local subprocesses (`bash`/`sleep`) — offline, no Docker.
+
+| Test name | What it checks | Type | Notes |
+|-----------|---------------|------|-------|
+| `test_initialize_performs_the_handshake_and_records_server_version` | `initialize()` sends `initialize`, then an id-less `notifications/initialized`, and records `server_version` from the response. | unit | Decision K.1 |
+| `test_initialize_is_idempotent` | Calling `initialize()` twice sends only one `initialize` request. | unit | |
+| `test_call_tool_auto_initializes_then_sends_tools_call` | `call_tool` auto-initialises before the first `tools/call` if not already handshaken. | unit | |
+| `test_call_tool_assigns_unique_increasing_ids` | Successive `call_tool` calls use distinct JSON-RPC ids. | unit | |
+| `test_call_tool_skips_a_notification_and_matches_by_id` | A no-id notification arriving before the real response is skipped; the response is matched by id. | unit | |
+| `test_call_tool_raises_mcp_error_on_jsonrpc_error` | A JSON-RPC error response raises `McpError` with the server's message. | unit | |
+| `test_request_gives_up_after_too_many_unmatched_messages` | A server streaming endless notifications trips the unmatched-message cap (100) and raises `McpError` rather than spinning forever. | unit | Security/DoS, python-reviewer finding |
+| `test_close_closes_the_transport` | `close()` closes the underlying transport. | unit | |
+| `test_close_resets_the_handshake_so_reuse_rehandshakes` | After `close()`, `server_version` is cleared and the next `call_tool` re-initialises (a respawned transport needs a fresh handshake). | unit | |
+| `test_client_is_a_context_manager_that_closes_on_exit` | `McpClient` used as a context manager closes the transport on exit. | unit | |
+| `test_extract_text_content_concatenates_text_blocks` | `extract_text_content` concatenates `text`-type content blocks, ignoring non-text blocks (e.g. `image`). | unit | |
+| `test_extract_text_content_is_empty_for_missing_or_bad_content` | Missing, non-list, or non-string-text content all yield `""` rather than raising. | unit | |
+| `test_receive_times_out_when_the_server_never_responds` | `StdioTransport.receive()` raises `McpError` after `read_timeout_s` if the process writes nothing. | unit | python-reviewer HIGH fix |
+| `test_receive_surfaces_stderr_when_the_server_dies` | When the subprocess dies, its captured stderr tail appears in the raised `McpError`. | unit | |
+| `test_receive_rejects_an_oversized_line` | A line exceeding `max_line_chars` with no newline raises `McpError` ("oversized") instead of buffering unboundedly. | unit | Security/DoS |
+| `test_receive_rejects_invalid_json` | A non-JSON line raises `McpError` ("invalid JSON"). | unit | |
+| `test_send_raises_mcp_error_when_the_server_is_gone` | Writing to a dead subprocess's stdin raises `McpError` ("could not write") instead of an unhandled `BrokenPipeError`. | unit | |
+| `test_close_kills_a_process_that_ignores_terminate` | `close()` on a subprocess that traps `SIGTERM` escalates to `SIGKILL` after `stop_timeout_s` rather than leaving it orphaned. | unit | python-reviewer HIGH fix |
+
+---
+
+## tests/unit/tools/test_github_read_tool.py
+
+8 tests. Module under test: `chatbot.tools.github_read_tool` (block 4b — new file)
+
+`GitHubReadTool` — a READ `ExternalDataTool` over WS1's MCP client, wrapping the
+github-mcp-server's `get_file_contents`. Driven over a real `McpClient` with a
+fake transport (no subprocess, no network).
+
+| Test name | What it checks | Type | Notes |
+|-----------|---------------|------|-------|
+| `test_is_a_read_external_data_tool` | The tool satisfies `ExternalDataTool`, `access_mode` is `AccessMode.READ`, `tool_type` is "mcp", `source` is "github". | unit | |
+| `test_input_schema_requires_owner_repo_path` | The JSON schema requires `owner`, `repo`, and `path`. | unit | |
+| `test_call_invokes_get_file_contents_and_returns_text` | `call` sends a `get_file_contents` `tools/call` with the right arguments and returns the file's text content. | unit | |
+| `test_call_forwards_optional_ref` | An optional `ref` (branch/commit) param is forwarded to the MCP call. | unit | |
+| `test_call_validates_required_params_without_calling_the_server` | A missing required param (`path`) returns an error without making a `tools/call`. | unit | |
+| `test_call_maps_an_mcp_tool_error_to_a_correctable_error` | An MCP-level tool error (`isError: True`) is mapped to a `{"error": ...}` result the caller can act on. | unit | |
+| `test_describe_access_records_a_read_of_one_target` | `describe_access` returns an `ExternalDataAccess` with `system="github"`, `access_mode="read"`, `records_accessed=1`, and a scope naming the repo and path. | unit | |
+
+---
+
+## tests/unit/tools/test_github_write_tool.py
+
+7 tests. Module under test: `chatbot.tools.github_write_tool` (block 4b — new file)
+
+`GitHubWriteTool` — a WRITE `ActionTool` over WS1's MCP client, wrapping the
+github-mcp-server's `create_issue`. Covers the tool in isolation (identity,
+validation, call shaping, the `ActionTaken` it builds); loop-level write-gate
+enforcement is covered in `test_react_loop.py`, where the gate lives.
+
+| Test name | What it checks | Type | Notes |
+|-----------|---------------|------|-------|
+| `test_is_a_write_action_tool` | The tool satisfies `ActionTool`, `access_mode` is `AccessMode.WRITE`, `tool_type` is "mcp", `source` is "github". | unit | Decision K |
+| `test_input_schema_requires_owner_repo_title` | The JSON schema requires `owner`, `repo`, and `title`. | unit | |
+| `test_call_invokes_create_issue` | `call` sends a `create_issue` `tools/call` with the right arguments. | unit | |
+| `test_call_validates_title_without_calling_the_server` | A missing `title` returns an error without making a `tools/call`. | unit | |
+| `test_call_maps_mcp_error_to_correctable_error` | An MCP-level tool error is mapped to a `{"error": ...}` result. | unit | |
+| `test_describe_action_records_a_reversible_write_linked_to_its_tool_call` | `describe_action` returns an `ActionTaken` with `system="github"`, `operation="create_issue"`, `target="owner/repo"`, `access_mode="write"`, `result_status="success"`, `reversible=True`, and the passed-through `tool_call_ref`/`invoked_by_agent`/`step_id`. | unit | Decision K |
+| `test_describe_action_marks_a_failed_write_as_error` | A result containing `"error"` produces an `ActionTaken` with `result_status="error"` and the error message carried through. | unit | |
 
 ---
 
@@ -478,7 +594,10 @@ Shared fixtures only (no tests). Provides:
 
 ## tests/unit/tracing/test_trace.py
 
-38 tests. Module under test: `chatbot.tracing.trace`
+40+ tests catalogued below (file total as of block 4b: 58 — blocks 4a's
+write-gate, `record_action`, execution-event-guard, and ref-counter tests are
+not yet catalogued here; pending a Phase-4 backfill pass). Module under test:
+`chatbot.tracing.trace`
 
 | Test name | What it checks | Type | Notes |
 |-----------|---------------|------|-------|
@@ -492,7 +611,7 @@ Shared fixtures only (no tests). Provides:
 | `test_finalise_stamps_integrity_hash` | The finalised trace has an integrity block with sha256 algorithm and a valid hash. | unit | |
 | `test_integrity_hash_excludes_the_integrity_block_itself` | Two traces differing only in `written_at` share the same `trace_hash`. | unit | |
 | `test_finalise_detects_tampering_via_changed_content` | Different input text produces a different `trace_hash`. | unit | |
-| `test_actions_taken_is_always_empty_after_finalise` | There is no `add_action` method; `actions_taken` is always `[]`. | unit | WS1 boundary, Invariant 2 |
+| `test_actions_taken_is_empty_without_opening_the_write_gate` | Without opening the write gate, `actions_taken` is still `[]` on finalise — Decision K reframed the old "always empty" invariant as tier-scoped: fast/react never open the gate, so the read-only proof still holds for them by construction. Renamed at block 4a from `test_actions_taken_is_always_empty_after_finalise` (which asserted there was no write path at all — no longer true after Decision K). | unit | WS1 boundary, Invariant 2, Decision K |
 | `test_recorded_blocks_appear_in_the_finalised_trace` | Setting routing, validation, and outcome via the builder surfaces them in the finalised Trace. | unit | |
 | `test_environment_defaults_to_current_ws1_version` | The default environment block has the current `WS1_VERSION`. | unit | |
 | `test_finalised_trace_round_trips_through_to_dict` | `finalise().to_dict()` returns a dict whose `trace_id` and integrity hash match the Trace object. | unit | |
@@ -520,6 +639,23 @@ Shared fixtures only (no tests). Provides:
 | `test_record_tool_call_accepts_execute_and_generate_access_modes` | `access_mode=="execute"` and `access_mode=="generate"` are both accepted. | unit | 3c |
 | `test_record_external_data_access_rejects_write` | `record_external_data_access` raises ValueError when `access_mode=="write"`. | unit | D4 partial, 3c |
 | `test_record_external_data_access_accepts_read` | `access_mode=="read"` is accepted and the access is recorded. | unit | 3c |
+| `test_validate_cross_refs_flags_a_dangling_action_tool_call_ref` | `validate_cross_refs()` flags an `ActionTaken.tool_call_ref` that does not resolve to any recorded `ToolCall`. | unit | block 4b, Decision K |
+| `test_validate_cross_refs_accepts_a_linked_or_toolless_action` | `validate_cross_refs()` accepts an `ActionTaken` whose `tool_call_ref` resolves to a real `ToolCall`, and one whose `tool_call_ref` is `None` (a legal future lead-direct write with no tool call). | unit | block 4b, Decision K |
+
+---
+
+## tests/integration/test_github_mcp_integration.py
+
+1 test. Type: integration. (block 4b — new file)
+
+Marked `integration`, skipped unless Docker is running AND
+`GITHUB_PERSONAL_ACCESS_TOKEN` is set — the default suite stays offline. READ-ONLY
+(never creates an issue; the write tool's live exercise belongs to the flagship
+journey against an approved target repo, D12). PASSED live at build time.
+
+| Test name | What it checks | Type | Notes |
+|-----------|---------------|------|-------|
+| `test_real_github_read_of_a_public_file` | `build_github_mcp_client()` + `GitHubReadTool` read `octocat/Hello-World`'s `README` through the real, locally-spawned `github-mcp-server`: the handshake completes as a side effect of the first call (`server_version` goes from `None` to set), and non-empty file content is returned with no `error` key. | integration | Decision K.1 |
 
 ---
 
@@ -581,20 +717,27 @@ Shared fixtures only (no tests). Provides:
 | Skills -- Ingest | test_ingest.py | 15 | Write-path copies + validates, read-path unchanged, update-in-place, traversal + empty id rejected, name-containment guard; remove_user_skill write-path/read-path separation + unsafe name rejection |
 | Strategies -- Fast | test_fast.py | 7 | Real LLM call, llm_call + cost recording, skills populated in 2b, price-by-resolver-id, composed system prompt + hash |
 | Strategies -- React | test_react.py | 14 | ReAct loop (reason→act→observe), tool recording, external_data_access, hard step cap (real counter), partial answer on cap, multi-tool batching, skill tool on-demand (D10), error observations, capacity error |
+| Strategies -- React loop (reuse) | test_react_loop.py | 19 | Builder-owned tool/exec refs (collision-free across specialists), LoopResult contract, step_id threading, ExecutionTool branch + PRD §8.2 outcome classification, gated write seam (Decision K): refuse-on-closed-gate, linked ActionTaken on success, describe_action-raise fallback, execution+write dual-claim refused |
 | Tools -- SkillTool | test_skill_tool.py | 10 | On-demand user-skill listing + body fetch, fresh read per call (Decision E), schema optional name, type validation |
 | Tools -- JiraStub | test_jira_stub.py | 4 | Canned read tool, schema requires jql, stable issue shape |
+| Tools -- MCP client | test_mcp_client.py | 18 | Decision K.1 stdio/JSON-RPC client: handshake, auto-init, id-matching, notification-skip cap, StdioTransport robustness (timeout, oversized line, invalid JSON, dead server, kill-on-teardown) |
+| Tools -- GitHub read | test_github_read_tool.py | 7 | READ ExternalDataTool over get_file_contents; schema, validation, MCP-error mapping, describe_access |
+| Tools -- GitHub write | test_github_write_tool.py | 7 | WRITE ActionTool over create_issue; schema, validation, MCP-error mapping, describe_action (Decision K) |
 | Tracing -- Hashing | test_hashing.py | 7 | SHA-256 determinism, key-order independence |
 | Tracing -- Schema | test_schema.py | 6 | Frozen dataclass, schema-order keys, explicit nulls |
 | Tracing -- Store | test_store.py (tracing) | 7 | Write-once, blob persistence, path traversal defence |
-| Tracing -- Builder | test_trace.py | 38 | Integrity hash, actions_taken boundary, full recording surface, D3 convenience method, add_cost accumulation (D6), write-guard (D4 partial, access_mode=="write" raises) |
+| Tracing -- Builder | test_trace.py | 40+ (58 actual — see file section) | Integrity hash, actions_taken tier-scoped boundary (Decision K), full recording surface, D3 convenience method, add_cost accumulation (D6), write-guard (D4 partial, access_mode=="write" raises unless gate open), cross-ref validation for linked ActionTaken (block 4b) |
 | Validation -- Input | test_input.py | 5 | Well-formed check, size cap, no type gate |
 | Validation -- Route | test_route.py | 3 | Attachment+fast halts, attachment+react passes (PRD 12.1, PRD 13) |
 | E2E -- Spine | test_spine.py | 2 | Full pipeline acceptance, WS1 boundary invariant, Phase 2 llm_call + cost + skills; Phase 3 two-model cost breakdown |
 | E2E -- React Journey | test_react_journey.py | 1 | Full react acceptance: classifier routes, loop runs tool, trace complete, D10 user_skills empty, D6 two-model cost, actions_taken == [] |
-| **Total** | **29 files** | **233 tests** | |
+| Integration -- GitHub MCP | test_github_mcp_integration.py | 1 | Live, read-only smoke test against the real github-mcp-server (Decision K.1); skipped unless Docker + PAT present |
+| **Total catalogued below** | **35 files** | **287+ rows** | See the coverage note at the top of this document — the verified actual suite total is 349 unit + 5 integration tests; the gap is the block 4a/4-seam/4-loop(pre-4b)/4c tests not yet backfilled into this registry. |
 
 ---
 
 ## Directories with no tests yet
 
-- `tests/integration/` -- empty; integration tests will land in later phases.
+None currently. `tests/integration/` now holds live tests (block 4b's
+`test_github_mcp_integration.py`, plus block 4c's Docker sandbox integration
+tests) — all Docker/credential-gated and skipped by default.

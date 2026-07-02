@@ -11,24 +11,29 @@
 
 ```
 PHASE:          4 — Deep agent core
-STATUS:         IN_PROGRESS (blocks 4a + 4-seam + 4-loop + 4c BUILT + reviewed + green; 311 tests)
-WORKING ON:     block 4b (GitHub MCP tools: mcp_client.py option-(b) +
-                github_read_tool + github_write_tool recording ActionTaken;
-                Jira stub retained; +security-reviewer)
-NEXT STEP:      build block 4b under TDD -> python-reviewer + ws1-invariants
-                + security-reviewer -> commit
+STATUS:         IN_PROGRESS (blocks 4a + 4-seam + 4-loop + 4c + 4b BUILT + reviewed + green; 349 unit + 5 integration tests)
+WORKING ON:     block 4d (tool-capable specialists: agents/base.py on the
+                shared react/loop.py + researcher/writer/reviewer,
+                claude-sonnet-4-6)
+NEXT STEP:      build block 4d under TDD -> python-reviewer + ws1-invariants
+                + trace-builder -> commit
 BLOCKED ON:     nothing
 NOTE:           TRACE_SCHEMA.md frozen amendment (Decisions P4-B + K) APPLIED
                 atomically at block 4a. Schema file is now up to date.
-                4c BUILT + reviewed + green (311 tests): DockerSandbox
-                implements ExecutionTool — Docker --network none, resource
-                caps, PRD §8.2 outcome classification (ran+failed = step
-                success; could-not-run = step failure), invariant-4 enforced
-                three ways; sandbox/Dockerfile premade image. Stub lead still
-                makes no LLM calls + never opens write gate; llm_calls==[] and
-                actions_taken==[] for all deep requests until block 4e.
-                Build order: 4a, 4-seam, 4-loop, 4c done; 4b, 4d, 4e, flagship
-                remain.
+                4b BUILT + reviewed + green: WS1's own stdio/JSON-RPC MCP
+                client (mcp_client.py, Decision K.1 option-b) spawns a
+                digest-pinned github-mcp-server container; GitHubReadTool
+                (ExternalDataTool) + GitHubWriteTool (ActionTool, gated by
+                the write seam in react/loop.py's _run_tool — refuses a
+                WRITE tool when the plan's write gate is closed, records a
+                linked ActionTaken on success). 349 unit + 5 live integration
+                tests, ruff+mypy strict clean, security-reviewed (PAT never
+                on argv/logged/traced; image pinned by digest).
+                Stub lead still makes no LLM calls + never opens the write
+                gate; llm_calls==[] and actions_taken==[] for all deep
+                requests until block 4e.
+                Build order: 4a, 4-seam, 4-loop, 4c, 4b done; 4d, 4e,
+                flagship remain.
 PHASE DETAIL:   → read PHASE_PLAN.md § "Phase 4 — Deep agent core"
 ```
 
@@ -90,14 +95,18 @@ is settled; this doc describes it.
 ```
 raw SDK only             no LangChain or agent framework (PRD §3.6)
 freeze trace schema      before writing any strategy code (build step 1)
-actions_taken = []       always empty in WS1 — there is an acceptance test
-                         (REVISED by Decision K — deep agent under an approved
-                         plan now populates actions_taken; still [] for fast/react
-                         and enforced in code until block 4b)
+actions_taken = []       always empty for fast/react — there is an acceptance
+                         test (REVISED by Decision K — deep agent under an
+                         approved plan now populates actions_taken via a
+                         linked ActionTaken record; the gate + GitHub write
+                         tool landed at block 4b; the stub lead still never
+                         opens the gate, so actions_taken stays [] in
+                         practice until block 4e wires real planning)
 access_mode read-only    fast/react strategies never write; deep agent writes are
                          gated by plan-confirm (Decision K); the
-                         access_mode=="write" guard is not removed — it is
-                         flipped from forbid to gate at block 4b
+                         access_mode=="write" guard is not removed — it was
+                         flipped from forbid to gate at block 4a and is
+                         exercised end-to-end by block 4b's GitHubWriteTool
 source-agnostic store    store.get_user_skills(user_id) — never hardcode
                          a repo path (PRD §11.2)
 hard cap in CODE         fix-and-verify cap is a real counter, not a prompt

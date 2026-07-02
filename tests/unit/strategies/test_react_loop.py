@@ -22,6 +22,7 @@ from chatbot.strategies.react.loop import LoopResult, run_react_loop
 from chatbot.tools.interface import AccessMode, ExecutionTool
 from chatbot.tracing.hashing import hash_text
 from chatbot.tracing.schema import (
+    ActionTaken,
     ExecutionEvent,
     ExternalDataAccess,
     ResourceLimits,
@@ -446,3 +447,152 @@ def test_outcome_is_incomplete_on_an_empty_terminal_answer() -> None:
 
     assert result.outcome == "incomplete"
     assert result.text  # never an empty string to the user
+
+
+# --- gated write seam (block 4b) ---------------------------------------------
+
+
+class _WriteTool:
+    """A fake ActionTool: a gated WRITE that records an ActionTaken."""
+
+    name = "do_write"
+    description = "writes something to an external system"
+    tool_type = "mcp"
+    source = "test"
+    access_mode = AccessMode.WRITE
+    input_schema: dict[str, Any] = {"type": "object", "properties": {}, "required": []}
+
+    def call(self, params: dict[str, Any]) -> dict[str, Any]:
+        return {"ok": True}
+
+    def describe_action(
+        self,
+        *,
+        params: dict[str, Any],
+        result: dict[str, Any],
+        at: str,
+        tool_call_ref: str,
+        invoked_by_agent: str,
+        step_id: int | None,
+    ) -> ActionTaken:
+        return ActionTaken(
+            system="test",
+            operation="write_thing",
+            target="t",
+            result_status="success",
+            result_ref=None,
+            error=None,
+            invoked_by_agent=invoked_by_agent,
+            step_id=step_id,
+            at=at,
+            reversible=True,
+            access_mode="write",
+            tool_call_ref=tool_call_ref,
+        )
+
+
+class _RaisingWriteTool(_WriteTool):
+    name = "raise_write"
+
+    def describe_action(self, **_kwargs: Any) -> ActionTaken:
+        raise RuntimeError("describe_action boom")
+
+
+def _write_turns() -> list[LLMToolResult]:
+    return [
+        _turn(
+            tool_uses=(ToolUseBlock(id="t1", name="do_write", input={}),),
+            stop_reason="tool_use",
+        ),
+        _turn(text="done"),
+    ]
+
+
+def test_write_tool_records_a_tool_call_and_a_linked_action_when_gate_open() -> None:
+    builder = make_trace_builder()
+    builder.open_write_gate()
+
+    result = _run(FakeLLMClient(tool_turns=_write_turns()), builder, (_WriteTool(),))
+
+    assert result.tool_call_refs == ("tool-1",)
+    trace = builder.finalise()
+    assert len(trace.tool_calls) == 1
+    assert trace.tool_calls[0].access_mode == "write"
+    assert len(trace.actions_taken) == 1
+    # the action links back to the tool_call that performed the write
+    assert trace.actions_taken[0].tool_call_ref == "tool-1"
+    assert trace.actions_taken[0].system == "test"
+
+
+def test_write_tool_is_refused_when_gate_closed_with_no_side_effect() -> None:
+    builder = make_trace_builder()  # gate closed by default
+
+    result = _run(FakeLLMClient(tool_turns=_write_turns()), builder, (_WriteTool(),))
+
+    # refused before running: no ref enters the LoopResult, nothing recorded
+    assert result.tool_call_refs == ()
+    trace = builder.finalise()
+    assert trace.tool_calls == ()
+    assert trace.actions_taken == ()
+    # the model still completes the turn off the refusal observation
+    assert result.outcome == "completed"
+
+
+def test_describe_action_raising_falls_back_without_crashing_the_loop() -> None:
+    builder = make_trace_builder()
+    builder.open_write_gate()
+
+    turns = [
+        _turn(
+            tool_uses=(ToolUseBlock(id="t1", name="raise_write", input={}),),
+            stop_reason="tool_use",
+        ),
+        _turn(text="done"),
+    ]
+    result = _run(FakeLLMClient(tool_turns=turns), builder, (_RaisingWriteTool(),))
+
+    assert result.outcome == "completed"
+    trace = builder.finalise()
+    # the write tool_call is still recorded; the action falls back to "unknown"
+    assert len(trace.tool_calls) == 1
+    assert len(trace.actions_taken) == 1
+    assert trace.actions_taken[0].system == "unknown"
+    assert trace.actions_taken[0].tool_call_ref == "tool-1"
+
+
+class _ExecutionWriteTool(_SandboxTool):
+    """An illegal shape: claims BOTH ExecutionTool and WRITE access."""
+
+    name = "exec_write"
+    access_mode = AccessMode.WRITE
+
+    def call(self, params: dict[str, Any]) -> dict[str, Any]:
+        raise AssertionError("refused tool must never be called")
+
+
+def test_a_tool_claiming_both_execution_and_write_is_refused() -> None:
+    # Structural guard: the execution branch has no write-gate check, so a tool
+    # satisfying ExecutionTool with access_mode WRITE could bypass Decision K's
+    # gate if routed there. It is refused outright — even with the gate OPEN,
+    # because no legal WS1 tool has that shape (invariant 4: an execution is
+    # access_mode "execute", network "none").
+    builder = make_trace_builder()
+    builder.open_write_gate()
+
+    turns = [
+        _turn(
+            tool_uses=(ToolUseBlock(id="t1", name="exec_write", input={}),),
+            stop_reason="tool_use",
+        ),
+        _turn(text="done"),
+    ]
+    result = _run(FakeLLMClient(tool_turns=turns), builder, (_ExecutionWriteTool(),))
+
+    # nothing recorded, nothing executed, no ref enters the LoopResult
+    assert result.tool_call_refs == ()
+    assert result.execution_event_refs == ()
+    trace = builder.finalise()
+    assert trace.tool_calls == ()
+    assert trace.execution_events == ()
+    assert trace.actions_taken == ()
+    assert result.outcome == "completed"

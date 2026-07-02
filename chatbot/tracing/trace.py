@@ -451,6 +451,18 @@ class TraceBuilder:
                         f"agent_invocation {inv.agent!r} references "
                         f"missing execution_event {ref!r}"
                     )
+        # an action's link to the tool_call that performed it (Decision K) must
+        # resolve too — the loop builds it correct-by-construction, but a future
+        # direct-record path (the lead writing without a tool) could dangle it.
+        for action in self._actions_taken:
+            if (
+                action.tool_call_ref is not None
+                and action.tool_call_ref not in tool_refs
+            ):
+                problems.append(
+                    f"action_taken {action.system!r}/{action.operation!r} "
+                    f"references missing tool_call {action.tool_call_ref!r}"
+                )
         return tuple(problems)
 
     def record_agent_invocation(self, invocation: AgentInvocation) -> None:

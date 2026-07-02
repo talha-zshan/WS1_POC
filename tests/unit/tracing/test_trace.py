@@ -969,3 +969,28 @@ def test_validate_cross_refs_never_raises_and_does_not_block_finalise() -> None:
     assert problems  # non-empty findings
     trace = builder.finalise()  # finalise still succeeds
     assert trace.integrity is not None
+
+
+def test_validate_cross_refs_flags_a_dangling_action_tool_call_ref() -> None:
+    # An action's link to the tool_call that performed it (Decision K) must
+    # resolve like any other cross-ref; the loop builds it correct-by-
+    # construction but a future direct-record path could dangle it.
+    builder = _start()
+    builder.open_write_gate()
+    builder.record_action(_action(tool_call_ref="tool-99"))
+
+    problems = builder.validate_cross_refs()
+    assert len(problems) == 1
+    assert "tool-99" in problems[0]
+
+
+def test_validate_cross_refs_accepts_a_linked_or_toolless_action() -> None:
+    builder = _start()
+    builder.open_write_gate()
+    tool_ref = builder.next_tool_ref()
+    builder.record_tool_call(dataclasses.replace(_tool_call("write"), ref=tool_ref))
+    builder.record_action(_action(tool_call_ref=tool_ref))
+    # tool_call_ref=None (the lead writing without a tool intermediary) is legal
+    builder.record_action(_action(tool_call_ref=None))
+
+    assert builder.validate_cross_refs() == ()
