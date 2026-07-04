@@ -4,16 +4,18 @@
 > files. Updated when tests are added, deleted, or change what behaviour they
 > verify.
 >
-> **Coverage note (2026-07-03):** the verified current suite total is 349 unit
-> tests (5 deselected without Docker/a PAT) + 5 integration tests, 96%
-> coverage (confirmed by block 4b's test run). The per-file tables below are
-> NOT all current with that total: blocks 4a, 4-seam, 4-loop, and 4c (Phase 4)
-> added tests to `tests/unit/tracing/test_trace.py`, `tests/unit/tools/test_sandbox.py`,
-> and `tests/unit/strategies/test_react_loop.py` (loop-refactor tests) that
-> were not catalogued here at build time. Block 4b's own new tests ARE fully
-> catalogued below. Treat file sections not touched since Phase 3 as
-> potentially incomplete until a dedicated Phase-4 backfill pass reconciles
-> them against the actual test files.
+> **Coverage note (2026-07-05):** the verified current suite total is 364 unit
+> tests + 5 integration tests, ruff + mypy --strict clean (109 files),
+> confirmed by block 4d's test run. Block 4d's own new tests
+> (`tests/unit/strategies/test_specialists.py`, 15 tests) ARE fully
+> catalogued below. The per-file tables below are STILL NOT all current with
+> the 364 total for blocks predating 4b: blocks 4a, 4-seam, 4-loop, and 4c
+> added tests to `tests/unit/tracing/test_trace.py` and
+> `tests/unit/tools/test_sandbox.py` that were not catalogued here at build
+> time (unchanged since the block-4b pass — see the block-4b-and-tests-registry-gap
+> note in agent memory). Treat those two file sections as potentially
+> incomplete until a dedicated Phase-4 backfill pass reconciles them against
+> the actual test files.
 
 ---
 
@@ -354,6 +356,38 @@ final 4 (the gated write seam).
 | `test_write_tool_is_refused_when_gate_closed_with_no_side_effect` | With the gate closed (default), a `WRITE` tool call is refused: no `ToolCall`, no `ActionTaken`, no ref enters the `LoopResult`; the loop still completes off the refusal observation. | unit | Decision K |
 | `test_describe_action_raising_falls_back_without_crashing_the_loop` | A write tool whose `describe_action` raises still gets its `ToolCall` recorded; a fallback `ActionTaken` (`system="unknown"`) stands in rather than crashing the loop. | unit | |
 | `test_a_tool_claiming_both_execution_and_write_is_refused` | A structurally illegal tool (satisfies `ExecutionTool` AND declares `access_mode=WRITE`) is refused outright, even with the gate open — closes a shape that could otherwise bypass Decision K's gate via the execution branch (which has no gate check). | unit | Decision K, Invariant 4, python-reviewer/security finding |
+
+---
+
+## tests/unit/strategies/test_specialists.py
+
+15 tests. Module under test: `chatbot.strategies.deep_agent.agents.base`
+(`Specialist`, `SpecialistResult`, `run_specialist`) + `agents/researcher.py`,
+`agents/writer.py`, `agents/reviewer.py` (block 4d — new file).
+
+A specialist (Decision P4-A) is a scoped ReAct loop over the shared
+`react/loop.py` machinery, not a single-shot call. `run_specialist` resolves
+the model through the agent-override level of `models.yaml` (P4-C: all three
+specialists run claude-sonnet-4-6), runs the loop, and records an
+`AgentInvocation` built straight from the loop's returned ref tuples.
+
+| Test name | What it checks | Type | Notes |
+|-----------|---------------|------|-------|
+| `test_run_specialist_returns_text_and_records_an_agent_invocation` | A no-tool run returns the loop's text with `outcome="completed"`; exactly one `AgentInvocation` is recorded with `agent="researcher"`, the given `purpose`, `outcome="success"` (schema wording), `started_at`/`ended_at` set, and `llm_call_refs` matching the trace's recorded `llm_calls`. | unit | P4-A |
+| `test_run_specialist_resolves_the_model_via_the_agent_override` | The LLM call uses the per-agent override model (`agent:deep_agent.researcher`, sonnet), not the `deep_agent` strategy default (opus); `model_source` on the recorded `llm_call` reflects the agent-level source. | unit | P4-C |
+| `test_run_specialist_sends_the_specialists_system_prompt` | The specialist's own `system_prompt` is passed as the `system` argument to the LLM call. | unit | |
+| `test_run_specialist_threads_step_id_and_collects_tool_refs` | A `step_id` passed into `run_specialist` appears on the recorded `ToolCall` and on the `AgentInvocation`; `tool_call_refs` matches the tool call actually recorded. | unit | |
+| `test_run_specialist_invocation_cross_refs_validate_clean` | After a tool-using specialist run, `builder.validate_cross_refs()` returns no findings — the recorded `AgentInvocation`'s refs are correct-by-construction. | unit | |
+| `test_two_specialists_share_one_trace_without_ref_collisions` | Two specialists run against one shared `TraceBuilder` produce two `AgentInvocation` records whose `tool_call_refs`/`llm_call_refs` are pairwise disjoint (builder-owned refs); `validate_cross_refs()` still clean. | unit | |
+| `test_run_specialist_maps_a_non_completed_outcome_honestly` | When the loop hits its step cap, the `SpecialistResult` and the recorded `AgentInvocation` both report `outcome="step_limit"` — not "success". | unit | |
+| `test_run_specialist_records_an_error_invocation_when_the_llm_raises` | An LLM/client failure propagates (`RuntimeError` re-raised for the pipeline's trace-on-failure handler), but an `AgentInvocation` with `outcome="error"`, a set `ended_at`, and empty `llm_call_refs` is still recorded first — the delegation trail shows the specialist was launched and died. | unit | |
+| `test_build_researcher_returns_a_read_scoped_specialist` | `build_researcher(tools=[...])` returns a `Specialist` named "researcher" carrying exactly the given (READ) tools and a non-empty hand-written system prompt. | unit | P4-A |
+| `test_build_researcher_rejects_a_non_read_tool` | `build_researcher` raises `ValueError` (naming "researcher" and the offending tool) when given a WRITE or EXECUTE-access tool — structural read-scoping, not prompt-level. | unit | |
+| `test_build_writer_is_toolless_and_single_shot` | `build_writer()` returns a `Specialist` with no tools, `step_limit=1`, and a system prompt instructing the `file=` output format (Decision K.1: `code_generator` is the writer's LLM output). | unit | Decision K.1 |
+| `test_extract_files_parses_file_fenced_blocks` | `extract_files` parses multiple fenced blocks tagged `file=<relative-path>` into a `{path: contents}` dict, preserving each block's body verbatim. | unit | |
+| `test_extract_files_ignores_plain_fences_and_handles_no_files` | A fenced code block with no `file=` tag is ignored (not treated as a file); text with no fences at all, or an empty string, yields `{}`. | unit | |
+| `test_extract_files_last_block_wins_for_a_repeated_path` | Two fenced blocks tagged with the same `file=` path: the later block's contents win in the returned dict. | unit | |
+| `test_build_reviewer_is_read_scoped_and_defaults_to_no_tools` | `build_reviewer()` defaults to no tools with a non-empty system prompt; passing READ tools is accepted; a WRITE tool is rejected the same way `build_researcher` rejects one. | unit | |
 
 ---
 
@@ -718,6 +752,7 @@ journey against an approved target repo, D12). PASSED live at build time.
 | Strategies -- Fast | test_fast.py | 7 | Real LLM call, llm_call + cost recording, skills populated in 2b, price-by-resolver-id, composed system prompt + hash |
 | Strategies -- React | test_react.py | 14 | ReAct loop (reason→act→observe), tool recording, external_data_access, hard step cap (real counter), partial answer on cap, multi-tool batching, skill tool on-demand (D10), error observations, capacity error |
 | Strategies -- React loop (reuse) | test_react_loop.py | 19 | Builder-owned tool/exec refs (collision-free across specialists), LoopResult contract, step_id threading, ExecutionTool branch + PRD §8.2 outcome classification, gated write seam (Decision K): refuse-on-closed-gate, linked ActionTaken on success, describe_action-raise fallback, execution+write dual-claim refused |
+| Strategies -- Deep agent specialists | test_specialists.py | 15 | run_specialist records correct-by-construction AgentInvocation from LoopResult refs (P4-A); agent-override model resolution (P4-C); step_id threading; cross-ref-clean; ref-disjoint across two specialists sharing one trace; honest non-completed/error outcomes; researcher/reviewer structural read-scoping; writer toolless single-shot + extract_files parser (Decision K.1) |
 | Tools -- SkillTool | test_skill_tool.py | 10 | On-demand user-skill listing + body fetch, fresh read per call (Decision E), schema optional name, type validation |
 | Tools -- JiraStub | test_jira_stub.py | 4 | Canned read tool, schema requires jql, stable issue shape |
 | Tools -- MCP client | test_mcp_client.py | 18 | Decision K.1 stdio/JSON-RPC client: handshake, auto-init, id-matching, notification-skip cap, StdioTransport robustness (timeout, oversized line, invalid JSON, dead server, kill-on-teardown) |
@@ -732,7 +767,7 @@ journey against an approved target repo, D12). PASSED live at build time.
 | E2E -- Spine | test_spine.py | 2 | Full pipeline acceptance, WS1 boundary invariant, Phase 2 llm_call + cost + skills; Phase 3 two-model cost breakdown |
 | E2E -- React Journey | test_react_journey.py | 1 | Full react acceptance: classifier routes, loop runs tool, trace complete, D10 user_skills empty, D6 two-model cost, actions_taken == [] |
 | Integration -- GitHub MCP | test_github_mcp_integration.py | 1 | Live, read-only smoke test against the real github-mcp-server (Decision K.1); skipped unless Docker + PAT present |
-| **Total catalogued below** | **35 files** | **287+ rows** | See the coverage note at the top of this document — the verified actual suite total is 349 unit + 5 integration tests; the gap is the block 4a/4-seam/4-loop(pre-4b)/4c tests not yet backfilled into this registry. |
+| **Total catalogued below** | **36 files** | **302+ rows** | See the coverage note at the top of this document — the verified actual suite total is 364 unit + 5 integration tests; the remaining gap is `test_trace.py`'s block-4a additions and `test_sandbox.py` (block 4c), not yet backfilled into this registry. |
 
 ---
 

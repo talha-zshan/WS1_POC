@@ -1,11 +1,13 @@
 """Unit tests for cost computation from the versioned pricing table."""
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
 from chatbot.models.pricing import Pricing
 
-_TABLE = {
+_TABLE: dict[str, Any] = {
     "version": "test-v1",
     "models": {
         "m": {"input_per_mtok": 3.0, "output_per_mtok": 15.0},

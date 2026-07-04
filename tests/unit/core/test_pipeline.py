@@ -5,6 +5,7 @@ import json
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 from chatbot.core.conversation import Conversation
 from chatbot.core.conversation_agent import ConversationAgent
@@ -127,8 +128,11 @@ class _NoStrategyRouter:
         )
 
 
-def _trace(root: Path, trace_id: str) -> dict[str, object]:
-    return json.loads((root / "traces" / f"{trace_id}.json").read_text())
+def _trace(root: Path, trace_id: str) -> dict[str, Any]:
+    loaded: dict[str, Any] = json.loads(
+        (root / "traces" / f"{trace_id}.json").read_text()
+    )
+    return loaded
 
 
 def test_happy_path_returns_response_and_marks_conversation_idle(
@@ -159,15 +163,15 @@ def test_fast_request_records_the_classifier_cost(
     )
 
     trace = _trace(root, result.trace_id)
-    cost = trace["cost"]  # type: ignore[index]
-    breakdown = cost["model_breakdown"]  # type: ignore[index]
-    models = {b["model"] for b in breakdown}  # type: ignore[index]
+    cost = trace["cost"]
+    breakdown = cost["model_breakdown"]
+    models = {b["model"] for b in breakdown}
     # both the classifier (Haiku) and the fast strategy (Sonnet) are priced into
     # the one trace — two distinct models, accumulated not overwritten (D6/F4).
     assert HAIKU_MODEL_ID in models  # classifier cost present
     assert _SONNET_MODEL_ID in models  # fast strategy cost present
     assert len(breakdown) == 2
-    assert cost["total_input_tokens"] > 0  # type: ignore[index]
+    assert cost["total_input_tokens"] > 0
 
 
 def test_low_confidence_routes_to_a_clarification_response(
@@ -181,14 +185,14 @@ def test_low_confidence_routes_to_a_clarification_response(
 
     assert "clarify" in result.response.lower() or "say a bit more" in result.response
     trace = _trace(root, result.trace_id)
-    assert trace["routing"]["decision"] == "clarification"  # type: ignore[index]
-    assert trace["routing"]["low_confidence_action"] == "clarify"  # type: ignore[index]
-    assert trace["outcome"]["status"] == "success"  # type: ignore[index]
+    assert trace["routing"]["decision"] == "clarification"
+    assert trace["routing"]["low_confidence_action"] == "clarify"
+    assert trace["outcome"]["status"] == "success"
     # no strategy ran — no strategy LLM call
-    assert trace["llm_calls"] == []  # type: ignore[index]
+    assert trace["llm_calls"] == []
     # only the classifier (Haiku) is priced — no strategy model (F4)
-    breakdown = trace["cost"]["model_breakdown"]  # type: ignore[index]
-    assert {b["model"] for b in breakdown} == {HAIKU_MODEL_ID}  # type: ignore[index]
+    breakdown = trace["cost"]["model_breakdown"]
+    assert {b["model"] for b in breakdown} == {HAIKU_MODEL_ID}
     assert len(breakdown) == 1
     # conversation stays IDLE (no work began)
     conversation = ConversationStore(root / "conversations").get("c-1")
@@ -211,13 +215,13 @@ def test_deep_request_dispatches_to_the_deep_agent_and_pauses(
     )
 
     trace = _trace(root, result.trace_id)
-    assert trace["routing"]["decision"] == "deep"  # type: ignore[index]
+    assert trace["routing"]["decision"] == "deep"
     # the stub reasons by fiat: no strategy LLM call, and it writes nothing
-    assert trace["llm_calls"] == []  # type: ignore[index]
-    assert trace["actions_taken"] == []  # type: ignore[index]
+    assert trace["llm_calls"] == []
+    assert trace["actions_taken"] == []
     # only the classifier (Haiku) is priced — the stub made no model call
-    breakdown = trace["cost"]["model_breakdown"]  # type: ignore[index]
-    assert {b["model"] for b in breakdown} == {HAIKU_MODEL_ID}  # type: ignore[index]
+    breakdown = trace["cost"]["model_breakdown"]
+    assert {b["model"] for b in breakdown} == {HAIKU_MODEL_ID}
     # the conversation is paused with a pending plan to resume next turn
     conversation = ConversationStore(root / "conversations").get("c-1")
     assert conversation is not None
@@ -290,8 +294,8 @@ def test_validation_failure_still_writes_a_trace(
     )
 
     trace = _trace(root, result.trace_id)
-    assert trace["outcome"]["status"] == "failure"  # type: ignore[index]
-    assert trace["validation"][0]["halted"] is True  # type: ignore[index]
+    assert trace["outcome"]["status"] == "failure"
+    assert trace["validation"][0]["halted"] is True
     assert trace["actions_taken"] == []
 
 
@@ -311,14 +315,14 @@ def test_attachment_is_deterministically_routed_to_react(
 
     assert "react handled" in result.response
     trace = _trace(root, result.trace_id)
-    routing = trace["routing"]  # type: ignore[index]
+    routing = trace["routing"]
     assert routing["decision"] == "react"
     assert routing["method"] == "deterministic"
     assert routing["deterministic_override"] == "attachment"
     # the deterministic pre-check skips the classifier entirely
     assert routing["classifier_model"] is None
     assert trace["actions_taken"] == []
-    assert trace["outcome"]["status"] == "success"  # type: ignore[index]
+    assert trace["outcome"]["status"] == "success"
 
 
 def test_route_validation_halts_an_attachment_misrouted_to_fast(
@@ -348,12 +352,12 @@ def test_route_validation_halts_an_attachment_misrouted_to_fast(
 
     assert "couldn't route" in result.response
     trace = _trace(tmp_path, result.trace_id)
-    assert trace["outcome"]["status"] == "failure"  # type: ignore[index]
+    assert trace["outcome"]["status"] == "failure"
     assert any(
-        v["stage"] == "route" and v["halted"] is True  # type: ignore[index]
-        for v in trace["validation"]  # type: ignore[index]
+        v["stage"] == "route" and v["halted"] is True
+        for v in trace["validation"]
     )
-    assert trace["llm_calls"] == []  # type: ignore[index]
+    assert trace["llm_calls"] == []
 
 
 def test_unhandled_strategy_error_still_writes_a_trace_and_resets_idle(
@@ -369,8 +373,8 @@ def test_unhandled_strategy_error_still_writes_a_trace_and_resets_idle(
 
     # Assert — trace on failure (top-level handler), conversation not stuck BUSY
     trace = _trace(root, result.trace_id)
-    assert trace["outcome"]["status"] == "failure"  # type: ignore[index]
-    assert "boom" in str(trace["outcome"]["error"])  # type: ignore[index]
+    assert trace["outcome"]["status"] == "failure"
+    assert "boom" in str(trace["outcome"]["error"])
     assert trace["actions_taken"] == []
     conversation = ConversationStore(root / "conversations").get("c-1")
     assert conversation is not None
@@ -399,8 +403,8 @@ def test_busy_conversation_is_rejected_and_traced(
     # Assert
     assert "still working" in result.response
     trace = _trace(root, result.trace_id)
-    assert trace["routing"]["decision"] == "rejected"  # type: ignore[index]
-    assert trace["outcome"]["status"] == "rejected"  # type: ignore[index]
+    assert trace["routing"]["decision"] == "rejected"
+    assert trace["outcome"]["status"] == "rejected"
 
 
 def test_turn_number_increments_across_turns(
@@ -424,7 +428,7 @@ def test_long_response_summary_is_truncated(
     result = pipeline.process(
         conversation_id="c-1", message="hello", principal=principal
     )
-    summary = _trace(root, result.trace_id)["outcome"]["final_output_summary"]  # type: ignore[index]
+    summary = _trace(root, result.trace_id)["outcome"]["final_output_summary"]
     assert summary.endswith("...")
     assert len(summary) < 500
 
@@ -453,7 +457,7 @@ def test_router_accepting_without_a_strategy_is_handled_gracefully(
 
     # Assert — caught by the top-level handler, trace still written
     trace = _trace(tmp_path, result.trace_id)
-    assert trace["outcome"]["status"] == "failure"  # type: ignore[index]
+    assert trace["outcome"]["status"] == "failure"
     assert trace["actions_taken"] == []
 
 
@@ -497,7 +501,7 @@ def test_build_pipeline_factory_wires_a_working_pipeline(
     # Inject a fake LLM client + a registry over the shipped skills so the
     # factory test stays offline.
     pipeline = build_pipeline(
-        settings,  # type: ignore[arg-type]
+        settings,
         llm_client=FakeLLMClient(),
         skill_registry=build_skill_registry(),
     )

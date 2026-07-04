@@ -25,6 +25,18 @@ class _Tool:
         return "file_reader"
 
     @property
+    def description(self) -> str:
+        return "reads a file"
+
+    @property
+    def tool_type(self) -> str:
+        return "builtin"
+
+    @property
+    def source(self) -> str:
+        return "test"
+
+    @property
     def input_schema(self) -> dict[str, Any]:
         return {"type": "object"}
 

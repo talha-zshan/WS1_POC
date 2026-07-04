@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from chatbot.tracing.schema import Principal
+from chatbot.tracing.schema import Principal, Trace
 from chatbot.tracing.store import TraceStore
 from chatbot.tracing.trace import TraceBuilder
 
@@ -21,7 +21,7 @@ def _principal() -> Principal:
     )
 
 
-def _trace_with_blob(trace_id: str = "trace-1") -> tuple[object, dict[str, object]]:
+def _trace_with_blob(trace_id: str = "trace-1") -> tuple[Trace, dict[str, object]]:
     builder = TraceBuilder.start(
         conversation_id="conv-1",
         turn_number=1,
@@ -58,7 +58,7 @@ def test_written_trace_round_trips_to_the_original_dict(tmp_path: Path) -> None:
     path = store.write(trace, blobs)
 
     loaded = json.loads(path.read_text())
-    assert loaded == trace.to_dict()  # type: ignore[attr-defined]
+    assert loaded == trace.to_dict()
 
 
 def test_write_persists_blob_at_its_referenced_path(tmp_path: Path) -> None:

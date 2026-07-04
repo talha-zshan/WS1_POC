@@ -11,11 +11,12 @@
 
 ```
 PHASE:          4 — Deep agent core
-STATUS:         IN_PROGRESS (blocks 4a + 4-seam + 4-loop + 4c + 4b BUILT + reviewed + green; 349 unit + 5 integration tests)
-WORKING ON:     block 4d (tool-capable specialists: agents/base.py on the
-                shared react/loop.py + researcher/writer/reviewer,
-                claude-sonnet-4-6)
-NEXT STEP:      build block 4d under TDD -> python-reviewer + ws1-invariants
+STATUS:         IN_PROGRESS (blocks 4a + 4-seam + 4-loop + 4c + 4b + 4d BUILT + reviewed + green; 364 unit + 5 integration tests)
+WORKING ON:     block 4e (real lead + validation/plan.py — replaces the stub,
+                opens the write gate post-approval, assembles cross-ref-clean
+                AgentInvocations via run_specialist, calls validate_cross_refs()
+                before finalise, plan-hash/approved-version)
+NEXT STEP:      build 4e under TDD -> python-reviewer + ws1-invariants
                 + trace-builder -> commit
 BLOCKED ON:     nothing
 NOTE:           TRACE_SCHEMA.md frozen amendment (Decisions P4-B + K) APPLIED
@@ -26,13 +27,34 @@ NOTE:           TRACE_SCHEMA.md frozen amendment (Decisions P4-B + K) APPLIED
                 (ExternalDataTool) + GitHubWriteTool (ActionTool, gated by
                 the write seam in react/loop.py's _run_tool — refuses a
                 WRITE tool when the plan's write gate is closed, records a
-                linked ActionTaken on success). 349 unit + 5 live integration
-                tests, ruff+mypy strict clean, security-reviewed (PAT never
-                on argv/logged/traced; image pinned by digest).
+                linked ActionTaken on success). ruff+mypy strict clean,
+                security-reviewed (PAT never on argv/logged/traced; image
+                pinned by digest).
+                4d BUILT + reviewed + green: tool-capable specialists
+                (researcher/writer/reviewer, claude-sonnet-4-6 via the
+                agent-override resolver level) run on the shared
+                react/loop.py through agents/base.py's run_specialist(),
+                which records an AgentInvocation built straight from the
+                LoopResult's returned ref tuples — correct-by-construction
+                cross-refs, the lead never hand-assembles them. Loop outcome
+                "completed" maps to invocation "success"; other outcomes
+                ("step_limit"/"capacity"/"incomplete") are recorded verbatim;
+                a loop-raised failure is recorded as an outcome="error"
+                invocation with empty ref tuples before re-raising. Researcher
+                and reviewer are structurally read-scoped (require_read_only()
+                rejects any non-READ tool at construction); writer is toolless,
+                single-shot (step_limit=1), and its LLM output IS the
+                code_generator (Decision K.1) — extract_files() parses fenced
+                `file=<relative-path>` blocks into {path: contents}, paths
+                returned UNVALIDATED (consumers must reject traversal/
+                absolute paths).
+                364 unit + 5 live integration tests, ruff+mypy strict clean.
+                No TRACE_SCHEMA.md change; write gate untouched (nothing in
+                4d calls open_write_gate).
                 Stub lead still makes no LLM calls + never opens the write
                 gate; llm_calls==[] and actions_taken==[] for all deep
                 requests until block 4e.
-                Build order: 4a, 4-seam, 4-loop, 4c, 4b done; 4d, 4e,
+                Build order: 4a, 4-seam, 4-loop, 4c, 4b, 4d done; 4e,
                 flagship remain.
 PHASE DETAIL:   → read PHASE_PLAN.md § "Phase 4 — Deep agent core"
 ```
@@ -522,6 +544,38 @@ D13 — skill discovery index via `description` frontmatter (+ fast user-skill b
     stays skill-blind; model-in-the-loop selection preferred wherever a round-trip exists).
   Revisit when: doing the next react/deep user-skill work (add the frontmatter then), or
     when fast system prompts measurably bloat from large user-skill libraries.
+
+D14 — web UI: chat tab + JIRA board tab            DEFERRED 2026-07-05
+  What it is: a thin web UI over the pipeline, two tabs.
+    (1) Chat tab = frontend over pipeline.process (also gives the deep agent's
+        plan-then-approve moment a real surface — plan card + approve button).
+    (2) JIRA tab = read-only board view (columns by status) backed by a plain
+        Jira adapter behind a GET /jira/board endpoint — NOT through the agent
+        pipeline (no LLM, no routing, no trace). One underlying Jira client,
+        two consumers: the agent's Jira read tool and the board endpoint.
+  Design points already agreed (so they aren't re-litigated at build time):
+    - "discuss in chat" ticket handoff injects a THIN REFERENCE (issue key,
+      title, URL) as context metadata — NOT an attachment (would trip Decision
+      J's attachment->react pre-check and silently steal the deep case) and
+      NOT the full ticket body (stale snapshot, token bloat, comments still
+      missing). NO router override: the rubric classifies naturally
+      ("explain this ticket" -> react via Q1=yes; "implement this ticket" ->
+      deep via Q2=yes).
+    - live deep-loop progress: StrategyContext gains an OPTIONAL fire-and-
+      forget on_progress callback (no-op default; CLI/tests unchanged), called
+      at the same seams where trace records happen — the event vocabulary
+      MIRRORS the trace's (plan proposed/approved, step started, specialist
+      launched/finished, tool call, sandbox run start/finish, action taken,
+      done); no second event schema. The HTTP layer bridges the callback to
+      SSE; the UI renders friendly wording client-side. The callback must
+      never raise or block into the loop. The sandbox container emits NOTHING
+      to the lead — the loop already knows step + outcome at the ExecutionTool
+      boundary; live container-log streaming is a post-POC depth feature.
+  Build shape: small FastAPI app (POST /chat -> pipeline; GET /jira/board ->
+    Jira adapter) + minimal frontend. Not a Linear clone.
+  Revisit when: Phase 6 (journeys & polish). NOTE for block 4e: when building
+    the real lead, keep user-visible milestones flowing through the trace-
+    record seam so the on_progress retrofit is one line per record point.
 ```
 
 ---

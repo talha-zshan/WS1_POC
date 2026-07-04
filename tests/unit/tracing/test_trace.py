@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import dataclasses
 from collections.abc import Iterator
+from typing import Any
 
 import pytest
 
@@ -416,7 +417,7 @@ def test_builder_records_every_block_into_the_finalised_trace() -> None:
 # --- record_llm_call_with_blob convenience method -------------------------
 
 
-def _minimal_llm_kwargs() -> dict[str, object]:
+def _minimal_llm_kwargs() -> dict[str, Any]:
     """Keyword args for record_llm_call_with_blob, minus ref/output_ref."""
     return {
         "agent": "fast",
