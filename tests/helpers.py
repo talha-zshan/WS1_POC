@@ -20,6 +20,7 @@ from chatbot.models.pricing import Pricing
 from chatbot.models.resolver import ModelResolver
 from chatbot.skills.registry import SkillRegistry
 from chatbot.strategies.deep_agent.plan_store import PlanStore
+from chatbot.strategies.deep_agent.planning import PLANNING_SYSTEM_PREFIX
 from chatbot.strategies.deep_agent.strategy import DeepAgentStrategy
 from chatbot.strategies.fast.strategy import FastStrategy
 from chatbot.strategies.react.strategy import ReactStrategy
@@ -28,6 +29,23 @@ from chatbot.tracing.schema import Principal
 from chatbot.tracing.trace import TraceBuilder
 
 CANNED_ANSWER = "5 meters is 500 centimeters."
+# What the fake returns to the deep-agent lead's planning call when no explicit
+# text is scripted: a minimal valid one-step plan, so a wired pipeline's deep
+# path proposes/executes offline exactly like fast/react do.
+DEFAULT_PLAN_JSON = json.dumps(
+    {
+        "summary": "Research the request and report the findings",
+        "steps": [
+            {
+                "id": 1,
+                "agent": "researcher",
+                "task": "Gather the facts needed to answer the request",
+                "required": True,
+                "depends_on": [],
+            }
+        ],
+    }
+)
 # Model ids sourced from config (never hardcoded) so a models.yaml change can't
 # silently turn a stale-constant mismatch into a misleading cost-recording bug.
 HAIKU_MODEL_ID = ModelResolver.from_file().system_default  # router classifier
@@ -97,6 +115,13 @@ class FakeLLMClient:
                     "reason": "fake-route",
                 }
             )
+        # A deep-agent planning call (recognised by its system prefix, like the
+        # rubric above) gets a valid one-step plan unless text was scripted.
+        is_planning = system is not None and system.startswith(
+            PLANNING_SYSTEM_PREFIX
+        )
+        if is_planning and not self._text_was_set:
+            text = DEFAULT_PLAN_JSON
         return LLMResult(
             text=text,
             model=self._model_override or model,
@@ -185,9 +210,29 @@ def build_react_strategy(
     )
 
 
-def build_deep_agent_strategy(plans_dir: Path) -> DeepAgentStrategy:
-    """The deep-agent stub lead wired to a PlanStore under the given dir."""
-    return DeepAgentStrategy(plan_store=PlanStore(plans_dir))
+def build_deep_agent_strategy(
+    plans_dir: Path,
+    llm_client: LLMClient | None = None,
+    *,
+    specialist_step_limit: int = 10,
+) -> DeepAgentStrategy:
+    """The real deep-agent lead wired to fakes + config-driven deps (block 4e).
+
+    The default ``FakeLLMClient`` answers the planning call with
+    ``DEFAULT_PLAN_JSON`` and everything else with canned text, so a wired
+    pipeline's deep path runs fully offline.
+    """
+    tools = ToolRegistry()
+    tools.register(JiraSearchIssuesStub())
+    return DeepAgentStrategy(
+        plan_store=PlanStore(plans_dir),
+        llm_client=llm_client or FakeLLMClient(),
+        model_resolver=ModelResolver.from_file(),
+        pricing=Pricing.from_file(),
+        skill_registry=build_skill_registry(),
+        tool_registry=tools,
+        specialist_step_limit=specialist_step_limit,
+    )
 
 
 def build_router(

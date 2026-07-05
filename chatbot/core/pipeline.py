@@ -380,10 +380,19 @@ def build_pipeline(
             tool_registry=tools,
         )
     )
-    # block 4-seam: the deep agent's lead is a stub (propose -> pause -> approve).
-    # It owns the plan store; the real LLM-driven lead lands at block 4e.
+    # block 4e: the real lead — plans on opus (strategy default), pauses for
+    # approval, then delegates to the sonnet specialists. It owns the plan
+    # store. action_tools (WRITE, e.g. the GitHub write tool) are wired at the
+    # flagship block; until then the opened gate has nothing it could write with.
     registry.register(
-        DeepAgentStrategy(plan_store=PlanStore(settings.plans_dir))
+        DeepAgentStrategy(
+            plan_store=PlanStore(settings.plans_dir),
+            llm_client=client,
+            model_resolver=resolver,
+            pricing=price_table,
+            skill_registry=skills,
+            tool_registry=tools,
+        )
     )
     return Pipeline(
         conversation_agent=ConversationAgent(ConversationStore(settings.conversations_dir)),

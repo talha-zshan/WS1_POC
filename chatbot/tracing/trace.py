@@ -225,6 +225,16 @@ class TraceBuilder:
         """Whether the external-write gate has been opened (Decision K)."""
         return self._write_gate
 
+    @property
+    def actions_taken(self) -> tuple[ActionTaken, ...]:
+        """The external writes recorded so far (read-only snapshot).
+
+        Lets the lead audit, before finalise, that every write performed was
+        authorised by a step of the approved plan (the ``action`` validation
+        checkpoint) — without reaching into builder internals.
+        """
+        return tuple(self._actions_taken)
+
     def open_write_gate(self) -> None:
         """Permit external writes for the rest of this request (Decision K).
 

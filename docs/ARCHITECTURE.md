@@ -128,7 +128,7 @@ docs/                PRD, TRACE_SCHEMA, this file
 |------|-------|------|----------------|
 | Conversation agent | `core/conversation_agent.py` | No | Owns state + history; single writer of state. |
 | Router | `core/router.py` | Yes (cheap) | Reads state; classifies when IDLE. |
-| Lead | `strategies/deep_agent/lead.py` | Yes | Plans, delegates, synthesises. |
+| Lead | `strategies/deep_agent/strategy.py` (`DeepAgentStrategy`) | Yes | Plans, delegates, synthesises. |
 | Specialists | `strategies/deep_agent/agents/` | Yes (each) | Tool-capable mini-agents: each runs a scoped ReAct loop (reusing `react/loop.py`); task in, LoopResult out; self-serves data via read tools. |
 
 The conversation agent and registries are plumbing — no reasoning. The
@@ -228,6 +228,18 @@ The plan store (`strategies/deep_agent/plan_store.py`) is the **ground truth**.
 Execution loads the stored plan rather than re-deriving it from conversation
 context — this is the anti-hallucination guarantee. **Only the lead touches the
 plan store.** Specialists are stateless and receive their context from the lead.
+
+**The plan a human approves is provably the plan that executes.** Every stored
+plan carries a content hash (`plan_hash`, over its summary + steps) computed
+when it is first proposed. On the approving turn, the lead recomputes that hash
+from what is on disk and compares it against the stored value before doing
+anything else — a mismatch (tampering, or corruption between the two turns)
+halts the turn with an honest failure and the write gate never opens. The same
+check rejects re-running a plan whose status is already `"approved"` (e.g. a
+crash right after approval), so a write can never happen twice. This is the
+concrete mechanism behind Decision K's "the human approves, then the agent
+acts" guarantee — approval is not just a state flag, it is tied to the exact
+content the human saw.
 
 ### 6.2 Two planning modes
 

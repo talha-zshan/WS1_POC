@@ -4,18 +4,28 @@
 > files. Updated when tests are added, deleted, or change what behaviour they
 > verify.
 >
-> **Coverage note (2026-07-05):** the verified current suite total is 364 unit
-> tests + 5 integration tests, ruff + mypy --strict clean (109 files),
-> confirmed by block 4d's test run. Block 4d's own new tests
-> (`tests/unit/strategies/test_specialists.py`, 15 tests) ARE fully
-> catalogued below. The per-file tables below are STILL NOT all current with
-> the 364 total for blocks predating 4b: blocks 4a, 4-seam, 4-loop, and 4c
-> added tests to `tests/unit/tracing/test_trace.py` and
-> `tests/unit/tools/test_sandbox.py` that were not catalogued here at build
-> time (unchanged since the block-4b pass — see the block-4b-and-tests-registry-gap
-> note in agent memory). Treat those two file sections as potentially
-> incomplete until a dedicated Phase-4 backfill pass reconciles them against
-> the actual test files.
+> **Coverage note (2026-07-05, block 4e):** the verified current suite total is
+> 393 unit + 5 integration + 3 e2e tests (401 total; 396 when unit+e2e are
+> combined, matching the "396 unit+e2e" figure quoted in session records),
+> ruff + mypy --strict clean, confirmed via
+> `.venv/bin/python -m pytest --collect-only -q` (per-directory: `tests/unit`
+> 393, `tests/integration` 5, `tests/e2e` 3) — do not trust a raw
+> `grep -c "^def test_"` count against these files; several use
+> `@pytest.mark.parametrize` and a plain grep undercounts. Block 4e's own new/
+> rewritten tests are fully catalogued below: `tests/unit/strategies/
+> test_deep_agent.py` (rewritten, 11 tests), `tests/unit/strategies/
+> test_planning.py` (new, 16 pytest cases from 6 `def`s — one is
+> parametrised with 11 cases), `tests/unit/validation/test_plan.py` (new, 8
+> tests), `tests/unit/strategies/test_plan_store.py` (+2 tests, 8 total), and
+> the 2 deep-agent-related rows in `tests/unit/core/test_pipeline.py` that
+> changed intention this session (18 tests total in that file). This also
+> closes a pre-existing gap: `test_deep_agent.py` and `test_plan_store.py`
+> were never catalogued in earlier passes (block 4-seam added them without a
+> doc-keeper pass) — both are now fully current as a side effect of this
+> session touching them. The remaining known gap, unchanged from the block-4d
+> note: `tests/unit/tracing/test_trace.py`'s block-4a additions and
+> `tests/unit/tools/test_sandbox.py` (block 4c) are still not fully
+> catalogued — see the block-4b-and-tests-registry-gap note in agent memory.
 
 ---
 
@@ -134,14 +144,15 @@ Shared fixtures only (no tests). Provides:
 
 ## tests/unit/core/test_pipeline.py
 
-17 tests. Module under test: `chatbot.core.pipeline`
+18 tests. Module under test: `chatbot.core.pipeline`
 
 | Test name | What it checks | Type | Notes |
 |-----------|---------------|------|-------|
 | `test_happy_path_returns_response_and_marks_conversation_idle` | A normal request returns the strategy response (canned LLM answer) and leaves the conversation IDLE with 2 history entries. | unit | |
 | `test_fast_request_records_the_classifier_cost` | The Haiku classifier's token usage is priced into the trace's cost breakdown in addition to the strategy's Sonnet cost — two model breakdowns in one trace. | unit | D6, Phase 3 |
 | `test_low_confidence_routes_to_a_clarification_response` | A low-confidence classifier result returns a clarification message; the trace records route="clarification"; no strategy LLM call fires; only the Haiku classifier is priced; conversation stays IDLE. | unit | Decision J, Phase 3 |
-| `test_deep_classification_is_recorded_but_returns_under_construction` | A deep classifier result returns an honest "under construction" message; trace records route="deep"; no strategy ran; only the Haiku classifier is priced; conversation stays IDLE. | unit | Decision J, Phase 3 |
+| `test_deep_request_dispatches_to_the_deep_agent_and_pauses` | A deep classification dispatches the real lead (block 4e — was the block 4-seam stub): one lead LLM call on `strategy:deep_agent`, both the Haiku classifier and the lead priced into the trace, a `proposed`/`awaiting_confirmation` trace `Plan`, and the conversation pauses with a `pending_plan_id`. | unit | Decision J, K, Phase 4 |
+| `test_deep_continuation_turn_resumes_the_plan_and_completes` | The next turn's continuation resumes the paused plan (state-based, not re-classification): approval executes the plan through its specialist(s) plus lead synthesis, records `llm_calls` for researcher then lead, a `complete` trace `Plan` with `approved_version=1`, `actions_taken == []` (no write tools wired in 4e), and returns the conversation to IDLE with the plan cleared. | unit | Decision K, K.1, Phase 4 |
 | `test_pipeline_honours_strategy_next_state` | The pipeline transitions to whatever `next_state` the strategy returns (not hardcoded IDLE). | unit | D1 |
 | `test_strategy_result_defaults_to_idle` | `StrategyResult.next_state` defaults to IDLE so existing strategies need no changes. | unit | D1 |
 | `test_every_request_writes_exactly_one_trace` | One request produces exactly one trace JSON file, named by trace ID. | unit | Invariant 1 |
@@ -287,6 +298,29 @@ Shared fixtures only (no tests). Provides:
 
 ---
 
+## tests/unit/validation/test_plan.py
+
+8 tests. Module under test: `chatbot.validation.plan` (block 4e — new file)
+
+The structural checkpoint the deep-agent lead runs on every LLM-generated plan
+before storing, presenting, or executing it: non-empty, every step assigned to
+a registered agent, unique step ids, dependencies that reference real steps,
+and an acyclic dependency graph. Content quality is the human approver's
+judgment; this module only checks structure.
+
+| Test name | What it checks | Type | Notes |
+|-----------|---------------|------|-------|
+| `test_a_wellformed_plan_passes` | A valid multi-step plan with dependencies passes with `result="pass"`, `halted=False`, and empty findings. | unit | PRD §13 |
+| `test_an_empty_plan_halts` | A plan with zero steps halts with an "empty" finding. | unit | |
+| `test_an_unregistered_agent_halts` | A step assigned to an agent not in the registered roster halts, naming the bad agent. | unit | |
+| `test_duplicate_step_ids_halt` | Two steps sharing the same id halts with a "duplicate" finding. | unit | |
+| `test_a_dependency_on_a_missing_step_halts` | A step depending on an id that doesn't exist halts, naming the missing id. | unit | |
+| `test_a_self_dependency_halts` | A step depending on its own id halts. | unit | |
+| `test_a_dependency_cycle_halts` | A 3-step circular dependency chain halts with a "cycle" finding (iterative DFS colouring). | unit | |
+| `test_all_findings_are_reported_together` | A plan with multiple simultaneous problems (unknown agent + duplicate id + missing dependency) reports all of them in one pass, not just the first. | unit | |
+
+---
+
 ## tests/unit/strategies/test_fast.py
 
 7 tests. Module under test: `chatbot.strategies.fast.strategy`
@@ -388,6 +422,70 @@ specialists run claude-sonnet-4-6), runs the loop, and records an
 | `test_extract_files_ignores_plain_fences_and_handles_no_files` | A fenced code block with no `file=` tag is ignored (not treated as a file); text with no fences at all, or an empty string, yields `{}`. | unit | |
 | `test_extract_files_last_block_wins_for_a_repeated_path` | Two fenced blocks tagged with the same `file=` path: the later block's contents win in the returned dict. | unit | |
 | `test_build_reviewer_is_read_scoped_and_defaults_to_no_tools` | `build_reviewer()` defaults to no tools with a non-empty system prompt; passing READ tools is accepted; a WRITE tool is rejected the same way `build_researcher` rejects one. | unit | |
+
+---
+
+## tests/unit/strategies/test_planning.py
+
+16 pytest cases (6 `def`s; one is parametrised with 11 cases). Module under
+test: `chatbot.strategies.deep_agent.planning` (block 4e — new file)
+
+The lead's planning-call helpers: parsing the LLM's strict JSON plan into a
+type-checked `ParsedPlan`, the content hash that anchors Decision K's
+approve-then-execute integrity check, and the human-facing plan presentation.
+
+| Test name | What it checks | Type | Notes |
+|-----------|---------------|------|-------|
+| `test_parse_plan_text_parses_a_valid_plan` | A well-formed JSON plan parses into a `ParsedPlan` with the correct summary and typed `StoredStep`s. | unit | |
+| `test_parse_plan_text_tolerates_prose_and_code_fences` | JSON surrounded by prose or a code fence still parses (only the outermost `{...}` span is used). | unit | |
+| `test_parse_plan_text_defaults_required_and_depends_on` | A step omitting `required`/`depends_on` defaults to `required=True`, `depends_on=()`. | unit | |
+| `test_parse_plan_text_rejects_malformed_plans` [11 parametrised cases] | Each malformed input (no JSON, invalid JSON, empty summary, non-list steps, non-dict step, non-int/bool id, empty agent, blank task, non-bool required, non-int depends_on entries) raises `ValueError` with a message matching the expected reason. | unit | Untrusted-LLM-output boundary |
+| `test_plan_hash_is_stable_and_content_sensitive` | `plan_hash_for` returns the same hash for identical content and a different hash when the content changes. | unit | Decision K |
+| `test_present_plan_lists_steps_and_asks_for_confirmation` | `present_plan` lists every step (agent, task, optional/dependency annotations) and ends with a confirmation prompt. | unit | Decision K |
+
+---
+
+## tests/unit/strategies/test_deep_agent.py
+
+11 tests. Module under test: `chatbot.strategies.deep_agent.strategy`
+(`DeepAgentStrategy`) (block 4e — full rewrite, replaces the block 4-seam stub)
+
+Runs entirely offline on `FakeLLMClient`. Turn 1 is one planning LLM call
+(recognised by its system-prompt prefix); turn 2 is treated as approval
+(Decision K.1) — the write gate opens post-hash-verification and the block-4d
+specialists are delegated to in dependency order via `run_specialist`.
+
+| Test name | What it checks | Type | Notes |
+|-----------|---------------|------|-------|
+| `test_strategy_name_is_deep_agent` | `DeepAgentStrategy.name` is `"deep_agent"`. | unit | |
+| `test_turn_one_plans_with_one_llm_call_and_pauses` | Turn 1 makes exactly one lead LLM call, persists the plan with its steps and content hash, presents it step-by-step, pauses at `AWAITING_INPUT` with `pending_plan_id` set, and records a `proposed`/`awaiting_confirmation` trace `Plan` with a passing structural checkpoint; `actions_taken == ()`. | unit | Decision K, P4-B |
+| `test_deep_path_composes_always_on_tiers_and_records_skills_resolved` | D10: the strategy + org always-on skill tiers reach both the lead's planning system prompt and the resumed specialist's system prompt; `skills_resolved` records the org/strategy tiers with `user_skills` empty (on-demand only). | unit | D10 |
+| `test_turn_one_with_unparseable_plan_fails_honestly` | An LLM response with no parseable JSON plan returns an honest failure, stores nothing on disk, and records a halted "plan" validation checkpoint. | unit | |
+| `test_turn_one_with_an_invalid_plan_fails_honestly` | A structurally invalid plan (step assigned to an unregistered agent) fails honestly, stores nothing, and the checkpoint names the bad agent. | unit | |
+| `test_continuation_approves_executes_and_synthesises` | Turn 2 approves the plan, opens the write gate, executes both steps via their specialists, synthesises a final answer, and records: approved plan on disk, `llm_calls` for researcher/writer/lead in order, `AgentInvocation`s with correct `step_id`s, a `complete`/`approved_version=1` trace `Plan` with per-step result blobs, `actions_taken == ()` (no write tools wired in 4e), a passing `cross_refs` audit, and a `not_applicable` `action` audit checkpoint. | unit | Decision K, K.1 |
+| `test_dependent_step_receives_the_result_of_its_dependency` | The writer step's task message includes the researcher's (its dependency's) result text. | unit | |
+| `test_a_failed_required_step_stops_execution_and_reports` | A required step that fails (hits its own step-limit cap) stops execution, marks the remaining step `not_run`, skips synthesis, and reports the failure by step id and agent. | unit | PRD §8 |
+| `test_continuation_with_a_missing_plan_fails_gracefully_to_idle` | Resuming with a `pending_plan_id` that has no stored plan returns gracefully to `IDLE` instead of wedging. | unit | |
+| `test_continuation_with_a_tampered_plan_never_executes` | A stored plan whose content no longer matches its `plan_hash` (tampered on disk between proposal and approval) is refused: the write gate never opens, no specialist runs, and a halted integrity checkpoint is recorded. | unit | Decision K |
+| `test_an_already_approved_plan_is_not_reexecuted` | Resuming a plan already marked `approved` (e.g. after a crash post-approval) is refused rather than re-executed — the write gate never opens a second time. | unit | Decision K |
+
+---
+
+## tests/unit/strategies/test_plan_store.py
+
+8 tests. Module under test: `chatbot.strategies.deep_agent.plan_store`
+(`PlanStore`, `StoredPlan`, `StoredStep`)
+
+| Test name | What it checks | Type | Notes |
+|-----------|---------------|------|-------|
+| `test_get_returns_none_for_an_unknown_plan` | `get` returns `None` when no file exists for the given plan id. | unit | |
+| `test_save_then_get_round_trips_the_plan` | A saved `StoredPlan` round-trips unchanged through `get`. | unit | |
+| `test_save_persists_approval_fields` | `status="approved"` and `approved_at_turn` survive a save/load cycle. | unit | |
+| `test_stored_plan_is_frozen` | `StoredPlan` is a frozen dataclass; attribute assignment raises `FrozenInstanceError`. | unit | |
+| `test_unsafe_plan_id_is_rejected` | A traversal-style plan id (e.g. `../../etc/passwd`) is rejected with `ValueError` before touching the filesystem. | unit | Security |
+| `test_corrupt_plan_file_raises_a_path_bearing_value_error` | A plan file missing required keys raises `ValueError` naming the file path, not a bare `KeyError`. | unit | |
+| `test_save_then_get_round_trips_steps_hash_and_version` | block 4e: a plan with `steps`, `plan_hash`, and `version` round-trips those fields unchanged. | unit | Decision K |
+| `test_a_pre_4e_plan_file_without_steps_still_loads` | A pre-4e plan file on disk (no `steps`/`plan_hash`/`version` keys, block 4-seam shape) still loads, with those fields defaulted (`steps=()`, `plan_hash=""`, `version=1`) rather than crashing. | unit | Forward-compat |
 
 ---
 
@@ -736,7 +834,7 @@ journey against an approved target repo, D12). PASSED live at build time.
 | Core -- ConversationAgent | test_conversation_agent.py | 7 | Single writer of state (PRD 6) |
 | Core -- ConversationStore | test_conversation_store.py | 5 | Persistence round-trip, path traversal defence |
 | Core -- Dispatcher | test_dispatcher.py | 2 | Strategy resolution by name |
-| Core -- Pipeline | test_pipeline.py | 17 | Trace on every request, trace on failure, next_state (D1), route validation, classifier cost accumulation (D6), clarification + deep honest recording (J), attachment deterministic routing (J) |
+| Core -- Pipeline | test_pipeline.py | 18 | Trace on every request, trace on failure, next_state (D1), route validation, classifier cost accumulation (D6), clarification + real deep-agent plan/execute dispatch (block 4e) |
 | Core -- Registries | test_registries.py | 6 | Register/get/list, duplicate rejection |
 | Core -- Classifier | test_classifier.py | 15 | Two-question Haiku rubric, JSON parsing, sentinel on malformed output, token cost threading (D6) |
 | Core -- Router | test_router.py | 9 | State-gated routing, AWAITING_INPUT continuation (D1), deterministic attachment pre-check (J), low-confidence clarification (J), deep recorded but not dispatched |
@@ -753,6 +851,9 @@ journey against an approved target repo, D12). PASSED live at build time.
 | Strategies -- React | test_react.py | 14 | ReAct loop (reason→act→observe), tool recording, external_data_access, hard step cap (real counter), partial answer on cap, multi-tool batching, skill tool on-demand (D10), error observations, capacity error |
 | Strategies -- React loop (reuse) | test_react_loop.py | 19 | Builder-owned tool/exec refs (collision-free across specialists), LoopResult contract, step_id threading, ExecutionTool branch + PRD §8.2 outcome classification, gated write seam (Decision K): refuse-on-closed-gate, linked ActionTaken on success, describe_action-raise fallback, execution+write dual-claim refused |
 | Strategies -- Deep agent specialists | test_specialists.py | 15 | run_specialist records correct-by-construction AgentInvocation from LoopResult refs (P4-A); agent-override model resolution (P4-C); step_id threading; cross-ref-clean; ref-disjoint across two specialists sharing one trace; honest non-completed/error outcomes; researcher/reviewer structural read-scoping; writer toolless single-shot + extract_files parser (Decision K.1) |
+| Strategies -- Deep agent planning helpers | test_planning.py | 16 cases (6 defs) | Strict JSON plan parsing/type-checking (11 parametrised malformed-input cases), content-hash stability (Decision K), human-facing plan presentation |
+| Strategies -- Deep agent lead | test_deep_agent.py | 11 | Real lead (block 4e): one-call planning + pause, D10 always-on tiers on lead+specialist prompts, honest failure on unparseable/invalid plans, approve→execute→synthesise, dependency result threading, failed-required-step stop, missing/tampered/already-approved resume handling (Decision K, K.1) |
+| Strategies -- Deep agent plan store | test_plan_store.py | 8 | Flat-JSON round-trip incl. steps/hash/version (block 4e), frozen dataclass, path-traversal rejection, corrupt-file error, pre-4e forward-compat load |
 | Tools -- SkillTool | test_skill_tool.py | 10 | On-demand user-skill listing + body fetch, fresh read per call (Decision E), schema optional name, type validation |
 | Tools -- JiraStub | test_jira_stub.py | 4 | Canned read tool, schema requires jql, stable issue shape |
 | Tools -- MCP client | test_mcp_client.py | 18 | Decision K.1 stdio/JSON-RPC client: handshake, auto-init, id-matching, notification-skip cap, StdioTransport robustness (timeout, oversized line, invalid JSON, dead server, kill-on-teardown) |
@@ -764,10 +865,11 @@ journey against an approved target repo, D12). PASSED live at build time.
 | Tracing -- Builder | test_trace.py | 40+ (58 actual — see file section) | Integrity hash, actions_taken tier-scoped boundary (Decision K), full recording surface, D3 convenience method, add_cost accumulation (D6), write-guard (D4 partial, access_mode=="write" raises unless gate open), cross-ref validation for linked ActionTaken (block 4b) |
 | Validation -- Input | test_input.py | 5 | Well-formed check, size cap, no type gate |
 | Validation -- Route | test_route.py | 3 | Attachment+fast halts, attachment+react passes (PRD 12.1, PRD 13) |
+| Validation -- Plan | test_plan.py | 8 | Structural plan checkpoint: non-empty, registered agents, unique ids, valid/acyclic dependencies, all findings reported together (block 4e, PRD §13) |
 | E2E -- Spine | test_spine.py | 2 | Full pipeline acceptance, WS1 boundary invariant, Phase 2 llm_call + cost + skills; Phase 3 two-model cost breakdown |
 | E2E -- React Journey | test_react_journey.py | 1 | Full react acceptance: classifier routes, loop runs tool, trace complete, D10 user_skills empty, D6 two-model cost, actions_taken == [] |
 | Integration -- GitHub MCP | test_github_mcp_integration.py | 1 | Live, read-only smoke test against the real github-mcp-server (Decision K.1); skipped unless Docker + PAT present |
-| **Total catalogued below** | **36 files** | **302+ rows** | See the coverage note at the top of this document — the verified actual suite total is 364 unit + 5 integration tests; the remaining gap is `test_trace.py`'s block-4a additions and `test_sandbox.py` (block 4c), not yet backfilled into this registry. |
+| **Total catalogued below** | **39 files** | **346+ rows** | See the coverage note at the top of this document — the verified actual suite total (via `pytest --collect-only`) is 393 unit + 5 integration + 3 e2e = 401 tests (396 when unit+e2e are combined); the remaining gap is `test_trace.py`'s block-4a additions (58 actual tests, only 40 catalogued) and `tests/unit/tools/test_sandbox.py` (block 4c — no section in this file at all yet), not yet backfilled into this registry. |
 
 ---
 

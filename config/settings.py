@@ -42,6 +42,13 @@ class Settings(BaseSettings):
     class Config:
         env_file = ".env"
         env_file_encoding = "utf-8"
+        # .env also holds secrets for tools WS1 itself doesn't consume (e.g. the
+        # GitHub PAT the MCP integration tests export). Ignore unknown keys —
+        # under the default "forbid", pydantic rejects them AND echoes the
+        # secret's value into the validation error. Accepted trade-off: a typo
+        # in a WS1-owned setting name is now silently ignored (the default
+        # value applies) instead of raising at startup.
+        extra = "ignore"
 
 
 settings = Settings()  # type: ignore[call-arg]

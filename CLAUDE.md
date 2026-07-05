@@ -11,16 +11,54 @@
 
 ```
 PHASE:          4 — Deep agent core
-STATUS:         IN_PROGRESS (blocks 4a + 4-seam + 4-loop + 4c + 4b + 4d BUILT + reviewed + green; 364 unit + 5 integration tests)
-WORKING ON:     block 4e (real lead + validation/plan.py — replaces the stub,
-                opens the write gate post-approval, assembles cross-ref-clean
-                AgentInvocations via run_specialist, calls validate_cross_refs()
-                before finalise, plan-hash/approved-version)
-NEXT STEP:      build 4e under TDD -> python-reviewer + ws1-invariants
-                + trace-builder -> commit
+STATUS:         IN_PROGRESS (blocks 4a + 4-seam + 4-loop + 4c + 4b + 4d + 4e
+                BUILT + reviewed + green; 396 unit+e2e tests [393 unit + 3
+                e2e] + 5 integration tests)
+WORKING ON:     block flagship (E2E journey + D4 sweep)
+NEXT STEP:      build the flagship block: wire GitHub branch/push/PR write
+                tools + the sandbox onto the lead's action_tools, run the
+                gating e2e (read repo -> generate -> sandbox-check -> open a
+                real PR on a new branch of this repo, D12) + a showcase D14
+                UI-slice run, full D4 invariant sweep -> human confirms
+                before phase close
 BLOCKED ON:     nothing
 NOTE:           TRACE_SCHEMA.md frozen amendment (Decisions P4-B + K) APPLIED
                 atomically at block 4a. Schema file is now up to date.
+                4e BUILT + reviewed + green: the REAL lead
+                (strategies/deep_agent/strategy.py) replaces the block
+                4-seam stub. Turn 1 free-plans with ONE opus LLM call
+                (model_source "strategy:deep_agent"); the response is parsed
+                by the strict untrusted-output boundary in the new
+                planning.py, then structurally validated by the new
+                validation/plan.py (non-empty, registered agents, unique
+                ids, valid + acyclic dependencies) — either failure halts
+                the turn honestly with nothing stored. A passing plan is
+                persisted with a content plan_hash and pauses at
+                AWAITING_INPUT. Turn 2's continuation IS the approval
+                (Decision K.1): the plan is re-hashed and compared against
+                its stored hash (tamper/pre-4e-shape -> halted integrity
+                checkpoint, never executes; already-approved -> refused, not
+                re-executed); only a hash-verified approval calls
+                open_write_gate() — the one and only call site in the whole
+                codebase — before delegating each step to its block-4d
+                specialist via run_specialist in dependency order (with
+                dependency-result threading), stopping honestly on a failed
+                required step, then synthesising the final answer with one
+                more lead LLM call. D10: a new deep-work.md strategy skill
+                fragment is composed onto every lead + specialist prompt.
+                New non-halting cross_refs + action validation checkpoints
+                run on every exit path. No write-capable tools are wired at
+                4e (action_tools defaults to empty), so actions_taken stays
+                [] in practice even with the gate open — the flagship block
+                is what finally exercises a real write.
+                364 unit + 5 integration tests (pre-4e) grew to 396 unit+e2e
+                (393 unit + 3 e2e) + 5 integration at 4e; ruff+mypy strict
+                clean (114 files); verified via `pytest --collect-only`
+                (several new test files use parametrize, so a raw
+                `grep -c "^def test_"` undercounts). No TRACE_SCHEMA.md
+                shape change (3 pre-existing PROSE gaps flagged for later
+                human-authorised reconciliation — PHASE_PLAN.md decision
+                log).
                 4b BUILT + reviewed + green: WS1's own stdio/JSON-RPC MCP
                 client (mcp_client.py, Decision K.1 option-b) spawns a
                 digest-pinned github-mcp-server container; GitHubReadTool
@@ -47,15 +85,10 @@ NOTE:           TRACE_SCHEMA.md frozen amendment (Decisions P4-B + K) APPLIED
                 code_generator (Decision K.1) — extract_files() parses fenced
                 `file=<relative-path>` blocks into {path: contents}, paths
                 returned UNVALIDATED (consumers must reject traversal/
-                absolute paths).
-                364 unit + 5 live integration tests, ruff+mypy strict clean.
-                No TRACE_SCHEMA.md change; write gate untouched (nothing in
-                4d calls open_write_gate).
-                Stub lead still makes no LLM calls + never opens the write
-                gate; llm_calls==[] and actions_taken==[] for all deep
-                requests until block 4e.
-                Build order: 4a, 4-seam, 4-loop, 4c, 4b, 4d done; 4e,
-                flagship remain.
+                absolute paths). No TRACE_SCHEMA.md change; write gate
+                untouched (nothing in 4d calls open_write_gate).
+                Build order: 4a, 4-seam, 4-loop, 4c, 4b, 4d, 4e done;
+                flagship remains.
 PHASE DETAIL:   → read PHASE_PLAN.md § "Phase 4 — Deep agent core"
 ```
 
@@ -121,9 +154,11 @@ actions_taken = []       always empty for fast/react — there is an acceptance
                          test (REVISED by Decision K — deep agent under an
                          approved plan now populates actions_taken via a
                          linked ActionTaken record; the gate + GitHub write
-                         tool landed at block 4b; the stub lead still never
-                         opens the gate, so actions_taken stays [] in
-                         practice until block 4e wires real planning)
+                         tool landed at block 4b; the REAL lead (block 4e)
+                         now opens the gate on every approved plan, but no
+                         write-capable tool is wired to a step yet
+                         [action_tools defaults to empty], so actions_taken
+                         still stays [] in practice until the flagship block)
 access_mode read-only    fast/react strategies never write; deep agent writes are
                          gated by plan-confirm (Decision K); the
                          access_mode=="write" guard is not removed — it was
@@ -404,6 +439,20 @@ K.1 — GitHub MCP implementation + planner defaults  RESOLVED 2026-06-29
            tier-scoped (fast/react) checks; the real churn is ~1 structural
            test + 4 write-guards reframed + new gate/action/exec-event/
            cross-ref/plan-hash invariant tests.
+
+D12 — flagship write target                    RESOLVED 2026-07-05
+  Issue:   the deep-agent e2e journey ("build a UI + open a GitHub PR") needed
+           a target repo — writing into a new branch of THIS repo, or a
+           separate clone — left undecided at block 4a/4b/4c/4d time.
+  Decided: THIS repo. The deep agent writes to a NEW branch and opens a PR
+           against it; a human merging that PR is a second, human gate on top
+           of Decision K's plan-approval gate. Flagship shape: a SIMPLE
+           journey (read the repo -> generate a small script/doc -> sandbox-
+           check it -> open the PR) as the gating acceptance e2e, PLUS a
+           separate showcase run where the deep agent builds the first slice
+           of the D14 chat UI (FastAPI POST /chat + a minimal chat page) on
+           the same plan/execute/synthesise machinery that Phase 6 then
+           builds further on.
 ```
 
 ---
@@ -509,13 +558,8 @@ D11 — cross-strategy escalation mid-run    DEFERRED 2026-06-26
   Revisit when: hardening beyond the POC, once react and deep both exist and
     graceful misroute-recovery matters.
 
-D12 — write target for e2e build-a-UI journey  DEFERRED 2026-06-29
-  What it is: the deep-agent e2e journey ("build a UI + open a GitHub PR")
-    needs a target repo. Whether the agent writes into a new branch of THIS
-    repo or a separate clone is undecided.
-  Consequence of deferring: does not block the build — the GitHub write tool
-    takes the repo coordinate at call time (target-agnostic).
-  Revisit when: before running the e2e journey end-to-end.
+D12 — RESOLVED 2026-07-05 (moved to §6 "Resolved decisions"). Was: write target
+  for the e2e build-a-UI journey.
 
 D13 — skill discovery index via `description` frontmatter (+ fast user-skill bloat)
   What it is: user skills are advertised for on-demand loading in react/deep via the

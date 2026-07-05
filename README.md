@@ -18,7 +18,9 @@ full picture.
 
 ## Status
 
-Phase 2 (fast path) -- in progress. See [Phase plan](docs/PHASE_PLAN.md).
+Phase 4 (deep agent core) -- in progress; blocks 4a-4e built (plan → confirm →
+delegate → synthesise, with a gated external-write path), flagship block
+remains. See [Phase plan](docs/PHASE_PLAN.md).
 
 ## Run the demos locally
 

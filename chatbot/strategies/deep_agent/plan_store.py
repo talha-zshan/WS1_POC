@@ -7,9 +7,11 @@ Like the conversation/trace stores, the directory is injected and no application
 config is imported, so the store is a pure, independently testable seam.
 
 ``StoredPlan`` is the deep agent's own domain object, distinct from the trace's
-:class:`~chatbot.tracing.schema.Plan` (the audit projection). Block 4-seam keeps
-it minimal — identity, status, and the turns that bracket proposal/approval; the
-real lead (block 4e) extends it with steps, revisions, and the plan hash.
+:class:`~chatbot.tracing.schema.Plan` (the audit projection). Block 4e extends
+the 4-seam minimal shape with the LLM-planned steps, a ``plan_hash`` over the
+plan's content (recomputed at approval — the plan executed must be the plan the
+human saw), and a revision ``version`` (always 1 in Phase 4; plan modify/revise
+lands in Phase 5). The new fields are defaulted so pre-4e plan files still load.
 """
 from __future__ import annotations
 
@@ -24,6 +26,17 @@ PlanStatus = Literal["proposed", "approved"]
 
 
 @dataclass(frozen=True)
+class StoredStep:
+    """One planned unit of delegation: which agent does what, after which steps."""
+
+    id: int
+    agent: str
+    task: str
+    required: bool
+    depends_on: tuple[int, ...]
+
+
+@dataclass(frozen=True)
 class StoredPlan:
     plan_id: str
     conversation_id: str
@@ -31,6 +44,11 @@ class StoredPlan:
     summary: str
     created_at_turn: int
     approved_at_turn: int | None = None
+    steps: tuple[StoredStep, ...] = ()
+    # hash of the plan CONTENT (summary + steps); recomputed and compared on
+    # resume so an on-disk edit between proposal and approval is detected.
+    plan_hash: str = ""
+    version: int = 1
 
 
 class PlanStore:
@@ -54,6 +72,18 @@ class PlanStore:
                 summary=data["summary"],
                 created_at_turn=data["created_at_turn"],
                 approved_at_turn=data.get("approved_at_turn"),
+                steps=tuple(
+                    StoredStep(
+                        id=step["id"],
+                        agent=step["agent"],
+                        task=step["task"],
+                        required=step["required"],
+                        depends_on=tuple(step["depends_on"]),
+                    )
+                    for step in data.get("steps", ())
+                ),
+                plan_hash=data.get("plan_hash", ""),
+                version=data.get("version", 1),
             )
         except (KeyError, TypeError) as exc:
             # the file exists but is missing/has the wrong shape: surface the path
@@ -78,4 +108,16 @@ class PlanStore:
             "summary": plan.summary,
             "created_at_turn": plan.created_at_turn,
             "approved_at_turn": plan.approved_at_turn,
+            "steps": [
+                {
+                    "id": step.id,
+                    "agent": step.agent,
+                    "task": step.task,
+                    "required": step.required,
+                    "depends_on": list(step.depends_on),
+                }
+                for step in plan.steps
+            ],
+            "plan_hash": plan.plan_hash,
+            "version": plan.version,
         }

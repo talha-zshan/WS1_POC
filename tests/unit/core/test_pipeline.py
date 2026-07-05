@@ -16,6 +16,7 @@ from chatbot.core.registries import StrategyRegistry
 from chatbot.core.router import RouteDecision
 from chatbot.core.state import ConversationState
 from chatbot.models.pricing import Pricing
+from chatbot.models.resolver import ModelResolver
 from chatbot.strategies.base import StrategyContext, StrategyResult
 from chatbot.tracing.schema import Principal
 from chatbot.tracing.store import TraceStore
@@ -31,6 +32,8 @@ from tests.helpers import (
 # The fast strategy resolves to this model; the classifier resolves to Haiku.
 # A fast request therefore prices two distinct models into one trace.
 _SONNET_MODEL_ID = "claude-sonnet-4-6"
+# The deep-agent lead's model, sourced from config like HAIKU_MODEL_ID.
+DEEP_MODEL_ID = ModelResolver.from_file().resolve("deep_agent").model_id
 
 MakePipeline = Callable[..., tuple[Pipeline, Path]]
 
@@ -206,8 +209,8 @@ def test_low_confidence_routes_to_a_clarification_response(
 def test_deep_request_dispatches_to_the_deep_agent_and_pauses(
     make_pipeline: MakePipeline, principal: Principal
 ) -> None:
-    # block 4-seam: a deep classification now dispatches to the deep_agent stub,
-    # which proposes a plan and pauses for confirmation (AWAITING_INPUT).
+    # block 4e: a deep classification dispatches the REAL lead, which plans
+    # with ONE LLM call and pauses for confirmation (AWAITING_INPUT).
     pipeline, root = make_pipeline(route="deep")
 
     result = pipeline.process(
@@ -216,12 +219,16 @@ def test_deep_request_dispatches_to_the_deep_agent_and_pauses(
 
     trace = _trace(root, result.trace_id)
     assert trace["routing"]["decision"] == "deep"
-    # the stub reasons by fiat: no strategy LLM call, and it writes nothing
-    assert trace["llm_calls"] == []
+    # exactly one strategy LLM call — the lead's planning call on opus
+    assert [c["agent"] for c in trace["llm_calls"]] == ["lead"]
+    assert trace["llm_calls"][0]["model_source"] == "strategy:deep_agent"
     assert trace["actions_taken"] == []
-    # only the classifier (Haiku) is priced — the stub made no model call
+    # classifier (Haiku) + lead (opus) are both priced into the one trace
     breakdown = trace["cost"]["model_breakdown"]
-    assert {b["model"] for b in breakdown} == {HAIKU_MODEL_ID}
+    assert {b["model"] for b in breakdown} == {HAIKU_MODEL_ID, DEEP_MODEL_ID}
+    # the trace plan block is populated and awaiting confirmation
+    assert trace["plan"]["status"] == "proposed"
+    assert trace["plan"]["phase"] == "awaiting_confirmation"
     # the conversation is paused with a pending plan to resume next turn
     conversation = ConversationStore(root / "conversations").get("c-1")
     assert conversation is not None
@@ -234,13 +241,14 @@ def test_deep_continuation_turn_resumes_the_plan_and_completes(
     make_pipeline: MakePipeline, principal: Principal
 ) -> None:
     # A paused deep agent resumes on the next turn (state-based continuation,
-    # not re-classification) and completes back to IDLE, clearing the plan.
+    # not re-classification): approval executes the plan (specialist +
+    # synthesis) and completes back to IDLE, clearing the plan.
     pipeline, root = make_pipeline(route="deep")
     pipeline.process(
         conversation_id="c-1", message="plan a big migration", principal=principal
     )
 
-    pipeline.process(
+    result = pipeline.process(
         conversation_id="c-1", message="looks good, go ahead", principal=principal
     )
 
@@ -249,6 +257,13 @@ def test_deep_continuation_turn_resumes_the_plan_and_completes(
     assert conversation.state is ConversationState.IDLE
     assert conversation.pending_plan_id is None
     assert conversation.active_strategy is None
+    # the executed plan is in the trace: researcher step + lead synthesis,
+    # complete, with the write gate having had nothing to write (no ActionTool)
+    trace = _trace(root, result.trace_id)
+    assert [c["agent"] for c in trace["llm_calls"]] == ["researcher", "lead"]
+    assert trace["plan"]["status"] == "complete"
+    assert trace["plan"]["approved_version"] == 1
+    assert trace["actions_taken"] == []
 
 
 def test_pipeline_honours_strategy_next_state(
