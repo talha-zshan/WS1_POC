@@ -8,8 +8,13 @@
 > (decisions + reasoning). `TRACE_SCHEMA.md` defines the audit record. This
 > document explains the *built system* and is kept current as code lands.
 >
-> **Status:** Current through Phase 4 block 4c (Docker sandbox built; DockerSandbox implements ExecutionTool). Update when a component
-> differs from what is described, or when a pending section can be filled in.
+> **Status:** Current through the Phase 4 flagship-groundwork sub-block (two
+> code guards — a repo-relative path guard and a plan-shape review-gate rule —
+> plus the three GitHub write tools (branch/push/PR) and the `build_pipeline`
+> live-wiring switch that the flagship e2e will use). The gating e2e itself,
+> the D14 web UI, the showcase run, and the D4 invariant sweep are not built
+> yet. Update when a component differs from what is described, or when a
+> pending section can be filled in.
 
 ---
 
@@ -114,7 +119,7 @@ chatbot/strategies/  fast/, react/, deep_agent/ — each self-contained
 chatbot/skills/      the loader + composer (mechanism only; content is external)
 chatbot/tools/       tool interface + registry + file_reader, sandbox, etc.
 chatbot/mcp/         MCP adapter + per-integration modules (read-only)
-chatbot/validation/  input, route, tool-schema, plan, action checkpoints
+chatbot/validation/  input, route, tool-schema, plan, paths, action checkpoints
 chatbot/models/      the three-level model resolver
 chatbot/tracing/     trace dataclasses, builder, store (+ blobs)
 data/                conversations/, plans/, traces/ — runtime state
@@ -340,6 +345,7 @@ write    GATED — changing a real external system (e.g. opening a GitHub
 - **Write is gated, not open.** `AccessMode.WRITE` exists, but nothing can act on it without two things both being true: the trace builder's `write_gate_open` flag, and the tool itself declaring `access_mode="write"` and implementing `ActionTool`. Fast and react never see the gate open — it is only the deep agent, and only after the human has approved a plan that named the write, that a `WRITE` tool call is allowed through. Everywhere else, `record_tool_call` and `record_external_data_access` still raise on `access_mode=="write"` — the read-only invariant is not removed, only conditionally lifted for the one approved path.
 - The gate itself lives in the shared `react/loop.py` (`_run_tool`), not in any one tool — a WRITE tool call with the gate closed produces no `ToolCall`, no `ActionTaken`, and no external side effect. A successful write is linked to its audit record: the `ToolCall` it produced and the `ActionTaken` describing what changed are cross-referenced, and `validate_cross_refs()` checks that link resolves.
 - The trace proves the boundary either way: `execution_events` record every sandboxed run; `actions_taken` is empty for every fast/react request and for any deep-agent request whose plan was never approved — it is populated only when a real, approved write happened.
+- Two code-level guards narrow the write path further (flagship groundwork, PRD §13). First, `validation/plan.py`'s `validate_plan` rejects — before storage or execution — any plan where a `lead` (action) step does not depend, directly or transitively, on a REQUIRED `reviewer` step; an optional reviewer is no gate. Second, `tools/github_write_tool.py`'s `GitHubPushFilesTool` refuses in code to push directly to a protected branch (`main`/`master`) — the agent can only push to a new branch and open a PR, so a human merge stays the second gate on top of the plan-approval gate (Decision D12). Neither guard reconciles the plan text's *content* against the concrete write parameters chosen at execution time, or checks that a reviewer step's verdict was actually "approve" rather than merely having run — both are accepted POC-scope residual risks (see `PHASE_PLAN.md`'s decision log).
 
 ---
 
@@ -373,9 +379,27 @@ subtype `access_mode="write"` is legal on. POC tools: `JiraSearchIssuesStub`
 (read, returns canned issues), `SkillTool` (read, the on-demand user-skill
 accessor for react/deep), `DockerSandbox` (block 4c — implements
 `ExecutionTool`; Docker `--network none`, resource caps, PRD §8.2 outcome
-classification, `sandbox/Dockerfile` premade image), and the two GitHub MCP
-tools (block 4b) — `GitHubReadTool` (`ExternalDataTool`, reads file contents)
-and `GitHubWriteTool` (`ActionTool`, opens an issue; gated per §9).
+classification, `sandbox/Dockerfile` premade image), and the GitHub MCP tools
+— `GitHubReadTool` (`ExternalDataTool`, reads file contents; block 4b) and four
+`ActionTool`s gated per §9: `GitHubWriteTool` (opens an issue; block 4b), and
+the flagship-groundwork trio `GitHubCreateBranchTool`, `GitHubPushFilesTool`,
+and `GitHubCreatePullRequestTool` — the writes the D12 gating journey needs.
+`GitHubPushFilesTool` carries model-generated file paths (the writer
+specialist's `extract_files()` output, documented as UNVALIDATED), so it routes
+every path through `validation/paths.py`'s `check_relative_path` — a strict
+textual repo-relative-path guard (rejects absolute/traversal/backslash paths
+and the full Unicode control+format character space, which could otherwise
+hide an invisible character in a PR diff) — before any MCP call, and refuses a
+push straight to a protected branch (see §9).
+
+`core/live_tools.py` builds the two toolsets the flagship run wires onto a
+live pipeline: `build_live_read_tools` (the GitHub read tool) and
+`build_live_action_tools` (the Docker sandbox plus the three gated GitHub
+writes), both over one shared `McpClient`. `core/pipeline.py`'s
+`build_pipeline` gains a `live_external_tools: bool = False` switch — off by
+default, so units and the plain CLI stay fully offline; `True` is the
+flagship's deliberate opt-in, spawning the real GitHub MCP server and failing
+fast without the PAT.
 
 **MCP** (`tools/mcp_client.py`) — WS1 talks to MCP servers through its own
 synchronous stdio/JSON-RPC 2.0 client, not the Anthropic SDK's MCP connector

@@ -45,6 +45,7 @@ if TYPE_CHECKING:
     from chatbot.models.pricing import Pricing
     from chatbot.models.resolver import ModelResolver
     from chatbot.skills.registry import SkillRegistry
+    from chatbot.tools.interface import Tool
 
 logger = logging.getLogger(__name__)
 
@@ -321,6 +322,7 @@ def build_pipeline(
     model_resolver: ModelResolver | None = None,
     pricing: Pricing | None = None,
     skill_registry: SkillRegistry | None = None,
+    live_external_tools: bool = False,
 ) -> Pipeline:
     """Wire the production pipeline from settings, registering spine strategies.
 
@@ -330,6 +332,12 @@ def build_pipeline(
     Anthropic client built from ``settings.anthropic_api_key``, and a skill
     registry over the LOCAL user-skill store at ``settings.user_skills_dir``
     (Decision A).
+
+    ``live_external_tools=True`` is the flagship switch: it spawns WS1's own
+    GitHub MCP server (fails fast without the PAT), registers the GitHub READ
+    tool, and hands the lead its action toolset — the Docker sandbox plus the
+    three gated GitHub write tools. Off by default: units and the plain CLI
+    stay fully offline.
     """
     from chatbot.core.classifier import RouteClassifier
     from chatbot.core.conversation_store import ConversationStore
@@ -362,6 +370,19 @@ def build_pipeline(
     tools = ToolRegistry()
     tools.register(JiraSearchIssuesStub())
 
+    action_tools: tuple[Tool, ...] = ()
+    if live_external_tools:
+        from chatbot.core.live_tools import (
+            build_live_action_tools,
+            build_live_read_tools,
+        )
+        from chatbot.tools.github_mcp import build_github_mcp_client
+
+        github_client = build_github_mcp_client()
+        for tool in build_live_read_tools(github_client):
+            tools.register(tool)
+        action_tools = build_live_action_tools(github_client)
+
     registry = StrategyRegistry()
     registry.register(
         FastStrategy(
@@ -382,8 +403,8 @@ def build_pipeline(
     )
     # block 4e: the real lead — plans on opus (strategy default), pauses for
     # approval, then delegates to the sonnet specialists. It owns the plan
-    # store. action_tools (WRITE, e.g. the GitHub write tool) are wired at the
-    # flagship block; until then the opened gate has nothing it could write with.
+    # store. action_tools stay () unless live_external_tools wired the
+    # sandbox + gated GitHub writes above (flagship block).
     registry.register(
         DeepAgentStrategy(
             plan_store=PlanStore(settings.plans_dir),
@@ -392,6 +413,7 @@ def build_pipeline(
             pricing=price_table,
             skill_registry=skills,
             tool_registry=tools,
+            action_tools=action_tools,
         )
     )
     return Pipeline(

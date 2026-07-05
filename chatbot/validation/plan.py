@@ -24,11 +24,12 @@ _CHECKS = (
     "unique_step_ids",
     "valid_dependencies",
     "no_cycles",
+    "lead_steps_review_gated",
 )
 
 
 class PlanStepLike(Protocol):
-    """The minimal step surface validation needs (id, agent, dependencies)."""
+    """The minimal step surface validation needs (id, agent, deps, required)."""
 
     @property
     def id(self) -> int: ...
@@ -39,12 +40,17 @@ class PlanStepLike(Protocol):
     @property
     def depends_on(self) -> tuple[int, ...]: ...
 
+    @property
+    def required(self) -> bool: ...
+
 
 def validate_plan(
     *,
     steps: Sequence[PlanStepLike],
     registered_agents: Collection[str],
     at: str,
+    action_agent: str = "lead",
+    review_agent: str = "reviewer",
 ) -> ValidationCheckpoint:
     """Validate a plan's structure; ``halted=True`` means do not store or run it."""
     findings: list[str] = []
@@ -75,6 +81,12 @@ def validate_plan(
     if _has_cycle(steps):
         findings.append("dependency cycle detected among plan steps")
 
+    findings.extend(
+        _review_gate_findings(
+            steps, action_agent=action_agent, review_agent=review_agent
+        )
+    )
+
     passed = not findings
     return ValidationCheckpoint(
         stage="plan",
@@ -84,6 +96,57 @@ def validate_plan(
         halted=not passed,
         at=at,
     )
+
+
+def _review_gate_findings(
+    steps: Sequence[PlanStepLike], *, action_agent: str, review_agent: str
+) -> list[str]:
+    """Findings for action-agent steps not gated by a required review step.
+
+    A step assigned to the action agent (the lead) is the external-action
+    seam — under an approved plan it runs with the write tools and an open
+    gate. Structurally requiring a REQUIRED review step somewhere in its
+    dependency chain means execution can never reach an external write
+    without a review having completed first (an optional review is no gate:
+    its failure would not stop the run).
+    """
+    by_id = {step.id: step for step in steps}
+    findings: list[str] = []
+    for step in steps:
+        if step.agent != action_agent:
+            continue
+        if not _review_gated(step, by_id, review_agent):
+            findings.append(
+                f"step {step.id} ({action_agent!r}) must depend, directly or "
+                f"transitively, on a required {review_agent!r} step — "
+                "external actions are review-gated"
+            )
+    return findings
+
+
+def _review_gated(
+    step: PlanStepLike,
+    by_id: dict[int, PlanStepLike],
+    review_agent: str,
+) -> bool:
+    """Whether a required review step appears in ``step``'s dependency chain.
+
+    Missing deps are skipped (reported separately) and a visited set makes
+    the walk cycle-safe — a cyclic plan is also reported separately and must
+    not hang this check.
+    """
+    seen: set[int] = set()
+    frontier = list(step.depends_on)
+    while frontier:
+        dep_id = frontier.pop()
+        if dep_id in seen or dep_id not in by_id:
+            continue
+        seen.add(dep_id)
+        dep = by_id[dep_id]
+        if dep.agent == review_agent and dep.required:
+            return True
+        frontier.extend(dep.depends_on)
+    return False
 
 
 def _has_cycle(steps: Sequence[PlanStepLike]) -> bool:

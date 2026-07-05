@@ -26,6 +26,20 @@
 > note: `tests/unit/tracing/test_trace.py`'s block-4a additions and
 > `tests/unit/tools/test_sandbox.py` (block 4c) are still not fully
 > catalogued — see the block-4b-and-tests-registry-gap note in agent memory.
+>
+> **Coverage note (2026-07-05, flagship groundwork):** the verified current
+> suite total is 452 unit + 5 integration + 3 e2e (460 total; 455 when
+> unit+e2e are combined), 95% coverage, confirmed via
+> `.venv/bin/python -m pytest --collect-only -q` per directory and
+> `pytest tests/unit tests/e2e -q` for the coverage figure. Four new files are
+> fully catalogued below: `tests/unit/validation/test_paths.py` (new, 31
+> cases from 3 defs), `tests/unit/core/test_live_tools.py` (new, 3 tests),
+> `tests/unit/tools/test_github_flagship_write_tools.py` (new, 17 cases from
+> 14 defs), and `tests/unit/validation/test_plan.py` (+8 tests for the new
+> lead-steps-review-gated rule, 16 total). The remaining known gap is
+> unchanged and still exactly the two files noted above and in the
+> block-4b-and-tests-registry-gap agent-memory note: `test_trace.py`'s
+> block-4a additions and `test_sandbox.py` (block 4c).
 
 ---
 
@@ -139,6 +153,24 @@ Shared fixtures only (no tests). Provides:
 |-----------|---------------|------|-------|
 | `test_dispatch_resolves_and_executes_the_registered_strategy` | The dispatcher looks up a strategy by name in the registry and calls `execute`. | unit | |
 | `test_dispatch_raises_for_an_unregistered_strategy` | Dispatching an unknown strategy name raises `UnknownStrategyError`. | unit | |
+
+---
+
+## tests/unit/core/test_live_tools.py
+
+3 tests. Module under test: `chatbot.core.live_tools` (flagship groundwork —
+new file)
+
+`build_live_read_tools` and `build_live_action_tools` — the two toolsets the
+flagship run wires onto `build_pipeline(live_external_tools=True)`, built from
+one shared `McpClient`. Fully offline (a no-op fake transport; the default
+`DockerSandbox` construction never touches the Docker daemon).
+
+| Test name | What it checks | Type | Notes |
+|-----------|---------------|------|-------|
+| `test_live_read_tools_are_read_only` | `build_live_read_tools` returns exactly the GitHub read tool, `access_mode` READ. | unit | |
+| `test_live_action_tools_are_sandbox_plus_gated_writes` | `build_live_action_tools` returns the sandbox followed by the three gated GitHub writes (branch/push/PR), all `access_mode` WRITE, all `ActionTool` and none an `ExecutionTool` (the dual-claim shape the loop refuses outright). | unit | |
+| `test_default_sandbox_is_constructed_offline` | Omitting the `sandbox` override still constructs a real `DockerSandbox` without touching the Docker daemon. | unit | |
 
 ---
 
@@ -300,13 +332,16 @@ Shared fixtures only (no tests). Provides:
 
 ## tests/unit/validation/test_plan.py
 
-8 tests. Module under test: `chatbot.validation.plan` (block 4e — new file)
+16 tests. Module under test: `chatbot.validation.plan` (block 4e — new file;
++8 tests at the flagship-groundwork sub-block for the new review-gate rule)
 
 The structural checkpoint the deep-agent lead runs on every LLM-generated plan
 before storing, presenting, or executing it: non-empty, every step assigned to
 a registered agent, unique step ids, dependencies that reference real steps,
-and an acyclic dependency graph. Content quality is the human approver's
-judgment; this module only checks structure.
+an acyclic dependency graph, and (flagship groundwork) a write-bearing `lead`
+step must depend, directly or transitively, on a REQUIRED `reviewer` step.
+Content quality is the human approver's judgment; this module only checks
+structure.
 
 | Test name | What it checks | Type | Notes |
 |-----------|---------------|------|-------|
@@ -316,8 +351,35 @@ judgment; this module only checks structure.
 | `test_duplicate_step_ids_halt` | Two steps sharing the same id halts with a "duplicate" finding. | unit | |
 | `test_a_dependency_on_a_missing_step_halts` | A step depending on an id that doesn't exist halts, naming the missing id. | unit | |
 | `test_a_self_dependency_halts` | A step depending on its own id halts. | unit | |
+| `test_dependencies_may_reference_steps_listed_later` | List order is not execution order — a step depending on an id listed after it still passes; only the graph matters. | unit | |
 | `test_a_dependency_cycle_halts` | A 3-step circular dependency chain halts with a "cycle" finding (iterative DFS colouring). | unit | |
 | `test_all_findings_are_reported_together` | A plan with multiple simultaneous problems (unknown agent + duplicate id + missing dependency) reports all of them in one pass, not just the first. | unit | |
+| `test_a_lead_step_with_a_direct_required_reviewer_dep_passes` | A `lead` step directly depending on a required `reviewer` step passes. | unit | flagship groundwork |
+| `test_a_lead_step_with_a_transitive_required_reviewer_dep_passes` | A `lead` step gated by a required `reviewer` earlier in its dependency chain (not a direct dep) passes. | unit | flagship groundwork |
+| `test_a_lead_step_with_no_reviewer_anywhere_halts` | A `lead` step with no reviewer anywhere in its dependency chain halts, naming the review-gate finding. | unit | flagship groundwork |
+| `test_a_reviewer_on_a_parallel_branch_does_not_gate_the_lead_step` | A reviewer step that exists in the plan but not in the `lead` step's own dependency chain does not satisfy the gate. | unit | flagship groundwork |
+| `test_an_optional_reviewer_does_not_gate_the_lead_step` | A `reviewer` step with `required=False` does not satisfy the gate (an optional review's failure would not stop the run, so it is no gate). | unit | flagship groundwork |
+| `test_a_plan_without_lead_steps_needs_no_reviewer` | A plan with no `lead`-assigned step passes with no review-gate finding at all. | unit | flagship groundwork |
+| `test_review_gate_walk_survives_a_dependency_cycle` | A cyclic plan still gets both the "cycle" finding and the review-gate finding — the gate walk's visited-set makes it cycle-safe rather than hanging. | unit | flagship groundwork |
+
+---
+
+## tests/unit/validation/test_paths.py
+
+31 cases (3 defs — 2 parametrised). Module under test: `chatbot.validation.paths`
+(flagship groundwork — new file)
+
+`check_relative_path` is the matching guard for the writer specialist's
+`extract_files()` documented "paths returned UNVALIDATED" contract, for
+consumers with no local filesystem to resolve against (`GitHubPushFilesTool`).
+Purely textual: returns `None` for a safe repo-relative path, or a short
+human-readable rejection reason.
+
+| Test name | What it checks | Type | Notes |
+|-----------|---------------|------|-------|
+| `test_safe_relative_paths_are_accepted` | 8 parametrised safe paths (plain names, nested dirs, a space inside a segment, a dotfile segment, leading dots in a name) are all accepted (`None`). | unit | |
+| `test_unsafe_paths_are_rejected_with_a_reason` | 22 parametrised unsafe paths — empty, absolute (POSIX/UNC/drive-letter), backslash, home (`~`), `.`/`..` segments (incl. embedded and trailing), NUL/newline/C1 control chars, and Unicode zero-width-space/RTL-override (Cf) characters — are all rejected with a non-empty reason. | unit | Zero-width/RTL-override chars are rejected because they could hide an invisible character in a PR diff, spoofing what a reviewer approves. |
+| `test_overlong_path_is_rejected` | A path beyond the 512-character cap is rejected with a "long" reason. | unit | |
 
 ---
 
@@ -580,6 +642,38 @@ enforcement is covered in `test_react_loop.py`, where the gate lives.
 
 ---
 
+## tests/unit/tools/test_github_flagship_write_tools.py
+
+17 cases (14 defs — 1 parametrised x4). Module under test:
+`chatbot.tools.github_write_tool` (flagship groundwork — new tools in an
+existing block-4b file: `GitHubCreateBranchTool`, `GitHubPushFilesTool`,
+`GitHubCreatePullRequestTool`)
+
+The three writes the D12 gating journey needs, completing the gated write path
+started at block 4b. Same seam as `test_github_write_tool.py`: a real
+`McpClient` over a fake transport, no subprocess, no network. `push_files` is
+the one carrying model-generated paths, so its rejection-before-any-MCP-call
+behaviour (unsafe path, protected branch) is covered explicitly.
+
+| Test name | What it checks | Type | Notes |
+|-----------|---------------|------|-------|
+| `test_create_branch_is_a_write_action_tool` | `GitHubCreateBranchTool` satisfies `ActionTool`, `access_mode` WRITE, name `github_create_branch`. | unit | |
+| `test_create_branch_calls_mcp_with_optional_from_branch` | `call` sends `create_branch` with owner/repo/branch and an optional `from_branch`. | unit | |
+| `test_create_branch_validates_before_calling_the_server` | A missing `branch` returns an error without any `tools/call`. | unit | |
+| `test_create_branch_action_targets_repo_at_branch` | `describe_action` returns an `ActionTaken` with `target="o/r@feat-x"`, `result_status="success"`, `reversible=True`. | unit | |
+| `test_push_files_translates_the_files_map_for_mcp` | `call` translates a `{path: contents}` object into the MCP `files` list shape and forwards the commit message. | unit | |
+| `test_push_files_rejects_an_unsafe_path_without_calling_the_server` | A traversal path (`../escape.py`) in `files` is rejected — naming the offending path — before any `tools/call`. | unit | |
+| `test_push_files_refuses_a_protected_branch` | 4 parametrised branch values (`main`, `master`, `MAIN`, `" main "`) are all refused with a "protected" error and no `tools/call` — case/whitespace-insensitive. | unit | D12 |
+| `test_push_files_rejects_an_empty_files_map` | An empty or non-dict `files` value is rejected. | unit | |
+| `test_push_files_rejects_non_string_content` | Non-string file content is rejected. | unit | |
+| `test_push_files_action_targets_repo_at_branch` | `describe_action` returns `operation="push_files"`, `target="o/r@feat-x"`, `reversible=True`. | unit | |
+| `test_create_pull_request_calls_mcp` | `call` sends `create_pull_request` with owner/repo/title/head/base/body. | unit | |
+| `test_create_pull_request_requires_head_and_base` | Missing `head`/`base` returns an error without any `tools/call`. | unit | |
+| `test_create_pull_request_action_targets_the_merge_direction` | `describe_action` returns `target="o/r:feat-x->main"`, `result_status="success"`, `reversible=True`. | unit | |
+| `test_failed_mcp_write_maps_to_error_action` | An MCP-level error result maps to `describe_action`'s `result_status="error"` with the error message carried through. | unit | |
+
+---
+
 ## tests/unit/tools/test_jira_stub.py
 
 4 tests. Module under test: `chatbot.tools.jira_stub` (Phase 3 — new file)
@@ -834,6 +928,7 @@ journey against an approved target repo, D12). PASSED live at build time.
 | Core -- ConversationAgent | test_conversation_agent.py | 7 | Single writer of state (PRD 6) |
 | Core -- ConversationStore | test_conversation_store.py | 5 | Persistence round-trip, path traversal defence |
 | Core -- Dispatcher | test_dispatcher.py | 2 | Strategy resolution by name |
+| Core -- Live tools | test_live_tools.py | 3 | Flagship read/action toolset wiring over one shared McpClient, offline-safe DockerSandbox construction (flagship groundwork) |
 | Core -- Pipeline | test_pipeline.py | 18 | Trace on every request, trace on failure, next_state (D1), route validation, classifier cost accumulation (D6), clarification + real deep-agent plan/execute dispatch (block 4e) |
 | Core -- Registries | test_registries.py | 6 | Register/get/list, duplicate rejection |
 | Core -- Classifier | test_classifier.py | 15 | Two-question Haiku rubric, JSON parsing, sentinel on malformed output, token cost threading (D6) |
@@ -859,17 +954,19 @@ journey against an approved target repo, D12). PASSED live at build time.
 | Tools -- MCP client | test_mcp_client.py | 18 | Decision K.1 stdio/JSON-RPC client: handshake, auto-init, id-matching, notification-skip cap, StdioTransport robustness (timeout, oversized line, invalid JSON, dead server, kill-on-teardown) |
 | Tools -- GitHub read | test_github_read_tool.py | 7 | READ ExternalDataTool over get_file_contents; schema, validation, MCP-error mapping, describe_access |
 | Tools -- GitHub write | test_github_write_tool.py | 7 | WRITE ActionTool over create_issue; schema, validation, MCP-error mapping, describe_action (Decision K) |
+| Tools -- GitHub flagship writes | test_github_flagship_write_tools.py | 17 cases (14 defs) | Branch/push/PR ActionTools completing the D12 gated write path; push_files path-guard + protected-branch refusal before any MCP call (flagship groundwork) |
 | Tracing -- Hashing | test_hashing.py | 7 | SHA-256 determinism, key-order independence |
 | Tracing -- Schema | test_schema.py | 6 | Frozen dataclass, schema-order keys, explicit nulls |
 | Tracing -- Store | test_store.py (tracing) | 7 | Write-once, blob persistence, path traversal defence |
 | Tracing -- Builder | test_trace.py | 40+ (58 actual — see file section) | Integrity hash, actions_taken tier-scoped boundary (Decision K), full recording surface, D3 convenience method, add_cost accumulation (D6), write-guard (D4 partial, access_mode=="write" raises unless gate open), cross-ref validation for linked ActionTaken (block 4b) |
 | Validation -- Input | test_input.py | 5 | Well-formed check, size cap, no type gate |
 | Validation -- Route | test_route.py | 3 | Attachment+fast halts, attachment+react passes (PRD 12.1, PRD 13) |
-| Validation -- Plan | test_plan.py | 8 | Structural plan checkpoint: non-empty, registered agents, unique ids, valid/acyclic dependencies, all findings reported together (block 4e, PRD §13) |
+| Validation -- Plan | test_plan.py | 16 | Structural plan checkpoint: non-empty, registered agents, unique ids, valid/acyclic dependencies, all findings reported together (block 4e); lead-steps-review-gated rule — direct/transitive/parallel-branch/optional-reviewer/cycle-safe cases (flagship groundwork, PRD §13) |
+| Validation -- Paths | test_paths.py | 31 cases (3 defs) | Repo-relative path guard for GitHub push_files: safe paths accepted, absolute/traversal/backslash/control+format-char paths rejected with a reason, overlong path capped (flagship groundwork, PRD §13) |
 | E2E -- Spine | test_spine.py | 2 | Full pipeline acceptance, WS1 boundary invariant, Phase 2 llm_call + cost + skills; Phase 3 two-model cost breakdown |
 | E2E -- React Journey | test_react_journey.py | 1 | Full react acceptance: classifier routes, loop runs tool, trace complete, D10 user_skills empty, D6 two-model cost, actions_taken == [] |
 | Integration -- GitHub MCP | test_github_mcp_integration.py | 1 | Live, read-only smoke test against the real github-mcp-server (Decision K.1); skipped unless Docker + PAT present |
-| **Total catalogued below** | **39 files** | **346+ rows** | See the coverage note at the top of this document — the verified actual suite total (via `pytest --collect-only`) is 393 unit + 5 integration + 3 e2e = 401 tests (396 when unit+e2e are combined); the remaining gap is `test_trace.py`'s block-4a additions (58 actual tests, only 40 catalogued) and `tests/unit/tools/test_sandbox.py` (block 4c — no section in this file at all yet), not yet backfilled into this registry. |
+| **Total catalogued below** | **42 files** | **405+ rows** | See the coverage note at the top of this document — the verified actual suite total (via `pytest --collect-only`) is 452 unit + 5 integration + 3 e2e = 460 tests (455 when unit+e2e are combined); the remaining gap is `test_trace.py`'s block-4a additions (58 actual tests, only 40 catalogued) and `tests/unit/tools/test_sandbox.py` (block 4c — no section in this file at all yet), not yet backfilled into this registry. |
 
 ---
 

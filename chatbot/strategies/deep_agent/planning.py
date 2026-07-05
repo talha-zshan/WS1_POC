@@ -64,6 +64,9 @@ Rules:
 - Every task must be self-contained: the agent sees ONLY its task text plus
   the results of the steps it depends on.
 - Mark a step "required": false only if the plan still makes sense without it.
+- Any "lead" step must have a "reviewer" step with "required": true in its
+  dependency chain (directly or through earlier steps): an external action is
+  never taken unreviewed.
 - Plan only what the request needs — fewer, sharper steps beat many vague ones.
 """
 

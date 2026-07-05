@@ -12,14 +12,26 @@
 ```
 PHASE:          4 — Deep agent core
 STATUS:         IN_PROGRESS (blocks 4a + 4-seam + 4-loop + 4c + 4b + 4d + 4e
-                BUILT + reviewed + green; 396 unit+e2e tests [393 unit + 3
-                e2e] + 5 integration tests)
-WORKING ON:     block flagship (E2E journey + D4 sweep)
-NEXT STEP:      build the flagship block: wire GitHub branch/push/PR write
-                tools + the sandbox onto the lead's action_tools, run the
-                gating e2e (read repo -> generate -> sandbox-check -> open a
-                real PR on a new branch of this repo, D12) + a showcase D14
-                UI-slice run, full D4 invariant sweep -> human confirms
+                BUILT + reviewed + green; flagship-groundwork sub-block ALSO
+                BUILT + reviewed + green; 455 unit+e2e tests [452 unit + 3
+                e2e] + 5 integration tests, 95% coverage)
+WORKING ON:     block flagship (E2E journey + D4 sweep) — groundwork done;
+                REVISED sequencing agreed 2026-07-05 (PHASE_PLAN.md decision
+                log)
+NEXT STEP:      groundwork (the two code guards + the three GitHub write
+                tools + live pipeline wiring) is DONE — see NOTE below.
+                Remaining: (1) the gating e2e, CLI-driven, before any UI
+                work: real repo -> generate a small script/doc ->
+                sandbox-check -> open a real PR on a new branch of this
+                repo (D12; human merge is the second gate). (2) then the
+                D14 web UI (chat tab + Jira board tab), pulled forward from
+                Phase 6, built by the MAIN SESSION under normal TDD -- not
+                the deep agent. (3) then the showcase run: the deep agent
+                implements a small ticket picked from the UI's Jira board
+                tab (thin-reference handoff -> plan -> human approves on
+                the plan card -> execute -> PR on a new branch), validating
+                the Jira-ticket-to-PR flow end to end. (4) full D4
+                invariant sweep + security-reviewer -> human confirms
                 before phase close
 BLOCKED ON:     nothing
 NOTE:           TRACE_SCHEMA.md frozen amendment (Decisions P4-B + K) APPLIED
@@ -59,6 +71,43 @@ NOTE:           TRACE_SCHEMA.md frozen amendment (Decisions P4-B + K) APPLIED
                 shape change (3 pre-existing PROSE gaps flagged for later
                 human-authorised reconciliation — PHASE_PLAN.md decision
                 log).
+                FLAGSHIP GROUNDWORK BUILT + reviewed + green (NOT the whole
+                flagship block — the gating e2e, D14 UI, showcase run, and
+                D4 sweep remain): two code guards plus the three GitHub
+                write tools plus live pipeline wiring the flagship e2e will
+                use. validation/paths.py (new): check_relative_path, a
+                strict textual repo-relative path guard (rejects empty/
+                overlong/absolute/drive/UNC/home/backslash paths, "."/".."/
+                empty segments, and the full Unicode Cc/Cf control+format
+                space) — the matching guard for the writer's
+                extract_files() "paths returned UNVALIDATED" contract, for
+                a consumer with no local filesystem to resolve against.
+                validation/plan.py gains lead_steps_review_gated: any
+                write-bearing `lead` step must depend, directly or
+                transitively, on a REQUIRED `reviewer` step (an optional
+                reviewer is no gate). github_write_tool.py gains three new
+                gated WRITE ActionTools completing the D12 journey:
+                GitHubCreateBranchTool, GitHubPushFilesTool,
+                GitHubCreatePullRequestTool; push_files routes every path
+                through check_relative_path before any MCP call and
+                refuses in code a push to a protected branch (main/master)
+                — the agent cannot bypass the PR by committing straight to
+                main. core/live_tools.py (new) + core/pipeline.py gain
+                build_pipeline(live_external_tools=True): spawns the real
+                GitHub MCP client (fails fast without the PAT), registers
+                the read tool, hands the lead the sandbox + gated writes —
+                off by default, units/CLI stay fully offline. 455
+                unit+e2e (452 unit + 3 e2e) + 5 integration tests green,
+                95% coverage, ruff+mypy strict clean. Reviewed by
+                python-reviewer, ws1-invariants (19/19 PASS), trace-builder,
+                security-reviewer — all HIGH/MED fixed except two accepted
+                POC-scope residual risks recorded in PHASE_PLAN.md's
+                decision log: (1) the plan-hash/review-gate check the
+                plan's SHAPE, not whether the approved step text matches
+                the concrete write parameters chosen at execution time;
+                (2) the review-gate is an ordering/audit guarantee (a
+                required reviewer ran) not a content gate (its verdict
+                isn't checked). No TRACE_SCHEMA.md change.
                 4b BUILT + reviewed + green: WS1's own stdio/JSON-RPC MCP
                 client (mcp_client.py, Decision K.1 option-b) spawns a
                 digest-pinned github-mcp-server container; GitHubReadTool
@@ -87,8 +136,9 @@ NOTE:           TRACE_SCHEMA.md frozen amendment (Decisions P4-B + K) APPLIED
                 returned UNVALIDATED (consumers must reject traversal/
                 absolute paths). No TRACE_SCHEMA.md change; write gate
                 untouched (nothing in 4d calls open_write_gate).
-                Build order: 4a, 4-seam, 4-loop, 4c, 4b, 4d, 4e done;
-                flagship remains.
+                Build order: 4a, 4-seam, 4-loop, 4c, 4b, 4d, 4e, flagship
+                groundwork done; the gating e2e, D14 UI, showcase run, and
+                D4 sweep remain.
 PHASE DETAIL:   → read PHASE_PLAN.md § "Phase 4 — Deep agent core"
 ```
 
@@ -155,10 +205,15 @@ actions_taken = []       always empty for fast/react — there is an acceptance
                          approved plan now populates actions_taken via a
                          linked ActionTaken record; the gate + GitHub write
                          tool landed at block 4b; the REAL lead (block 4e)
-                         now opens the gate on every approved plan, but no
-                         write-capable tool is wired to a step yet
-                         [action_tools defaults to empty], so actions_taken
-                         still stays [] in practice until the flagship block)
+                         now opens the gate on every approved plan; the
+                         flagship-groundwork sub-block added three more
+                         gated write tools (branch/push/PR) plus a
+                         build_pipeline(live_external_tools=True) switch to
+                         wire them onto the lead's action_tools, but that
+                         switch defaults to False, so actions_taken still
+                         stays [] in practice for units/CLI/plain
+                         build_pipeline() until the flagship e2e actually
+                         runs live)
 access_mode read-only    fast/react strategies never write; deep agent writes are
                          gated by plan-confirm (Decision K); the
                          access_mode=="write" guard is not removed — it was
