@@ -20,7 +20,7 @@ from chatbot.strategies.deep_agent.plan_store import PlanStore
 from chatbot.tracing.schema import Principal
 from chatbot.web.app import create_app
 from chatbot.web.chat import ChatService
-from config.settings import settings
+from config.settings import ROOT_DIR, settings
 
 # A single fixed principal for the POC UI (the demo user), mirroring demos/chat.py.
 _DEMO_PRINCIPAL = Principal(
@@ -37,7 +37,18 @@ def build_web_app() -> FastAPI:
     # demos/chat.py does. The ChatService reads the same conversation/plan dirs
     # the pipeline writes, so its post-turn reload sees the pipeline's state.
     skills = SkillRegistry.with_defaults(LocalSkillStore(settings.user_skills_dir))
-    pipeline = build_pipeline(settings, skill_registry=skills)
+    if settings.live_external_tools:
+        # The showcase path: the GitHub MCP subprocess reads the PAT from the
+        # process env, so lift it from .env first (never printed). Off by
+        # default, so the default server never touches .env for the PAT.
+        from chatbot.tools.github_mcp import load_pat_from_dotenv
+
+        load_pat_from_dotenv(ROOT_DIR)
+    pipeline = build_pipeline(
+        settings,
+        skill_registry=skills,
+        live_external_tools=settings.live_external_tools,
+    )
     chat_service = ChatService(
         pipeline=pipeline,
         conversation_store=ConversationStore(settings.conversations_dir),

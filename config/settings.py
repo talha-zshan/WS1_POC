@@ -39,6 +39,13 @@ class Settings(BaseSettings):
     # Sandbox
     sandbox_image: str = "ws1-sandbox:latest"
 
+    # Showcase / flagship: build the pipeline with the REAL external tools (WS1's
+    # own GitHub MCP server + Docker sandbox + the three gated GitHub writes).
+    # OFF by default so the default server, units, and CLI stay fully offline and
+    # the read-only invariant holds (actions_taken == []). Set
+    # LIVE_EXTERNAL_TOOLS=true (env/.env) to run the deep-agent showcase.
+    live_external_tools: bool = False
+
     class Config:
         env_file = ".env"
         env_file_encoding = "utf-8"

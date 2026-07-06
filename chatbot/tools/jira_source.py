@@ -24,26 +24,33 @@ class JiraIssue:
 
 
 # Fixed sample issues spanning several statuses so the board has real columns.
+# They are framed as WS1's own backlog so the deep-agent showcase (pick a ticket
+# -> plan -> approve -> PR) targets tasks that are actually implementable against
+# THIS repo. FOO-101 is the recommended showcase target: a small, self-contained
+# script the writer can generate AND run in the (network-none, no-repo-files)
+# sandbox to self-verify, matching the shape the flagship gating e2e proved.
 # NOTE: this canned set grew from 2 to 5 issues when the source was extracted at
-# D14-a (board-first). The agent's jira_search_issues tool now returns 5, so its
-# trace ExternalDataAccess.records_accessed reads 5 (was 2) — an expected side
-# effect of the D14-a merge, not a regression.
+# D14-a (board-first). The agent's jira_search_issues tool returns all 5, so its
+# trace ExternalDataAccess.records_accessed reads 5 (was 2) — expected.
 _CANNED_ISSUES: tuple[JiraIssue, ...] = (
     JiraIssue(
         key="FOO-101",
-        summary="Login page returns 500 on empty password",
+        summary=(
+            "Add a self-contained demo script that prints a short WS1 project "
+            "summary"
+        ),
         status="Open",
         url="https://jira.example.com/browse/FOO-101",
     ),
     JiraIssue(
         key="FOO-102",
-        summary="Add rate limiting to the search endpoint",
+        summary="Add rate limiting to the chat endpoint",
         status="In Progress",
         url="https://jira.example.com/browse/FOO-102",
     ),
     JiraIssue(
         key="FOO-103",
-        summary="Document the deployment runbook",
+        summary="Document the trace schema quickstart in docs/",
         status="Open",
         url="https://jira.example.com/browse/FOO-103",
     ),
@@ -55,7 +62,7 @@ _CANNED_ISSUES: tuple[JiraIssue, ...] = (
     ),
     JiraIssue(
         key="FOO-105",
-        summary="Upgrade the JSON parser to the patched release",
+        summary="Pin the GitHub MCP server image by digest",
         status="Done",
         url="https://jira.example.com/browse/FOO-105",
     ),
