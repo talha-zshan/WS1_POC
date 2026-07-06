@@ -8,13 +8,14 @@
 > (decisions + reasoning). `TRACE_SCHEMA.md` defines the audit record. This
 > document explains the *built system* and is kept current as code lands.
 >
-> **Status:** Current through the Phase 4 flagship-groundwork sub-block (two
-> code guards — a repo-relative path guard and a plan-shape review-gate rule —
-> plus the three GitHub write tools (branch/push/PR) and the `build_pipeline`
-> live-wiring switch that the flagship e2e will use). The gating e2e itself,
-> the D14 web UI, the showcase run, and the D4 invariant sweep are not built
-> yet. Update when a component differs from what is described, or when a
-> pending section can be filled in.
+> **Status:** Current through Phase 4 block D14-b (chat tab + plan-card/approve).
+> Built so far beyond flagship-groundwork: the gating e2e (a live two-turn
+> journey — plan, approve, create_branch → push_files → create_pull_request —
+> passed against a real GitHub repo, D12) and the D14 web UI's first two
+> sub-blocks (D14-a read-only Jira board, D14-b chat tab). D14-c (SSE live
+> progress + the "discuss in chat" thin-reference ticket handoff), the showcase
+> run, and the D4 invariant sweep are not built yet. Update when a component
+> differs from what is described, or when a pending section can be filled in.
 
 ---
 
@@ -122,7 +123,7 @@ chatbot/mcp/         MCP adapter + per-integration modules (read-only)
 chatbot/validation/  input, route, tool-schema, plan, paths, action checkpoints
 chatbot/models/      the three-level model resolver
 chatbot/tracing/     trace dataclasses, builder, store (+ blobs)
-chatbot/web/         FastAPI app (D14) — read-only Jira board now; chat +
+chatbot/web/         FastAPI app (D14) — read-only Jira board + chat tab now;
                      SSE progress to come (§10)
 frontend/            React + TypeScript + Vite UI over chatbot/web/ (D14)
 data/                conversations/, plans/, traces/ — runtime state
@@ -423,18 +424,32 @@ recorded as accepted POC-scope gaps, not fixed.
 
 **Web UI** (`web/`, `frontend/`, D14) — a thin FastAPI app over the existing
 pipeline, built by the main session under normal TDD (not the deep agent).
-`web/jira_board.py`'s `GET /api/jira/board` is the only live endpoint so far:
-a plain read adapter over `tools/jira_source.py`'s `JiraSource` — it groups
-issues into fixed status columns and never touches the pipeline, an LLM, the
-router, or the trace. `JiraSource` is the D14 "one source, two consumers"
-split: the agent's `JiraSearchIssuesStub` read tool and the board endpoint
-both read the same canned issue set, so a future real Jira MCP would replace
-one source behind both. `web/app.py`'s `create_app` wires CORS for local Vite
-development and serves the built `frontend/` single-page app (React +
-TypeScript + Vite + Tailwind) at `/` when present. The chat tab (a frontend
-over `pipeline.process`, including the deep agent's plan-card/approve moment)
-and SSE live-progress streaming are not built yet — see PHASE_PLAN.md's
-Phase 4 status for what remains.
+`web/jira_board.py`'s `GET /api/jira/board` is a plain read adapter over
+`tools/jira_source.py`'s `JiraSource` — it groups issues into fixed status
+columns and never touches the pipeline, an LLM, the router, or the trace.
+`JiraSource` is the D14 "one source, two consumers" split: the agent's
+`JiraSearchIssuesStub` read tool and the board endpoint both read the same
+canned issue set, so a future real Jira MCP would replace one source behind
+both. `web/chat.py`'s `POST /api/chat` is the chat surface: `ChatService.send()`
+drives `pipeline.process(...)` and then **reloads** the conversation from the
+store, because `PipelineResult` only carries the response text and trace id,
+not the resulting state or `pending_plan_id` — the reload is how the web layer
+learns the turn paused at `AWAITING_INPUT`. When it did, `ChatService` also
+loads the `StoredPlan` from the plan store and projects it (frozen dataclass
+in, DTO out — no `.save()` call either way) into a plan card the frontend
+renders with an Approve button; the "approval" is just the next chat message
+on that conversation, which resumes the deep agent and IS the approval
+(Decision K.1). Like the board endpoint, the chat endpoint is a pure reader of
+state — it never constructs a trace or opens the write gate itself; all of
+that still happens inside `pipeline.process`. `web/app.py`'s `create_app` is a
+pure, settings-free factory (wires CORS for local Vite development, mounts the
+board + chat routers, serves the built `frontend/` single-page app at `/` when
+present) so unit tests can build an app without touching config or the
+filesystem; `web/server.py` is the separate production entrypoint
+(`chatbot.web.server:app`) that imports real settings, calls `build_pipeline`,
+and constructs the real `ChatService` for `uvicorn` to serve. SSE live-progress
+streaming and the "discuss in chat" thin-reference ticket handoff are not built
+yet — see PHASE_PLAN.md's Phase 4 status for what remains.
 
 ---
 

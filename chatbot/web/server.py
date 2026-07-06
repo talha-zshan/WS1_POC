@@ -1,0 +1,50 @@
+"""Production wiring for the WS1 web UI — the uvicorn entrypoint.
+
+    uvicorn chatbot.web.server:app
+
+Kept separate from ``chatbot/web/app.py`` (the pure, injectable ``create_app``
+factory) so that importing the factory in unit tests never triggers settings
+loading or pipeline construction — this module is the only one that reads
+``config.settings`` and builds the real pipeline + stores, exactly as
+``demos/chat.py`` does.
+"""
+from __future__ import annotations
+
+from fastapi import FastAPI
+
+from chatbot.core.conversation_store import ConversationStore
+from chatbot.core.pipeline import build_pipeline
+from chatbot.skills.registry import SkillRegistry
+from chatbot.skills.store_interface import LocalSkillStore
+from chatbot.strategies.deep_agent.plan_store import PlanStore
+from chatbot.tracing.schema import Principal
+from chatbot.web.app import create_app
+from chatbot.web.chat import ChatService
+from config.settings import settings
+
+# A single fixed principal for the POC UI (the demo user), mirroring demos/chat.py.
+_DEMO_PRINCIPAL = Principal(
+    user_id="u-demo",
+    org_id="org-demo",
+    team_id="team-demo",
+    roles=("analyst",),
+    session_id="sess-web",
+)
+
+
+def build_web_app() -> FastAPI:
+    # Share one skill registry between the pipeline and (later) skill views, as
+    # demos/chat.py does. The ChatService reads the same conversation/plan dirs
+    # the pipeline writes, so its post-turn reload sees the pipeline's state.
+    skills = SkillRegistry.with_defaults(LocalSkillStore(settings.user_skills_dir))
+    pipeline = build_pipeline(settings, skill_registry=skills)
+    chat_service = ChatService(
+        pipeline=pipeline,
+        conversation_store=ConversationStore(settings.conversations_dir),
+        plan_store=PlanStore(settings.plans_dir),
+        principal=_DEMO_PRINCIPAL,
+    )
+    return create_app(chat_service=chat_service)
+
+
+app = build_web_app()

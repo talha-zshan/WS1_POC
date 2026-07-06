@@ -13,7 +13,7 @@ import uvicorn
 
 
 def main() -> None:
-    uvicorn.run("chatbot.web.app:app", host="127.0.0.1", port=8000, reload=False)
+    uvicorn.run("chatbot.web.server:app", host="127.0.0.1", port=8000, reload=False)
 
 
 if __name__ == "__main__":

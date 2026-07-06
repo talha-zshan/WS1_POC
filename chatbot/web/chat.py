@@ -1,0 +1,162 @@
+"""POST /api/chat — the chat surface over the pipeline (D14-b).
+
+Thin HTTP adapter: it runs ``pipeline.process`` and then reloads the conversation
+from the store to learn what the pipeline does not return in ``PipelineResult`` —
+the resulting conversation ``state`` and any ``pending_plan_id``. When the deep
+agent pauses for confirmation (``AWAITING_INPUT`` + a pending plan), it loads that
+plan from the plan store and returns it as a structured **plan card** so the UI
+can render the steps with an Approve button.
+
+The web layer is a pure consumer here: it never writes conversation or plan state
+(single-writer rule — only the pipeline/strategy does) and never constructs a
+trace. Approval is implicit in the pipeline's continuation handling: any next
+message on a paused conversation resumes and approves the plan.
+"""
+from __future__ import annotations
+
+import logging
+
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, Field
+
+from chatbot.core.conversation import Conversation
+from chatbot.core.conversation_store import ConversationStore
+from chatbot.core.pipeline import Pipeline
+from chatbot.core.state import ConversationState
+from chatbot.identifiers import validate_identifier
+from chatbot.strategies.deep_agent.plan_store import PlanStatus, PlanStore, StoredPlan
+from chatbot.tracing.schema import Principal
+
+logger = logging.getLogger(__name__)
+
+# Cap the id length: it becomes a filename, and this is the first path where the
+# value is network-attacker-controlled (an unbounded all-alnum id would pass the
+# charset guard but blow the OS path limit at write time).
+_MAX_CONVERSATION_ID = 128
+
+
+class ChatRequest(BaseModel):
+    conversation_id: str = Field(min_length=1, max_length=_MAX_CONVERSATION_ID)
+    message: str
+
+
+class PlanStepView(BaseModel):
+    id: int
+    agent: str
+    task: str
+    required: bool
+    depends_on: list[int]
+
+
+class PlanView(BaseModel):
+    plan_id: str
+    summary: str
+    status: PlanStatus
+    steps: list[PlanStepView]
+
+
+class ChatResponse(BaseModel):
+    response: str
+    trace_id: str
+    conversation_id: str
+    state: str
+    pending_plan_id: str | None
+    plan: PlanView | None
+    awaiting_approval: bool
+
+
+def _plan_view(plan: StoredPlan) -> PlanView:
+    return PlanView(
+        plan_id=plan.plan_id,
+        summary=plan.summary,
+        status=plan.status,
+        steps=[
+            PlanStepView(
+                id=step.id,
+                agent=step.agent,
+                task=step.task,
+                required=step.required,
+                depends_on=list(step.depends_on),
+            )
+            for step in plan.steps
+        ],
+    )
+
+
+class ChatService:
+    """Drives one chat turn and projects the post-turn conversation for the UI."""
+
+    def __init__(
+        self,
+        *,
+        pipeline: Pipeline,
+        conversation_store: ConversationStore,
+        plan_store: PlanStore,
+        principal: Principal,
+    ) -> None:
+        self._pipeline = pipeline
+        self._conversations = conversation_store
+        self._plans = plan_store
+        self._principal = principal
+
+    def send(self, *, conversation_id: str, message: str) -> ChatResponse:
+        result = self._pipeline.process(
+            conversation_id=conversation_id,
+            message=message,
+            principal=self._principal,
+        )
+        # PipelineResult carries only response + trace_id; reload the conversation
+        # to learn the state the strategy transitioned to and any pending plan.
+        # These reads run OUTSIDE the pipeline's trace-on-failure handler, so a
+        # corrupt store file must degrade here, not 500 the already-run turn.
+        conversation = self._safe_get_conversation(conversation_id)
+        state = conversation.state if conversation else ConversationState.IDLE
+        pending_plan_id = conversation.pending_plan_id if conversation else None
+        plan = self._safe_get_plan(pending_plan_id) if pending_plan_id else None
+        # awaiting_approval implies a renderable plan card — never claim we're
+        # awaiting approval when the plan couldn't be loaded.
+        awaiting = (
+            state is ConversationState.AWAITING_INPUT and plan is not None
+        )
+        return ChatResponse(
+            response=result.response,
+            trace_id=result.trace_id,
+            conversation_id=conversation_id,
+            state=state.value,
+            pending_plan_id=pending_plan_id,
+            plan=_plan_view(plan) if plan else None,
+            awaiting_approval=awaiting,
+        )
+
+    def _safe_get_conversation(self, conversation_id: str) -> Conversation | None:
+        try:
+            return self._conversations.get(conversation_id)
+        except (OSError, ValueError) as exc:  # corrupt/unreadable store file
+            logger.warning("could not reload conversation %s: %s", conversation_id, exc)
+            return None
+
+    def _safe_get_plan(self, plan_id: str) -> StoredPlan | None:
+        try:
+            return self._plans.get(plan_id)
+        except (OSError, ValueError) as exc:  # corrupt/unreadable plan file
+            logger.warning("could not load plan %s: %s", plan_id, exc)
+            return None
+
+
+def build_router(service: ChatService) -> APIRouter:
+    router = APIRouter()
+
+    @router.post("/chat", response_model=ChatResponse)
+    def post_chat(request: ChatRequest) -> ChatResponse:
+        # The conversation id becomes a filename in the stores; validate it at the
+        # boundary so a traversal value returns 422, not a 500 from deep in the
+        # pipeline (the store would raise before the trace try/except).
+        try:
+            validate_identifier(request.conversation_id, kind="conversation_id")
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return service.send(
+            conversation_id=request.conversation_id, message=request.message
+        )
+
+    return router

@@ -58,6 +58,18 @@
 > (out of scope for this diff-scoped D14-a pass); the known gap is now three
 > files: `test_trace.py`'s block-4a additions, `test_sandbox.py` (block 4c),
 > and `test_flagship_journey.py` (flagship gating e2e).
+>
+> **Coverage note (2026-07-06, block D14-b):** the verified current suite
+> total is 475 unit + 5 integration + 4 e2e (484 total; 479 when unit+e2e are
+> combined — 478 when the single live-gated `test_flagship_journey.py` case is
+> excluded, matching the "478 offline tests" figure quoted in session
+> records), confirmed via `.venv/bin/python -m pytest --collect-only -q` per
+> directory. One new file from this block is fully catalogued below:
+> `tests/unit/web/test_chat.py` (new, 7 tests — `POST /api/chat`, the chat
+> surface over the pipeline plus the deep agent's plan-card/approve moment).
+> The three-file known gap is unchanged: `test_trace.py`'s block-4a additions,
+> `test_sandbox.py` (block 4c), and `test_flagship_journey.py` (flagship
+> gating e2e) — none of them were touched by this diff-scoped pass.
 
 ---
 
@@ -734,6 +746,22 @@ behaviour (unsafe path, protected branch) is covered explicitly.
 
 ---
 
+## tests/unit/web/test_chat.py
+
+7 tests. Module under test: `chatbot.web.chat` + `chatbot.web.app` (block D14-b — new file)
+
+| Test name | What it checks | Type | Notes |
+|-----------|---------------|------|-------|
+| `test_fast_message_replies_idle_with_no_plan` | `POST /api/chat` on a fast-routed message returns a response + trace_id, state "idle", no plan, `awaiting_approval` False. | unit | |
+| `test_deep_request_returns_a_plan_card_awaiting_approval` | A deep-routed message returns state "awaiting_input", `awaiting_approval` True, and a `pending_plan_id` matching the returned plan card. | unit | |
+| `test_plan_steps_expose_agent_task_and_dependencies` | Each plan-card step exposes exactly `id`/`agent`/`task`/`required`/`depends_on`, with non-empty `agent`/`task`. | unit | |
+| `test_approving_resumes_the_plan_and_completes` | A follow-up message on a paused conversation resumes as approval (continuation IS approval, Decision K.1) — turn 2 returns state "idle", no plan, no `pending_plan_id`. | unit | |
+| `test_unsafe_conversation_id_is_rejected` | A path-traversal `conversation_id` (e.g. `../../etc/passwd`) is rejected 422 at the boundary, never reaching the store. | unit | |
+| `test_overlong_conversation_id_is_rejected` | A `conversation_id` beyond the 128-char cap is rejected 422 (an unbounded all-alnum id would otherwise blow the OS path limit at write time). | unit | |
+| `test_a_failed_plan_reload_degrades_instead_of_500` | A plan-store read failure after a successful deep-agent turn degrades to 200 with no plan card (not `awaiting_approval`) instead of a 500 — the turn already ran and must not be lost. | unit | |
+
+---
+
 ## tests/unit/skills/test_fragment.py
 
 6 tests. Module under test: `chatbot.skills.fragment`
@@ -1014,8 +1042,9 @@ journey against an approved target repo, D12). PASSED live at build time.
 | E2E -- Spine | test_spine.py | 2 | Full pipeline acceptance, WS1 boundary invariant, Phase 2 llm_call + cost + skills; Phase 3 two-model cost breakdown |
 | E2E -- React Journey | test_react_journey.py | 1 | Full react acceptance: classifier routes, loop runs tool, trace complete, D10 user_skills empty, D6 two-model cost, actions_taken == [] |
 | Web -- Jira board | test_jira_board.py | 6 | Read-only `GET /api/jira/board`: status-column grouping, fixed column order, issue payload shape, empty columns present, no pipeline/LLM/trace involvement, default-source fallback |
+| Web -- Chat | test_chat.py | 7 | `POST /api/chat` over the pipeline: fast turn (idle, no plan), deep turn (awaiting_input + plan card), plan-step field shape, continuation-is-approval resuming to idle (Decision K.1), conversation-id boundary validation (traversal + length cap → 422), corrupt-plan-reload degrades instead of 500 |
 | Integration -- GitHub MCP | test_github_mcp_integration.py | 1 | Live, read-only smoke test against the real github-mcp-server (Decision K.1); skipped unless Docker + PAT present |
-| **Total catalogued below** | **44 files** | **416+ rows** | See the coverage note at the top of this document — the verified actual suite total (via `pytest --collect-only`) is 468 unit + 5 integration + 4 e2e = 477 tests (472 when unit+e2e are combined); the remaining gap is `test_trace.py`'s block-4a additions (58 actual tests, only 40 catalogued), `tests/unit/tools/test_sandbox.py` (block 4c — no section in this file at all yet), and `tests/e2e/test_flagship_journey.py` (flagship gating e2e — no section yet), not yet backfilled into this registry. |
+| **Total catalogued below** | **45 files** | **423+ rows** | See the coverage note at the top of this document — the verified actual suite total (via `pytest --collect-only`) is 475 unit + 5 integration + 4 e2e = 484 tests (479 when unit+e2e are combined; 478 offline, excluding the single live-gated `test_flagship_journey.py` case); the remaining gap is `test_trace.py`'s block-4a additions (58 actual tests, only 40 catalogued), `tests/unit/tools/test_sandbox.py` (block 4c — no section in this file at all yet), and `tests/e2e/test_flagship_journey.py` (flagship gating e2e — no section yet), not yet backfilled into this registry. |
 
 ---
 

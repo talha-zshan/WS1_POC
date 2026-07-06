@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { BoardTab } from "./board/BoardTab";
+import { ChatTab } from "./chat/ChatTab";
 
 type Tab = "chat" | "board";
 
@@ -34,11 +35,7 @@ export function App() {
         </nav>
       </header>
       <main className="flex-1 overflow-hidden">
-        {tab === "board" ? (
-          <BoardTab />
-        ) : (
-          <p className="p-6 text-sm text-slate-500">Chat tab coming next (D14-b).</p>
-        )}
+        {tab === "board" ? <BoardTab /> : <ChatTab />}
       </main>
     </div>
   );
