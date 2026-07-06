@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Overview &amp; Design Philosophy - WS1 Documentation</title>
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<nav class="sidebar">
+  <div class="sidebar-wordmark">Nordea<span>WS1 Engineering Docs</span></div>
+  <ul class="sidebar-nav">
+    <li class="sidebar-section">Home</li>
+    <li><a href="index.html">WS1 Documentation</a></li>
+    <li class="sidebar-section">Chapters</li>
+    <li class="active"><a href="01-overview.html"><span class="chapter-num">01</span> Overview &amp; Design Philosophy</a></li>
+    <li><a href="02-architecture.html"><span class="chapter-num">02</span> Architecture</a></li>
+    <li><a href="03-request-lifecycle.html"><span class="chapter-num">03</span> Request Lifecycle</a></li>
+    <li><a href="04-conversation-and-state.html"><span class="chapter-num">04</span> Conversation &amp; State</a></li>
+    <li><a href="05-routing.html"><span class="chapter-num">05</span> Routing &amp; Classification</a></li>
+    <li><a href="06-strategies.html"><span class="chapter-num">06</span> Strategies</a></li>
+    <li><a href="07-skills.html"><span class="chapter-num">07</span> Skills Subsystem</a></li>
+    <li><a href="08-tools.html"><span class="chapter-num">08</span> Tools</a></li>
+    <li><a href="09-models-and-cost.html"><span class="chapter-num">09</span> Models &amp; Cost</a></li>
+    <li><a href="10-tracing.html"><span class="chapter-num">10</span> Tracing &amp; Audit</a></li>
+    <li><a href="11-invariants-security-storage.html"><span class="chapter-num">11</span> Invariants &amp; Security</a></li>
+    <li><a href="12-roadmap-phase4.html"><span class="chapter-num">12</span> Roadmap: Phase 4</a></li>
+  </ul>
+</nav>
+<main class="content">
+  <div class="breadcrumb">
+    <a href="index.html">WS1 Documentation</a>
+    <span class="sep">/</span>
+    <span class="current">Overview &amp; Design Philosophy</span>
+  </div>
+  <div class="content-inner">
+
+    <div class="page-header">
+      <div class="chapter-label">Chapter 01</div>
+      <h1>Overview &amp; Design Philosophy</h1>
+      <p class="page-desc">What WS1 is, its design constraints, the multi-strategy model, and how to read built vs roadmap content.</p>
+    </div>
+
+    <div class="key-files">
+      <div class="key-files-label">Key references</div>
+      <table>
+        <tr><td>chatbot/core/pipeline.py</td><td>Entry point and orchestrator</td></tr>
+        <tr><td>docs/PRD.md</td><td>Product requirements document</td></tr>
+        <tr><td>docs/PHASE_PLAN.md</td><td>Phase-by-phase build plan and session log</td></tr>
+      </table>
+    </div>
+
+    <h2 id="what">What WS1 Is</h2>
+    <p>WS1 is a single-user-at-a-time conversational chatbot that routes each incoming request to exactly one execution strategy. It is synchronous and library-style: there is no HTTP server, no queue, no web framework. The caller invokes <code>Pipeline.process</code> directly, receives a response string and a trace ID, and the pipeline takes care of conversation persistence and audit writing as side effects.</p>
+    <p>The system is a <em>proof-of-concept</em>. Design choices favour correctness, auditability, and clarity over throughput or scalability. One conversation is processed at a time; the architecture is deliberately single-threaded.</p>
+
+    <h2 id="constraints">Design Constraints</h2>
+    <ul>
+      <li><strong>Raw Anthropic SDK only.</strong> No LangChain, no agent framework. <code>AnthropicLLMClient</code> in <code>chatbot/models/client.py</code> is the sole SDK touchpoint. Every other component depends on the narrow <code>LLMClient</code> protocol, not on the SDK.</li>
+      <li><strong>Single-threaded, single-conversation by design.</strong> Immutability and single-writer patterns are cheap to guarantee in this model and make state transitions explicit and auditable.</li>
+      <li><strong>Curated over generic.</strong> Key classes, real call paths, and working code are the reference. No speculative generality is built before it is needed.</li>
+      <li><strong>All behavior captured in the trace.</strong> Every request produces exactly one immutable trace document, written even on unhandled failure.</li>
+    </ul>
+
+    <h2 id="strategy-model">The Strategy Model</h2>
+    <p>WS1 routes each request to one of several execution strategies. The strategy determines how the request is answered: how many LLM calls are made, whether tools are invoked, and how skills are delivered. The router classifies the <em>shape</em> of the work, not which skills are relevant.</p>
+
+    <div class="table-wrap">
+      <table class="doc-table">
+        <thead>
+          <tr>
+            <th>Strategy</th>
+            <th>Call shape</th>
+            <th>Tools?</th>
+            <th>Skill delivery</th>
+            <th>Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Fast</strong></td>
+            <td>One LLM call, no tools, pure reasoning</td>
+            <td>No</td>
+            <td>All three tiers always-on in system prompt</td>
+            <td><span class="tag tag-built">Built</span></td>
+          </tr>
+          <tr>
+            <td><strong>ReAct</strong></td>
+            <td>Iterative reason / act / observe loop (max 10 steps)</td>
+            <td>Yes</td>
+            <td>Strategy + org always-on; user tier via SkillTool on demand</td>
+            <td><span class="tag tag-built">Built</span></td>
+          </tr>
+          <tr>
+            <td><strong>Deep agent</strong></td>
+            <td>Plan-and-confirm: lead + specialists + sandbox execution</td>
+            <td>Yes</td>
+            <td>On demand via skill tool</td>
+            <td><span class="tag tag-roadmap">Roadmap (Phase 4)</span></td>
+          </tr>
+          <tr>
+            <td><strong>Clarification</strong></td>
+            <td>No dispatch; pipeline asks the user to clarify</td>
+            <td>No</td>
+            <td>N/A</td>
+            <td><span class="tag tag-built">Built (low-confidence path)</span></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="callout callout-info">
+      <div class="callout-title">Deep agent routing today</div>
+      The router may classify a request as <strong>deep</strong> based on its rubric. This decision is recorded honestly in the trace. However, the deep strategy is not registered and the pipeline responds with an "under construction" stub message. The deep route is reachable but always dead-ends today.
+    </div>
+
+    <h2 id="phases">Built vs Roadmap at a Glance</h2>
+    <div class="table-wrap">
+      <table class="doc-table">
+        <thead>
+          <tr><th>Phase</th><th>What was built</th><th>Status</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>0 &mdash; Freeze &amp; scaffold</td><td>Trace schema frozen, directory structure, base dataclasses</td><td><span class="tag tag-built">Complete</span></td></tr>
+          <tr><td>1 &mdash; The spine</td><td>Pipeline, ConversationAgent, TraceBuilder, stub router</td><td><span class="tag tag-built">Complete</span></td></tr>
+          <tr><td>2 &mdash; Fast path</td><td>FastStrategy, skills three-tier composition, pricing, model resolver</td><td><span class="tag tag-built">Complete</span></td></tr>
+          <tr><td>3 &mdash; React path</td><td>ReactStrategy, ReAct loop, Haiku classifier, JiraStub, SkillTool</td><td><span class="tag tag-built">Complete</span></td></tr>
+          <tr><td>4 &mdash; Deep agent core</td><td>Lead orchestrator, plan store, specialists, sandbox, plan validation</td><td><span class="tag tag-roadmap">In progress (not built)</span></td></tr>
+          <tr><td>5 &mdash; Deep agent depth</td><td>Further deep agent capabilities</td><td><span class="tag tag-roadmap">Not started</span></td></tr>
+          <tr><td>6 &mdash; Journeys &amp; polish</td><td>End-to-end journeys, acceptance tests</td><td><span class="tag tag-roadmap">Not started</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>Chapters 02&ndash;11 of this site document built, exercised behavior (Phases 0&ndash;3). <a href="12-roadmap-phase4.html">Chapter 12</a> documents Phase 4 as planned design only.</p>
+
+    <h2 id="how-to-read">How to Read This Site</h2>
+    <ul>
+      <li><strong>Present tense</strong> describes built behavior that runs today.</li>
+      <li><strong>Future / conditional tense</strong> and the <span class="tag tag-roadmap">Roadmap</span> callout style identify planned behavior that does not run yet.</li>
+      <li>The deep agent appears in dormant-hook notes in chapters 04, 05, and 10. Those notes are brief, clearly fenced, and describe only what is structurally wired, not what executes.</li>
+      <li>The canonical reference for the trace shape is <a href="../docs/TRACE_SCHEMA.md"><code>docs/TRACE_SCHEMA.md</code></a> (frozen). Chapter 10 summarises and links to it; other chapters link to Chapter 10. No chapter restates schema field definitions.</li>
+    </ul>
+
+    <h2 id="glossary">Glossary</h2>
+    <div class="table-wrap">
+      <table class="doc-table">
+        <thead><tr><th>Term</th><th>Definition</th></tr></thead>
+        <tbody>
+          <tr><td><strong>Strategy</strong></td><td>An execution unit that, given a <code>StrategyContext</code>, produces a <code>StrategyResult</code>. The pipeline dispatches to exactly one strategy per request.</td></tr>
+          <tr><td><strong>Tier</strong></td><td>One of three layers in the skill composition: <em>strategy</em> (per-strategy instructions), <em>org</em> (organisation-wide conventions), <em>user</em> (personal instructions per user_id).</td></tr>
+          <tr><td><strong>Fragment</strong></td><td>A single composable instruction unit: a Markdown file with a YAML frontmatter header (<code>name</code> + <code>version</code>) and a body that becomes part of the system prompt.</td></tr>
+          <tr><td><strong>Route decision</strong></td><td>The output of the router: which strategy (if any) should handle this request, why, and with what confidence. Recorded in the Routing trace block.</td></tr>
+          <tr><td><strong>Trace block</strong></td><td>A named section of the per-request JSON trace document. The blocks are defined in <a href="../docs/TRACE_SCHEMA.md"><code>docs/TRACE_SCHEMA.md</code></a> and mirrored as frozen dataclasses in <code>chatbot/tracing/schema.py</code>.</td></tr>
+          <tr><td><strong>Blob</strong></td><td>Bulk content (prompts, full LLM responses, tool results) stored outside the main trace JSON under <code>data/traces/blobs/&lt;trace_id&gt;/&lt;name&gt;.json</code>. The trace holds a <code>ref</code> string pointing to the blob path.</td></tr>
+          <tr><td><strong>Invariant</strong></td><td>A system guarantee that is enforced in code, not just documented. See <a href="11-invariants-security-storage.html">Chapter 11</a> for the full list.</td></tr>
+          <tr><td><strong>Dormant / roadmap</strong></td><td>Code that is structurally present (dataclasses, wiring, fields) but whose callers are not built yet. Dormant code does not execute today and is always clearly marked.</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <a href="#" class="back-top">Back to top</a>
+  </div>
+</main>
+</body>
+</html>

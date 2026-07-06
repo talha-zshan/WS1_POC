@@ -10,14 +10,136 @@
 ## 1. Current state
 
 ```
-PHASE:          0 — Freeze & scaffold
-STATUS:         COMPLETE (awaiting human confirmation to move to Phase 1)
-WORKING ON:     nothing — scaffold done
-NEXT STEP:      human confirms Phase 0 complete → move to Phase 1 (the spine)
-BLOCKED ON:     human confirmation
-NOTE:           TRACE_SCHEMA.md is FROZEN (2026-06-22). Do not modify
-                without explicit human decision.
-PHASE DETAIL:   → read PHASE_PLAN.md § "Phase 0 — Freeze & scaffold"
+PHASE:          4 — Deep agent core
+STATUS:         IN_PROGRESS (blocks 4a + 4-seam + 4-loop + 4c + 4b + 4d + 4e
+                BUILT + reviewed + green; flagship-groundwork sub-block ALSO
+                BUILT + reviewed + green; 455 unit+e2e tests [452 unit + 3
+                e2e] + 5 integration tests, 95% coverage)
+WORKING ON:     block flagship (E2E journey + D4 sweep) — groundwork done;
+                REVISED sequencing agreed 2026-07-05 (PHASE_PLAN.md decision
+                log)
+NEXT STEP:      groundwork (the two code guards + the three GitHub write
+                tools + live pipeline wiring) is DONE — see NOTE below.
+                Remaining: (1) the gating e2e, CLI-driven, before any UI
+                work: real repo -> generate a small script/doc ->
+                sandbox-check -> open a real PR on a new branch of this
+                repo (D12; human merge is the second gate). (2) then the
+                D14 web UI (chat tab + Jira board tab), pulled forward from
+                Phase 6, built by the MAIN SESSION under normal TDD -- not
+                the deep agent. (3) then the showcase run: the deep agent
+                implements a small ticket picked from the UI's Jira board
+                tab (thin-reference handoff -> plan -> human approves on
+                the plan card -> execute -> PR on a new branch), validating
+                the Jira-ticket-to-PR flow end to end. (4) full D4
+                invariant sweep + security-reviewer -> human confirms
+                before phase close
+BLOCKED ON:     nothing
+NOTE:           TRACE_SCHEMA.md frozen amendment (Decisions P4-B + K) APPLIED
+                atomically at block 4a. Schema file is now up to date.
+                4e BUILT + reviewed + green: the REAL lead
+                (strategies/deep_agent/strategy.py) replaces the block
+                4-seam stub. Turn 1 free-plans with ONE opus LLM call
+                (model_source "strategy:deep_agent"); the response is parsed
+                by the strict untrusted-output boundary in the new
+                planning.py, then structurally validated by the new
+                validation/plan.py (non-empty, registered agents, unique
+                ids, valid + acyclic dependencies) — either failure halts
+                the turn honestly with nothing stored. A passing plan is
+                persisted with a content plan_hash and pauses at
+                AWAITING_INPUT. Turn 2's continuation IS the approval
+                (Decision K.1): the plan is re-hashed and compared against
+                its stored hash (tamper/pre-4e-shape -> halted integrity
+                checkpoint, never executes; already-approved -> refused, not
+                re-executed); only a hash-verified approval calls
+                open_write_gate() — the one and only call site in the whole
+                codebase — before delegating each step to its block-4d
+                specialist via run_specialist in dependency order (with
+                dependency-result threading), stopping honestly on a failed
+                required step, then synthesising the final answer with one
+                more lead LLM call. D10: a new deep-work.md strategy skill
+                fragment is composed onto every lead + specialist prompt.
+                New non-halting cross_refs + action validation checkpoints
+                run on every exit path. No write-capable tools are wired at
+                4e (action_tools defaults to empty), so actions_taken stays
+                [] in practice even with the gate open — the flagship block
+                is what finally exercises a real write.
+                364 unit + 5 integration tests (pre-4e) grew to 396 unit+e2e
+                (393 unit + 3 e2e) + 5 integration at 4e; ruff+mypy strict
+                clean (114 files); verified via `pytest --collect-only`
+                (several new test files use parametrize, so a raw
+                `grep -c "^def test_"` undercounts). No TRACE_SCHEMA.md
+                shape change (3 pre-existing PROSE gaps flagged for later
+                human-authorised reconciliation — PHASE_PLAN.md decision
+                log).
+                FLAGSHIP GROUNDWORK BUILT + reviewed + green (NOT the whole
+                flagship block — the gating e2e, D14 UI, showcase run, and
+                D4 sweep remain): two code guards plus the three GitHub
+                write tools plus live pipeline wiring the flagship e2e will
+                use. validation/paths.py (new): check_relative_path, a
+                strict textual repo-relative path guard (rejects empty/
+                overlong/absolute/drive/UNC/home/backslash paths, "."/".."/
+                empty segments, and the full Unicode Cc/Cf control+format
+                space) — the matching guard for the writer's
+                extract_files() "paths returned UNVALIDATED" contract, for
+                a consumer with no local filesystem to resolve against.
+                validation/plan.py gains lead_steps_review_gated: any
+                write-bearing `lead` step must depend, directly or
+                transitively, on a REQUIRED `reviewer` step (an optional
+                reviewer is no gate). github_write_tool.py gains three new
+                gated WRITE ActionTools completing the D12 journey:
+                GitHubCreateBranchTool, GitHubPushFilesTool,
+                GitHubCreatePullRequestTool; push_files routes every path
+                through check_relative_path before any MCP call and
+                refuses in code a push to a protected branch (main/master)
+                — the agent cannot bypass the PR by committing straight to
+                main. core/live_tools.py (new) + core/pipeline.py gain
+                build_pipeline(live_external_tools=True): spawns the real
+                GitHub MCP client (fails fast without the PAT), registers
+                the read tool, hands the lead the sandbox + gated writes —
+                off by default, units/CLI stay fully offline. 455
+                unit+e2e (452 unit + 3 e2e) + 5 integration tests green,
+                95% coverage, ruff+mypy strict clean. Reviewed by
+                python-reviewer, ws1-invariants (19/19 PASS), trace-builder,
+                security-reviewer — all HIGH/MED fixed except two accepted
+                POC-scope residual risks recorded in PHASE_PLAN.md's
+                decision log: (1) the plan-hash/review-gate check the
+                plan's SHAPE, not whether the approved step text matches
+                the concrete write parameters chosen at execution time;
+                (2) the review-gate is an ordering/audit guarantee (a
+                required reviewer ran) not a content gate (its verdict
+                isn't checked). No TRACE_SCHEMA.md change.
+                4b BUILT + reviewed + green: WS1's own stdio/JSON-RPC MCP
+                client (mcp_client.py, Decision K.1 option-b) spawns a
+                digest-pinned github-mcp-server container; GitHubReadTool
+                (ExternalDataTool) + GitHubWriteTool (ActionTool, gated by
+                the write seam in react/loop.py's _run_tool — refuses a
+                WRITE tool when the plan's write gate is closed, records a
+                linked ActionTaken on success). ruff+mypy strict clean,
+                security-reviewed (PAT never on argv/logged/traced; image
+                pinned by digest).
+                4d BUILT + reviewed + green: tool-capable specialists
+                (researcher/writer/reviewer, claude-sonnet-4-6 via the
+                agent-override resolver level) run on the shared
+                react/loop.py through agents/base.py's run_specialist(),
+                which records an AgentInvocation built straight from the
+                LoopResult's returned ref tuples — correct-by-construction
+                cross-refs, the lead never hand-assembles them. Loop outcome
+                "completed" maps to invocation "success"; other outcomes
+                ("step_limit"/"capacity"/"incomplete") are recorded verbatim;
+                a loop-raised failure is recorded as an outcome="error"
+                invocation with empty ref tuples before re-raising. Researcher
+                and reviewer are structurally read-scoped (require_read_only()
+                rejects any non-READ tool at construction); writer is toolless,
+                single-shot (step_limit=1), and its LLM output IS the
+                code_generator (Decision K.1) — extract_files() parses fenced
+                `file=<relative-path>` blocks into {path: contents}, paths
+                returned UNVALIDATED (consumers must reject traversal/
+                absolute paths). No TRACE_SCHEMA.md change; write gate
+                untouched (nothing in 4d calls open_write_gate).
+                Build order: 4a, 4-seam, 4-loop, 4c, 4b, 4d, 4e, flagship
+                groundwork done; the gating e2e, D14 UI, showcase run, and
+                D4 sweep remain.
+PHASE DETAIL:   → read PHASE_PLAN.md § "Phase 4 — Deep agent core"
 ```
 
 ---
@@ -25,11 +147,11 @@ PHASE DETAIL:   → read PHASE_PLAN.md § "Phase 0 — Freeze & scaffold"
 ## 2. Phases at a glance
 
 ```
-0  freeze & scaffold     NOT_STARTED   <- CURRENT
-1  the spine             NOT_STARTED
-2  fast path             NOT_STARTED
-3  react path            NOT_STARTED
-4  deep agent core       NOT_STARTED
+0  freeze & scaffold     COMPLETE
+1  the spine             COMPLETE
+2  fast path             COMPLETE
+3  react path            COMPLETE
+4  deep agent core       IN_PROGRESS   <- CURRENT
 5  deep agent depth      NOT_STARTED
 6  journeys & polish     NOT_STARTED
 ```
@@ -78,7 +200,25 @@ is settled; this doc describes it.
 ```
 raw SDK only             no LangChain or agent framework (PRD §3.6)
 freeze trace schema      before writing any strategy code (build step 1)
-actions_taken = []       always empty in WS1 — there is an acceptance test
+actions_taken = []       always empty for fast/react — there is an acceptance
+                         test (REVISED by Decision K — deep agent under an
+                         approved plan now populates actions_taken via a
+                         linked ActionTaken record; the gate + GitHub write
+                         tool landed at block 4b; the REAL lead (block 4e)
+                         now opens the gate on every approved plan; the
+                         flagship-groundwork sub-block added three more
+                         gated write tools (branch/push/PR) plus a
+                         build_pipeline(live_external_tools=True) switch to
+                         wire them onto the lead's action_tools, but that
+                         switch defaults to False, so actions_taken still
+                         stays [] in practice for units/CLI/plain
+                         build_pipeline() until the flagship e2e actually
+                         runs live)
+access_mode read-only    fast/react strategies never write; deep agent writes are
+                         gated by plan-confirm (Decision K); the
+                         access_mode=="write" guard is not removed — it was
+                         flipped from forbid to gate at block 4a and is
+                         exercised end-to-end by block 4b's GitHubWriteTool
 source-agnostic store    store.get_user_skills(user_id) — never hardcode
                          a repo path (PRD §11.2)
 hard cap in CODE         fix-and-verify cap is a real counter, not a prompt
@@ -87,6 +227,8 @@ trace on failure         written even on unhandled failure — top-level handler
                          (PRD §15)
 single writer of state   conversation state: conversation agent only (PRD §6)
 lead owns plan store     only the lead reads/writes plans (PRD §7)
+documentation            never written by the main session or any Opus agent.
+                         always delegated to doc-keeper, no exceptions.
 
 git discipline        conventional commits after every completed step.
                       push to origin after every phase milestone.
@@ -101,18 +243,443 @@ build model         /model opus for all phases. Haiku only for the
 ## 5. Open decisions (do not invent — use the default, flag it)
 
 ```
-which two MCPs          default: Jira, Confluence
 ReAct step limit        default: 10
 fix-and-verify cap      default: 5
 low-confidence routing  default: ask for clarification
-cost pricing source     default: versioned models.yaml companion
-container runtime       confirm with platform team
 Q1: user self-author?   policy — does not block POC build
 ```
 
 ---
 
-## 6. End-of-session update instructions
+## 6. Resolved decisions
+
+> Decisions we have made and locked in. Each says what the issue was and what we
+> decided. New resolved decisions go here (or, if narrowly phase-specific, the
+> PHASE_PLAN.md decision log).
+
+```
+D1 — StrategyResult.next_state          RESOLVED 2026-06-23
+  Issue:   the pipeline hardcoded the post-strategy conversation state to IDLE,
+           so a strategy had no way to pause (AWAITING_INPUT) or stay BUSY.
+  Decided: add a defaulted field next_state: ConversationState = IDLE to
+           StrategyResult; the pipeline now transitions to result.next_state.
+           Fast/ReAct are unchanged (default IDLE); the deep agent will return
+           AWAITING_INPUT / BUSY in later phases. Implemented + tested.
+
+D2 — frozen-dataclass mutable dict fields  RESOLVED 2026-06-23 (accept as-is)
+  Issue:   ToolCall.input_params and Environment.mcp_server_versions are dict
+           fields on frozen dataclasses; frozen=True does not freeze dict
+           CONTENTS, so they can be mutated in memory.
+  Decided: accept as-is, no hardening. to_dict() deep-copies on persist, so the
+           written trace and integrity hash are safe; the system is
+           single-threaded / single-conversation by design. No code change.
+
+D3 — LLM-call builder ergonomics         RESOLVED 2026-06-23
+  Issue:   recording an LLM call was fully manual (hand-pick the llm-N ref,
+           add_blob, wire output_ref, record) — error-prone and about to be
+           repeated by every strategy.
+  Decided: add TraceBuilder.record_llm_call_with_blob(...) — auto-assigns
+           sequential llm-N refs, stores the output blob, wires output_ref, and
+           returns the ref. Landed BEFORE the fast strategy's first real call.
+           Raw record_llm_call kept. Implemented + tested.
+
+A — user-skill store: no external Bitbucket   RESOLVED 2026-06-24
+  Issue:   the PRD default was a Bitbucket test repo as the POC user-skill
+           source; unnecessary external dependency for a POC.
+  Decided: POC user-skill store will be a LOCAL source behind the
+           source-agnostic interface. No Bitbucket dependency. Lands in 2b.
+
+B1 — strategies receive TraceBuilder via context  RESOLVED 2026-06-24
+  Issue:   strategies needed a way to record llm_calls and cost into the
+           per-request trace owned by the pipeline.
+  Decided: add a `trace: TraceBuilder` field to StrategyContext. The strategy
+           records into it; the pipeline remains the sole finaliser/writer
+           (trace-on-failure invariant preserved; partial trace survives a
+           mid-run crash). Implemented + tested.
+
+C — thinking is off on the fast call       RESOLVED 2026-06-24
+  Issue:   whether to enable extended thinking on the fast strategy's LLM call.
+  Decided: thinking OFF for Phase 2 fast path (latency — fast = one pure-
+           reasoning call, no tools). Temperature not sent (recorded as 1.0
+           default for model-agnostic auditing).
+
+D — router classifier stays a stub (Phase 2)  RESOLVED 2026-06-24
+  Issue:   whether to build the real Haiku classifier in Phase 2.
+  Decided: stub remains (everything routes to fast); the real cheap-model
+           classifier is deferred to Phase 3 when react becomes a distinct
+           routing target.
+
+Cost pricing source                        RESOLVED 2026-06-24
+  Issue:   how to price LLM calls for cost tracking in the trace.
+  Decided: config/pricing.yaml — a versioned companion to models.yaml with
+           per-million-token rates and a version string recorded in every
+           trace's cost block. Fail-fast on unpriced model. Implemented.
+
+E — user-skill scope is user-scoped / cross-conversation  RESOLVED 2026-06-24
+  Issue:   clarify whether user skills are session-scoped or user-scoped.
+  Decided: user skills are keyed by user_id (store.get_user_skills(user_id)),
+           available across ALL of that user's conversations, read fresh at
+           each request. NOT session-scoped. Session-scoped data is the
+           conversation history in the conversation store — a separate,
+           already-built thing. Strategy + org skills are always-on
+           (dev-controlled, ship with code); user skills are always-on for
+           that user across all conversations.
+
+F — milestone 2b split into two stages    RESOLVED 2026-06-24
+  Issue:   scope creep risk if user-skill ingestion mixed with the core
+           three-tier composition build.
+  Decided: Stage 1 — dev-controlled tiers: build fragment loader, composer,
+           registry, store interface (LocalSkillStore returns empty user tuple
+           from day one). Wire FastStrategy. Full three-tier composition live.
+           Stage 2 — user-skill ingestion: a write-path helper OUTSIDE the
+           request pipeline (copy + parse-check .md into
+           data/user_skills/<user_id>/). Zero change to Stage 1 read path.
+           Demonstrates source-agnostic additive write-path (PRD §11.2).
+           Minimal — no validation/security gate (POC; Q1 deferred).
+
+G — skills_resolved populates existing FROZEN block  RESOLVED 2026-06-24
+  Issue:   confirm whether 2b requires a trace schema change.
+  Decided: no schema change. The SkillRef, SkillsResolved dataclasses and
+           TraceBuilder.set_skills_resolved / finalise wiring were already
+           built in 2a. Milestone 2b POPULATES the frozen skills_resolved
+           block; it invents nothing new in the schema.
+
+H — doc reconciliation (Bitbucket→LOCAL; trace prose team→user)  RESOLVED 2026-06-24
+  Issue:   PRD §11.2/§11.3 and ARCHITECTURE.md §10 still described Bitbucket
+           as the POC user-skill source (superseded by decision A). TRACE_SCHEMA.md
+           prose (~lines 349, 355) said "team" skills where the frozen JSON keys
+           say "user_skills" — prose/key mismatch.
+  Decided: PRD and ARCHITECTURE updated to describe LOCAL directory store.
+           TRACE_SCHEMA.md prose-only correction (team→user); NO schema shape
+           change; freeze intact. Human explicitly authorised the frozen-file
+           prose touch.
+
+I — ingest write path + user_skill_dir containment helper  RESOLVED 2026-06-24
+  Issue:   user-skill ingestion needed a shared containment guard (empty user_id
+           was resolving to the store root — a real bug found by python-reviewer).
+  Decided: extracted user_skill_dir(root, user_id) helper into store_interface.py;
+           returns None for empty or traversal user_ids. LocalSkillStore returns
+           empty tuple; ingest raises ValueError. add_user_skill writes
+           <store_root>/<user_id>/<name>.md entirely outside the request pipeline.
+           Fixed + covered by new tests on both read and write sides.
+
+J — router classification rubric            RESOLVED 2026-06-26
+  Issue:   the router needs a concrete, reliable basis to classify a request
+           into fast / react / deep that is skill-blind (per D10) and minimises
+           misroutes.
+  Decided: a layered rubric. FIRST, deterministic pre-checks in code (before
+           the model): a paused deep agent for this conversation
+           (is_continuation + pending_plan_id) -> deep (resume); an attachment
+           present -> react. THEN a cheap Haiku classifier answers two yes/no
+           questions:
+             Q1 — Does answering require fetching external data or taking any
+                   action beyond pure reasoning?  No -> fast.  Yes -> Q2.
+             Q2 — Is the work substantial enough to warrant showing a plan and
+                   getting the user's confirmation before executing?
+                   No -> react.  Yes -> deep.
+             (Soft guidance inside Q2: a plan that would be pure guesswork
+             leans react; a big decomposable task whose plan can be sketched
+             and revised leans deep — an input to the judgment, not a separate
+             gate.)
+           Low confidence on either question -> ask for clarification (the
+           defaulted low_confidence_action).
+  Mapping: fast = no external data (pure reasoning, one call); react = needs
+           data but not plan-worthy; deep = needs data AND a confirmable plan
+           is worth it (deep's defining plan-and-confirm behaviour).
+  Why this shape: collapsed from an earlier three-question form — a separate
+           "are the steps knowable upfront?" question folded into Q2 because
+           the deep agent can re-plan (PlanRevision), so predictability is a
+           soft input to plan-worthiness, not a hard gate; avoids mis-routing
+           substantial-but-exploratory work to react. Biases toward the cheaper
+           tier under ambiguity (matches misroute-cost asymmetry — over-routing
+           to deep is the expensive mistake). The react/deep boundary (Q2) is
+           the consciously-accepted fuzzy seam; misroutes there are recoverable
+           via clarification and continuation.
+  Architecture fit: stays skill-blind (D10); records into the FROZEN Routing
+           trace block field-for-field (decision; reason = the branch path;
+           confidence; classifier_model = haiku; deterministic_override = the
+           pre-checks; low_confidence_action; is_continuation / pending_plan_id)
+           with NO schema change. Build: Phase 3, replacing the stub (Decision
+           D). Treat as a refinable starting rubric — validate/tune once react
+           and deep actually run.
+
+MCPs (Phase 4)                                RESOLVED 2026-06-29
+  Issue:   which two MCP integrations to build for the POC; Jira and Confluence
+           were the defaults but Confluence was never required by the flagship
+           journey.
+  Decided: GitHub (read+write) + Jira (read). Confluence DROPPED — not needed
+           for the flagship journey and adds scope without payoff. GitHub write
+           is required by the gated write path (Decision K).
+
+Container runtime                              RESOLVED 2026-06-29
+  Issue:   container runtime for the sandbox was unconfirmed ("confirm with
+           platform team").
+  Decided: Docker. User has Docker locally; no platform-team confirmation
+           needed for the POC.
+
+P4-A — deep-agent specialist shape             RESOLVED 2026-06-29
+  Issue:   PRD §7 says specialists are "task in, result out, one LLM each",
+           but the researcher must READ Jira/GitHub to get its own data. A
+           single-shot pure-reasoning specialist cannot self-serve — it forces
+           the lead to pre-fetch everything and become the universal data-
+           fetcher.
+  Decided: specialists are tool-capable mini-agents — a scoped ReAct loop
+           reusing the Phase 3 react/loop.py machinery. Researcher pulls its
+           own data via read-tools; lead plans, delegates, and synthesises.
+           Consciously diverges from PRD §7's literal "one LLM each".
+
+P4-B — AgentInvocation.llm_call_refs (FROZEN schema amendment)  RESOLVED 2026-06-29
+  Issue:   a tool-capable specialist (Decision P4-A) makes MULTIPLE LLM calls
+           per invocation; the singular llm_call_ref: str | None field no
+           longer fits.
+  Decided: amend to llm_call_refs: tuple[str, ...] = (). AgentInvocation is
+           the natural audit unit and already groups tool_call_refs /
+           execution_event_refs as tuples — plural LLM refs is symmetric.
+           Human signed off on the frozen-schema amendment. Applied ATOMICALLY
+           (schema.py + TRACE_SCHEMA.md) at build block 4a — not yet applied.
+           Resolves D4 item (4).
+
+P4-C — deep-agent model split + opus-4-8 pricing  RESOLVED 2026-06-29
+  Issue:   deep_agent default was claude-opus-4-8 but opus-4-8 was unpriced
+           (pricing.yaml had only opus-4-6) -> fail-fast on first deep request.
+           Lead and specialist models also needed an explicit split.
+  Decided: lead = claude-opus-4-8; specialists (researcher/writer/reviewer) =
+           claude-sonnet-4-6 (set in models.yaml agents:). pricing.yaml gains
+           a claude-opus-4-8 entry (PLACEHOLDER mirroring opus-4-6 at 5/25;
+           version bumped to 2026-06-29) — placeholder pending real rates.
+           config/models.yaml and config/pricing.yaml already updated.
+
+P4-D — sandbox runtime + flagship demo         RESOLVED 2026-06-29
+  Issue:   container runtime was unconfirmed (resolved above as Docker). The
+           old read-only research-and-report flagship never executed code,
+           making the real sandbox awkward to demonstrate.
+  Decided: runtime = Docker (confirmed). Real Docker sandbox + code_generator
+           built in Phase 4. Sandbox demo folded into the new flagship journey
+           (Decision K): the deep agent generates and runs UI code in the
+           sandbox. No separate execute-only test needed.
+
+K — gated external WRITE path                  RESOLVED 2026-06-29
+  Issue:   the flagship deep-agent journey ("understand a repo + build a UI,
+           opening real GitHub issues/PRs") requires writing to an external
+           system. WS1 was provably read-only (actions_taken always [],
+           access_mode never "write", with a dedicated acceptance test).
+  Decided: WS1 gains a GATED write path. AccessMode gains WRITE = "write"; the
+           two trace.py guards (record_tool_call ~314 and
+           record_external_data_access ~324/329) change from forbidding write
+           to gating it; a new FROZEN ActionTaken record + record_action builder
+           path populate actions_taken. GUARDRAIL: the deep agent's existing
+           plan-then-confirm (APPROVE-ONLY) — the human approves a plan that
+           lists the writes before execution; no separate confirmation gate is
+           added.
+           Scoping: (1) the read-only invariant is NOT deleted — it still holds
+           for fast/react and any non-approved path; only the deep agent under
+           an approved plan may write. (2) The FROZEN TRACE_SCHEMA.md amendment
+           (actions_taken shape + access_mode write legal) + the ~13
+           actions_taken==[] / write-guard assertion rewrites + site Ch.08/Ch.11
+           + CLAUDE.md §4 wording changes ALL land at build time (blocks 4a
+           schema/ActionTaken, 4b GitHub write tool) — NOT now.
+           Secret management WAIVED for the POC (local GitHub MCP auth; no
+           secret manager).
+
+K.1 — GitHub MCP implementation + planner defaults  RESOLVED 2026-06-29
+  GitHub: OPTION (b) — WS1's own stdio/JSON-RPC MCP client to a LOCALLY-RUN
+           GitHub MCP server (not the Anthropic SDK MCP connector, which would
+           execute tools inside the API and break WS1's trace ownership); PAT
+           auth; secret management waived for POC.
+  Planner defaults: code_generator = the writer specialist's LLM output (not a
+           separate tool); turn-2 continuation = treated as plan approval
+           (modify/cancel deferred to Phase 5).
+  Correction to K wording ("~13 actions_taken==[] / write-guard rewrites"):
+           the audited reality is that MOST of those assertions STAY valid as
+           tier-scoped (fast/react) checks; the real churn is ~1 structural
+           test + 4 write-guards reframed + new gate/action/exec-event/
+           cross-ref/plan-hash invariant tests.
+
+D12 — flagship write target                    RESOLVED 2026-07-05
+  Issue:   the deep-agent e2e journey ("build a UI + open a GitHub PR") needed
+           a target repo — writing into a new branch of THIS repo, or a
+           separate clone — left undecided at block 4a/4b/4c/4d time.
+  Decided: THIS repo. The deep agent writes to a NEW branch and opens a PR
+           against it; a human merging that PR is a second, human gate on top
+           of Decision K's plan-approval gate. Flagship shape: a SIMPLE
+           journey (read the repo -> generate a small script/doc -> sandbox-
+           check it -> open the PR) as the gating acceptance e2e, PLUS a
+           separate showcase run where the deep agent builds the first slice
+           of the D14 chat UI (FastAPI POST /chat + a minimal chat page) on
+           the same plan/execute/synthesise machinery that Phase 6 then
+           builds further on.
+```
+
+---
+
+## 7. Come back to (deferred — decide later)
+
+> Things we deliberately deferred to keep the POC moving. Each says what it is
+> and what still needs deciding. Revisit at the noted trigger. New deferrals go
+> here.
+
+```
+D4 — trace-invariant enforcement in code   DEFERRED 2026-06-23 (POC focus)
+  What it is: TRACE_SCHEMA invariants are documented but NOT enforced in the
+    dataclasses —
+      (1) access_mode never "write" (ToolCall / ExecutionEvent /
+          ExternalDataAccess),
+      (2) ResourceLimits.network always "none" for execution_events,
+      (3) AgentInvocation cross-refs (llm_call_ref / tool_call_refs /
+          execution_event_refs) must point at refs that actually exist,
+      (4) llm_call_ref singular vs plural — an agent can make multiple LLM
+          calls; this may need to become llm_call_refs (tuple).
+  Still to decide: whether to add __post_init__ guards for (1)-(3) (no
+    schema-SHAPE change, safe) and whether (4) warrants amending the FROZEN
+    TRACE_SCHEMA.md (requires explicit human sign-off).
+  Revisit when: the deep agent (Phase 4) starts emitting agent invocations /
+    tool calls / execution events — that is when these invariants first carry
+    real weight. Nothing in Phases 2–3 emits them.
+
+D5 — Environment.model_config_version not populated  DEFERRED 2026-06-24
+  What it is: the trace Environment block has a model_config_version field
+    that is not set. Model SELECTION is not fully reproducible from a trace
+    yet (cost IS, via pricing_table_version).
+  Still to decide: what to populate it with (models.yaml hash? version?).
+  Revisit when: before any external-facing deploy.
+
+D6 — multi-call cost accumulation          DEFERRED 2026-06-24
+  What it is: set_cost is last-writer-wins. Fine for the single-call fast
+    path, but ReAct/deep-agent (multiple LLM calls per request) need an
+    add_cost accumulator that sums across calls.
+  Revisit when: Phase 3 (ReAct loop makes multiple LLM calls).
+
+D7 — no max input-length cap on pipeline.process  DEFERRED 2026-06-24
+  What it is: there is no input text size limit. A very long message passes
+    validation and is sent to the LLM as-is, with unbounded cost.
+  Still to decide: add a max_input_length setting and reject oversized inputs
+    at validation time.
+  Revisit when: before any external-facing deploy.
+
+D8 — trace/blob dirs hold raw user content  DEFERRED 2026-06-24
+  What it is: data/traces/ and blobs/ store raw user input_text and full
+    response blobs by design (audit). These directories hold user content and
+    must be access-controlled.
+  Still to decide: document the access-control requirement and ensure the
+    deployment guide covers it.
+  Revisit when: before any external-facing deploy.
+
+D9 — cache tokens ignored in cost          DEFERRED 2026-06-24
+  What it is: prompt caching is not used; cache_creation_input_tokens and
+    cache_read_input_tokens are intentionally ignored in cost computation.
+  Revisit when: if prompt caching is ever enabled.
+
+D10 — how user skills are delivered across strategies  DECIDED 2026-06-26
+  What it is: user skills are user-scoped and strategy-agnostic (cross-strategy)
+    — keyed by user_id, never by strategy (builds on decision E). The
+    store/registry are shared; any strategy resolves the same user skills.
+    DELIVERY differs by strategy, and that difference is the defining line
+    between fast and react/deep:
+      - fast = skills are ALWAYS-ON: composed into the single system prompt
+        (exactly what is built today). Fast is one pure-reasoning call with no
+        moment to pull skills on demand — it injects the user's skills always-on
+        and the model uses what is relevant. Fast is intentionally tool-less.
+      - react / deep agent = user skills are pulled ON DEMAND by the agent
+        itself, via a skill tool (list available user skills / read a skill body)
+        backed by the registry accessors that already exist (user_skills(user_id)
+        + the per-tier accessors). Relevance can only be known once the model
+        engages the request (and in the deep agent it emerges mid-execution), so
+        the agent pulls as the need surfaces rather than anything pre-selecting.
+        These loads are tool calls, so they are recorded in the trace's
+        tool_calls block — the "which user skills were used, and when" audit
+        comes for free, with no schema change.
+      - org + strategy tiers are ALWAYS code-injected, unconditionally — never
+        the agent's choice. Org conventions/guardrails and the strategy's own
+        instructions must always apply; only the user tier is agent-pulled
+        (in react/deep) or always-on (in fast).
+      - NO pre-dispatch / router-level skill selector. The router stays
+        skill-blind and dumb (it classifies work-shape, not skill relevance);
+        pre-selecting skills before the model engages the request was considered
+        and rejected.
+  Revisit when: nothing to build now — today's fast always-on composition is
+    unchanged and correct. The skill tool (and on-demand delivery) is additive
+    and lands when react/deep are built (Phase 3+). Revisit when building the
+    second strategy.
+
+D11 — cross-strategy escalation mid-run    DEFERRED 2026-06-26
+  What it is: a strategy handing off when it discovers the work exceeds its
+    shape (e.g. react hits its step cap or realises it needs decomposition ->
+    hand to deep; or fast -> react). Considered during the routing design and
+    deliberately left OUT of POC scope.
+  Consequence of deferring: without it, a misroute degrades rather than
+    self-heals — e.g. a deep-sized task mis-routed to react hits react's step
+    cap and returns a partial answer instead of recovering. Acceptable for the
+    POC (misroutes are recoverable via clarification / a fresh turn).
+  Revisit when: hardening beyond the POC, once react and deep both exist and
+    graceful misroute-recovery matters.
+
+D12 — RESOLVED 2026-07-05 (moved to §6 "Resolved decisions"). Was: write target
+  for the e2e build-a-UI journey.
+
+D13 — skill discovery index via `description` frontmatter (+ fast user-skill bloat)
+  What it is: user skills are advertised for on-demand loading in react/deep via the
+    `user_skills` tool, but the catalog "preview" is currently SCRAPED from the body's
+    first non-empty line (chatbot/tools/skill_tool.py `_preview`). A curated, optional
+    `description` frontmatter field on skill fragments would be a better discovery index
+    (author-controlled, stable). Additive: chatbot/skills/fragment.py `load_fragment`
+    already ignores unknown frontmatter keys; SkillFragment would gain a `description`
+    field and skill_tool's catalog would use it, falling back to the first-line scrape.
+  Fast-specific bloat (the trigger for this): fast injects ALL user-skill bodies
+    always-on (one LLM call, no tools), so its system-prompt cost scales with the user's
+    skill count. Lazy load CANNOT apply to fast — lazy load needs a discover-then-fetch
+    second step that fast structurally lacks (adding a fetch tool would turn fast into
+    react). Natural grain that bounds the problem: large procedural skills are
+    react/deep-shaped (already lazy + model-selected); the small always-relevant
+    personal-context skills fast actually needs are cheap to always-inject.
+  Agreed approach: ADD the `description` frontmatter index (small, additive — improves
+    react/deep discovery immediately and is the prerequisite for any future fast
+    selector). To be slotted in alongside/just before further react/deep user-skill
+    work — NOT part of block 4b. DEFER any fast-path cost reduction until fast prompts
+    are MEASURED to actually bloat (YAGNI); if/when measured, options are (a) status quo
+    bounded set, (b) code-side relevance selection at compose time using the
+    `description` field (keeps one call; a code proxy for relevance, weaker than
+    model-in-the-loop selection, and a miss is unrecoverable), or (c) let skill-heavy
+    requests route to react/deep where lazy load already works. D10 is UNCHANGED (router
+    stays skill-blind; model-in-the-loop selection preferred wherever a round-trip exists).
+  Revisit when: doing the next react/deep user-skill work (add the frontmatter then), or
+    when fast system prompts measurably bloat from large user-skill libraries.
+
+D14 — web UI: chat tab + JIRA board tab            DEFERRED 2026-07-05
+  What it is: a thin web UI over the pipeline, two tabs.
+    (1) Chat tab = frontend over pipeline.process (also gives the deep agent's
+        plan-then-approve moment a real surface — plan card + approve button).
+    (2) JIRA tab = read-only board view (columns by status) backed by a plain
+        Jira adapter behind a GET /jira/board endpoint — NOT through the agent
+        pipeline (no LLM, no routing, no trace). One underlying Jira client,
+        two consumers: the agent's Jira read tool and the board endpoint.
+  Design points already agreed (so they aren't re-litigated at build time):
+    - "discuss in chat" ticket handoff injects a THIN REFERENCE (issue key,
+      title, URL) as context metadata — NOT an attachment (would trip Decision
+      J's attachment->react pre-check and silently steal the deep case) and
+      NOT the full ticket body (stale snapshot, token bloat, comments still
+      missing). NO router override: the rubric classifies naturally
+      ("explain this ticket" -> react via Q1=yes; "implement this ticket" ->
+      deep via Q2=yes).
+    - live deep-loop progress: StrategyContext gains an OPTIONAL fire-and-
+      forget on_progress callback (no-op default; CLI/tests unchanged), called
+      at the same seams where trace records happen — the event vocabulary
+      MIRRORS the trace's (plan proposed/approved, step started, specialist
+      launched/finished, tool call, sandbox run start/finish, action taken,
+      done); no second event schema. The HTTP layer bridges the callback to
+      SSE; the UI renders friendly wording client-side. The callback must
+      never raise or block into the loop. The sandbox container emits NOTHING
+      to the lead — the loop already knows step + outcome at the ExecutionTool
+      boundary; live container-log streaming is a post-POC depth feature.
+  Build shape: small FastAPI app (POST /chat -> pipeline; GET /jira/board ->
+    Jira adapter) + minimal frontend. Not a Linear clone.
+  Revisit when: Phase 6 (journeys & polish). NOTE for block 4e: when building
+    the real lead, keep user-visible milestones flowing through the trace-
+    record seam so the on_progress retrofit is one line per record point.
+```
+
+---
+
+## 8. End-of-session update instructions
 
 ```
 step 1 — PHASE_PLAN.md (always):

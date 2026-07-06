@@ -14,6 +14,10 @@
 
 ---
 
+> **Amendment (2026-06-29) — Decision K + P4-B, applied atomically at block 4a with human sign-off recorded in CLAUDE.md §6:** `access_mode: "write"` is now legal in WS1 for the deep agent under a human-approved plan (gated by the TraceBuilder write-gate); `AgentInvocation.llm_call_refs` changed from singular `llm_call_ref: str | None` to plural `llm_call_refs: tuple[str, ...] = ()`. Schema shape version stays `1.0.0` (additive amendment).
+
+---
+
 ## 1. Design principles
 
 These principles explain *why* the schema is shaped the way it is. Preserve them.
@@ -30,13 +34,14 @@ These principles explain *why* the schema is shaped the way it is. Preserve them
 
 ## 2. Access modes (used throughout the schema)
 
-Three mutually exclusive modes. This vocabulary spans WS1 (advisory) and WS2 (acting).
+Four mutually exclusive modes. This vocabulary spans WS1 (advisory) and WS2 (acting).
 
 | Mode | Meaning | Worst case | WS1 uses it? |
 |------|---------|-----------|--------------|
 | `read` | Observes external state (Jira, Confluence, repo, files, external API). Changes nothing. | The system saw data it shouldn't have. | **Yes** |
 | `execute` | Runs code in an isolated, network-less sandbox to gather information. Changes nothing in any real system. | Code misbehaved inside the sealed sandbox. | **Yes** |
-| `write` | Changes a real system (commit, create ticket, open PR). | The system changed the wrong thing in a real system. | **No — WS2 only** |
+| `generate` | Invokes a model or content-generation capability via a tool. Produces output but changes nothing in any external system. | Generated content diverges from intent or violates policy. | **Yes** |
+| `write` | Changes a real system (commit, create ticket, open PR). | The system changed the wrong thing in a real system. | **Yes (gated) — deep agent only, under a human-approved plan; the TraceBuilder write-gate enforces this. Fast and ReAct paths: never.** |
 
 `execute` is deliberately distinct from `write`: nothing in a real system changes (the sandbox repo is a disposable copy), so it is not a write; but arbitrary code runs, which a read never does, so it is not a read. A reviewer evaluates each differently.
 
@@ -200,30 +205,34 @@ Three mutually exclusive modes. This vocabulary spans WS1 (advisory) and WS2 (ac
         "agent": "lead",
         "purpose": "plan_generation",
         "step_id": null,
-        "llm_call_ref": "llm-1",
         "started_at": "2026-06-17T09:14:23.500Z",
         "ended_at": "2026-06-17T09:14:24.880Z",
-        "outcome": "success"
+        "outcome": "success",
+        "llm_call_refs": ["llm-1"],
+        "tool_call_refs": [],
+        "execution_event_refs": []
       },
       {
         "agent": "researcher",
         "purpose": "step_execution",
         "step_id": 1,
-        "llm_call_ref": "llm-2",
-        "tool_call_refs": ["tool-1"],
-        "execution_event_refs": [],
         "started_at": "2026-06-17T09:14:24.950Z",
         "ended_at": "2026-06-17T09:14:26.100Z",
-        "outcome": "success"
+        "outcome": "success",
+        "llm_call_refs": ["llm-2", "llm-3"],
+        "tool_call_refs": ["tool-1"],
+        "execution_event_refs": []
       },
       {
         "agent": "lead",
         "purpose": "synthesis",
         "step_id": null,
-        "llm_call_ref": "llm-4",
         "started_at": "2026-06-17T09:14:27.000Z",
         "ended_at": "2026-06-17T09:14:27.800Z",
-        "outcome": "success"
+        "outcome": "success",
+        "llm_call_refs": ["llm-4"],
+        "tool_call_refs": [],
+        "execution_event_refs": []
       }
     ]
   },
@@ -352,7 +361,7 @@ Three mutually exclusive modes. This vocabulary spans WS1 (advisory) and WS2 (ac
 
 **`routing`** — why the request took the path it did. Records the decision, human-readable reason, confidence, the classifier model used, and the alternatives with their scores. `deterministic_override` records if a hard rule forced the route. `low_confidence_action` records what happened if confidence was below threshold (e.g. `asked_for_clarification`). `is_continuation` + `pending_plan_id` are how a turn-2+ message is recognised as resuming a paused deep agent rather than a fresh request.
 
-**`skills_resolved`** — the exact instructions the model received. Records which skills from each tier (strategy/org/team) were active, the order they were composed in, and a hash of the final composed system prompt. `conflicts_detected` flags any skill conflicts. This is the block that answers "what was the model told to do."
+**`skills_resolved`** — the exact instructions the model received. Records which skills from each tier (strategy/org/user) were active, the order they were composed in, and a hash of the final composed system prompt. `conflicts_detected` flags any skill conflicts. This is the block that answers "what was the model told to do."
 
 **`validation`** — every checkpoint (input, route, tool schema, plan, action), its result, its findings, and explicitly whether it `halted` execution. The `halted` flag distinguishes a stop-execution failure from a logged-and-continued finding. The `action` stage is `not_applicable` in WS1 (no writes).
 
@@ -362,13 +371,38 @@ Three mutually exclusive modes. This vocabulary spans WS1 (advisory) and WS2 (ac
 
 **`llm_calls`** — every model call: which agent made it, which model, `model_source` (`system_default` / `strategy` / `agent_override`), prompt and message hashes, stop reason, tokens, latency, temperature. Full content in the referenced blob.
 
-**`tool_calls`** — every tool execution: tool name, `tool_type` (`mcp` / `external_api` / `builtin`), `source`, `access_mode` (always `read` in WS1), validated params, result status/summary, hooks fired, which agent and step invoked it. Full result in the referenced blob.
+**`tool_calls`** — every tool execution: tool name, `tool_type` (`mcp` / `external_api` / `builtin`), `source`, `access_mode` (`read`, `execute`, or `generate` for fast/react; `write` only for the deep agent under a human-approved plan — the TraceBuilder write-gate enforces this), validated params, result status/summary, hooks fired, which agent and step invoked it. Full result in the referenced blob.
 
 **`execution_events`** — every sandboxed code execution: which agent, which step, which `iteration` (for capped fix-and-verify loops, each attempt is a separate event), the sandbox id/image, resource limits (note `network: none`), the command, exit code, `outcome` (`completed_with_failures` is a *success* of the step — it ran and reported; only `could_not_run` is a step failure), output hashes, duration. `access_mode` is always `execute`. The limits and `network: none` are what make a security reviewer comfortable.
 
 **`external_data_access`** — a dedicated record of every time the system touched data outside itself, with a `data_classification`. Kept separate from `tool_calls` so the data-access story is legible without parsing every tool invocation. Reviewers look here first.
 
-**`actions_taken`** — writes to real systems. **Always empty `[]` in WS1.** An always-empty dedicated block is a *machine-checkable proof* that WS1 changed nothing real. WS2 populates this. (A WS1 acceptance test asserts this is always empty.)
+**`actions_taken`** — writes to real systems. Empty `[]` for fast and ReAct paths and any path where the deep agent does not hold an approved plan — those paths never write, and the empty block is a *machine-checkable proof* that they changed nothing real. The deep agent, under a human-approved plan, populates this block; each entry records exactly one external write. The always-empty property for fast/react is tier-scoped and remains testable in isolation (acceptance tests, gated by the write-gate).
+
+Fast/ReAct: `"actions_taken": []`
+
+Deep agent under an approved plan (example):
+
+```json
+"actions_taken": [
+  {
+    "system": "github",
+    "operation": "create_pull_request",
+    "target": "owner/repo#42",
+    "result_status": "success",
+    "result_ref": "blobs/<trace_id>/action-1.json",
+    "error": null,
+    "invoked_by_agent": "lead",
+    "step_id": 3,
+    "at": "2026-06-29T10:00:00.000Z",
+    "reversible": true,
+    "access_mode": "write",
+    "tool_call_ref": "tool-5"
+  }
+]
+```
+
+Fields: `system` (target system name), `operation` (the specific write operation), `target` (system-specific identifier of what was changed), `result_status` (outcome string), `result_ref` (blob ref for the full result, or null), `error` (error message if failed, or null), `invoked_by_agent` (which agent performed the write), `step_id` (plan step that authorised the write, or null), `at` (ISO-8601 ms UTC), `reversible` (whether the write can be undone — blast-radius signal for reviewers), `access_mode` (always `"write"` — an action is a write by definition), `tool_call_ref` (links to the `tool_calls[]` entry that performed this write, if any; null when the lead writes without a tool intermediary).
 
 **`outcome`** — success or failure, a summary, a ref to the full output, and a hash of exactly what the human saw. On failure the `error` is here and the rest of the trace explains how it got there.
 
@@ -392,8 +426,8 @@ Three mutually exclusive modes. This vocabulary spans WS1 (advisory) and WS2 (ac
 ## 6. Invariants (must always hold — these are testable)
 
 1. Every request writes exactly one trace, even on failure.
-2. `actions_taken` is always `[]` in WS1. (Acceptance test.)
-3. `access_mode` in `tool_calls` and `external_data_access` is never `write` in WS1.
+2. `actions_taken` is `[]` for fast and ReAct paths and any path where the deep agent does not hold an approved plan. The deep agent under an approved plan may populate it; the always-empty property for those tiers is enforced tier-by-tier (acceptance tests). The TraceBuilder write-gate is the enforcement point.
+3. `access_mode` in `tool_calls` and `external_data_access` is never `write` except for the deep agent under a human-approved plan (gated by the TraceBuilder write-gate). Fast and ReAct paths: never `write`.
 4. `execution_events[].access_mode` is always `execute`; every execution event has `network: none`.
 5. If `plan` is present, `current_plan_hash` equals the hash of `revisions[approved_version - 1]`.
 6. The `integrity.trace_hash` is computed last, over all other fields.

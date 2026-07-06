@@ -572,12 +572,13 @@ central-authority commits, a self-authoring UI, a reviewed sync — is additive
 holds if the read path is source-agnostic from day one. Same principle as the
 storage interface (flat files → SQLite) and the channel adapter (§3.4).
 
-**For the POC:** the external store is a **Bitbucket test repo** (the developer's
-own), read through the source-agnostic interface. It is pre-populated manually
-with test user skills (and any externally-owned config). The POC proves the
+**For the POC:** the external store is a **local store** (on-disk, behind the
+source-agnostic interface — Decision A, resolved 2026-06-24), pre-populated
+manually with test user skills. No Bitbucket dependency. The POC proves the
 chatbot correctly *loads and composes* org + user skills and *applies the right
-user's content*. This Bitbucket store maps cleanly onto a future central
-authority (it essentially *is* one) and leaves self-authoring as a pure addition.
+user's content*. An external store (e.g. a repo) remains swappable later via the
+same interface (settings already reserve `skills_store_url` /
+`skills_store_token`), and leaves self-authoring as a pure addition.
 
 ### 11.3 Open policy question (does NOT block the POC build) — `[OPEN: Q1]`
 
@@ -676,8 +677,8 @@ change behind the interface, not a restructure.
 
 **Separately, the external skills store** (§11.2) holds **user skills** as data
 outside the source, read at request time through a **source-agnostic interface**
-(`store.get_user_skills(user_id)`). For the POC the store is a **Bitbucket test
-repo**, pre-populated with test user skills. It is read-only from the chatbot's
+(`store.get_user_skills(user_id)`). For the POC the store is a **local store**
+(Decision A), pre-populated with test user skills. It is read-only from the chatbot's
 perspective (the chatbot consumes it; how content gets in is the deferred
 contribution flow, gated by Q1 §11.3). Note: strategy and org skills are
 dev-controlled and ship with the code (§11.1) — they are *not* in this external
@@ -747,7 +748,7 @@ ws1/
 │   │   ├── composer.py             ← composes system prompt in fixed order
 │   │   ├── store_interface.py      ← source-agnostic store access (§11.2):
 │   │   │                              store.get_user_skills(user_id) etc.
-│   │   │                              POC impl reads the Bitbucket test repo
+│   │   │                              POC impl reads the local store (Decision A)
 │   │   └── org/                    ← org skills (DEV-CONTROLLED — you own them,
 │   │                                 §11.1 — ship with the code, like strategy
 │   │                                 skills. NOT in the external store for the POC.)
@@ -848,7 +849,7 @@ not at the end (the 85% coverage target is painful to retrofit).
 | Deployment topology | Out of scope. Central vs per-environment is a post-POC infrastructure decision; the architecture is deployment-agnostic. |
 | Writing to real systems | WS2's domain. WS1 has the seams (`actions_taken`, `access_mode: write`) but never uses them. |
 | Autonomous debugging | WS2's domain. WS1 caps iteration hard (§9.3) and always hands back to a human. |
-| User-skill contribution flow | How user skills get *into* the external store (central authority / self-authoring UI + review gate) is operational and gated by Q1 (§11.3). The POC pre-populates the Bitbucket store manually and proves the chatbot loads/composes correctly. WS1's read path is source-agnostic, so the contribution method is additive write-path work later. |
+| User-skill contribution flow | How user skills get *into* the external store (central authority / self-authoring UI + review gate) is operational and gated by Q1 (§11.3). The POC pre-populates the local store manually (Decision A) and proves the chatbot loads/composes correctly. WS1's read path is source-agnostic, so the contribution method is additive write-path work later. |
 
 ---
 
@@ -860,7 +861,7 @@ not at the end (the 85% coverage target is painful to retrofit).
 |----------|-----------|
 | Agent framework | **Raw Anthropic SDK, no agent framework (no LangChain)** (§3.6). |
 | Org-convention ownership | **The team building WS1 owns it** → org skills are dev-controlled, ship with the code (§11.1). |
-| Skill store access | **Source-agnostic interface** (`store.get_user_skills`); POC store is a **Bitbucket test repo** (§11.2). |
+| Skill store access | **Source-agnostic interface** (`store.get_user_skills`); POC store is a **local store** (Decision A, §11.2). |
 | Sandbox (POC) | **Single premade Dockerfile**, fixed contents, one known test repo (§9.2). |
 | Attachments | **Route to react**, **10 MB** size cap, **no type gating**, honest failure if unreadable (§12.1). |
 | Conversation state | API is stateless; all state held by WS1 and replayed per call (§3.7). |
@@ -897,7 +898,7 @@ patterns.
 - **Access mode** — read / execute / write; classifies what an action does to the world (see TRACE_SCHEMA.md §2).
 - **Channel adapter** — the swappable entry point delivering `message + conversation_id`; lets an external chatbot be the interface.
 - **MRV** — Model Risk Validation; the bank function that reviews/approves the system; the trace is built for it.
-- **External skills store** — a location outside the source holding **user skills** as data, read at request time through a **source-agnostic interface** (`store.get_user_skills(user_id)`); POC store is a Bitbucket test repo (§11.2). Strategy and org skills are NOT here — they are dev-controlled and ship with the code (§11.1).
+- **External skills store** — a location outside the source holding **user skills** as data, read at request time through a **source-agnostic interface** (`store.get_user_skills(user_id)`); POC store is a local store (Decision A, §11.2). Strategy and org skills are NOT here — they are dev-controlled and ship with the code (§11.1).
 - **Skill tiers** — strategy (per-strategy, dev-controlled) + org (org-wide, dev-controlled for the POC) + user (per-user, from the external store); composed in that fixed order.
 - **Raw SDK** — WS1 calls the Anthropic API directly and writes its own orchestration in plain Python; no agent framework (§3.6).
 - **Stateless API** — the API has no memory between calls; WS1 stores conversation/plan state and replays the relevant context into each call (§3.7).

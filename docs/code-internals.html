@@ -1,0 +1,1177 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>WS1 -- Code Internals Reference</title>
+<style>
+  /* -- Reset & Base ------------------------------------------------- */
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  html { scroll-behavior: smooth; font-size: 16px; }
+  body {
+    font-family: "Segoe UI", system-ui, -apple-system, Helvetica, Arial, sans-serif;
+    color: #1a1a2e; background: #fafbfd; line-height: 1.72;
+    display: flex; min-height: 100vh;
+  }
+
+  /* -- Sidebar / Table of Contents ---------------------------------- */
+  nav.toc {
+    position: sticky; top: 0; align-self: flex-start;
+    width: 280px; min-width: 220px; height: 100vh; overflow-y: auto;
+    background: #1a1a2e; color: #c7c9d3; padding: 2rem 1.25rem;
+    flex-shrink: 0;
+  }
+  nav.toc h2 { font-size: .85rem; text-transform: uppercase; letter-spacing: .12em;
+    color: #6c8aec; margin-bottom: 1.2rem; }
+  nav.toc ol { list-style: none; counter-reset: toc; }
+  nav.toc li { counter-increment: toc; margin-bottom: .55rem; }
+  nav.toc li::before { content: counter(toc) "."; color: #6c8aec;
+    font-weight: 600; margin-right: .45rem; font-size: .85rem; }
+  nav.toc a { color: #c7c9d3; text-decoration: none; font-size: .9rem;
+    transition: color .15s; }
+  nav.toc a:hover { color: #fff; }
+  nav.toc ol ol { margin-top: .4rem; margin-left: 1rem; counter-reset: subtoc; }
+  nav.toc ol ol li { counter-increment: subtoc; margin-bottom: .35rem; }
+  nav.toc ol ol li::before { content: counter(toc) "." counter(subtoc); font-size: .78rem; }
+  nav.toc ol ol a { font-size: .82rem; }
+
+  /* -- Main content ------------------------------------------------- */
+  main { flex: 1; max-width: 900px; margin: 0 auto; padding: 3rem 2.5rem 5rem; }
+
+  h1 { font-size: 2rem; font-weight: 700; color: #1a1a2e; margin-bottom: .3rem; }
+  .subtitle { font-size: 1.05rem; color: #555; margin-bottom: 2.5rem; }
+  h2 { font-size: 1.4rem; font-weight: 700; color: #1a1a2e;
+    margin-top: 3rem; margin-bottom: 1rem; padding-bottom: .4rem;
+    border-bottom: 2px solid #6c8aec; }
+  h3 { font-size: 1.1rem; font-weight: 600; color: #2b2d42; margin-top: 1.8rem; margin-bottom: .6rem; }
+  h4 { font-size: .98rem; font-weight: 600; color: #3a3d52; margin-top: 1.4rem; margin-bottom: .5rem; }
+  p { margin-bottom: 1rem; }
+  ul, ol { margin-bottom: 1rem; padding-left: 1.4rem; }
+  li { margin-bottom: .3rem; }
+
+  /* -- Callout boxes ------------------------------------------------ */
+  .callout {
+    background: #eef1fb; border-left: 4px solid #6c8aec;
+    padding: 1rem 1.25rem; margin: 1.2rem 0; border-radius: 0 6px 6px 0;
+  }
+  .callout.warn {
+    background: #fef6e4; border-left-color: #d4a843;
+  }
+  .callout.key {
+    background: #e8f5e9; border-left-color: #4caf50;
+  }
+  .callout p { margin-bottom: .4rem; }
+  .callout p:last-child { margin-bottom: 0; }
+
+  /* -- Tables ------------------------------------------------------- */
+  table { width: 100%; border-collapse: collapse; margin: 1.2rem 0; font-size: .92rem; }
+  th { background: #1a1a2e; color: #fff; text-align: left;
+    padding: .6rem .8rem; font-weight: 600; }
+  td { padding: .55rem .8rem; border-bottom: 1px solid #e0e2ea; vertical-align: top; }
+  tr:nth-child(even) td { background: #f5f6fa; }
+
+  /* -- Code blocks -------------------------------------------------- */
+  pre {
+    background: #1e1e2e; color: #cdd6f4; padding: 1.1rem 1.3rem;
+    border-radius: 6px; overflow-x: auto; font-size: .82rem;
+    line-height: 1.55; margin: 1rem 0 1.2rem;
+  }
+  code { font-family: "Cascadia Code", "Fira Code", "JetBrains Mono", Consolas, monospace; }
+  p code, td code, li code {
+    background: #e8eaf0; padding: .15em .35em; border-radius: 3px;
+    font-size: .88em; color: #333;
+  }
+
+  /* -- File:function anchors ---------------------------------------- */
+  .ref { color: #6c8aec; font-weight: 600; }
+
+  /* -- Print / responsive ------------------------------------------- */
+  @media print {
+    body { display: block; }
+    nav.toc { display: none; }
+    main { max-width: 100%; padding: 1.5rem; }
+    pre { white-space: pre-wrap; word-break: break-word; }
+    h2 { page-break-after: avoid; }
+  }
+  @media (max-width: 900px) {
+    nav.toc { display: none; }
+    main { padding: 2rem 1.2rem; }
+  }
+</style>
+</head>
+<body>
+
+<!-- ================================================================
+     SIDEBAR / TABLE OF CONTENTS
+     ================================================================ -->
+<nav class="toc">
+  <h2>Contents</h2>
+  <ol>
+    <li><a href="#ch1">Overview &amp; How to Read This</a></li>
+    <li><a href="#ch2">The Wiring (Dependency Injection)</a></li>
+    <li><a href="#ch3">One Request, End to End</a></li>
+    <li><a href="#ch4">The Strategy Contract</a></li>
+    <li><a href="#ch5">FastStrategy.execute</a></li>
+    <li><a href="#ch6">The Skills Subsystem</a>
+      <ol>
+        <li><a href="#ch6a">SkillFragment &amp; Loaders</a></li>
+        <li><a href="#ch6b">Stores</a></li>
+        <li><a href="#ch6c">The Registry</a></li>
+        <li><a href="#ch6d">The Composer</a></li>
+        <li><a href="#ch6e">Ingest (Write Path)</a></li>
+      </ol>
+    </li>
+    <li><a href="#ch7">Where Does the System Prompt Come From?</a></li>
+    <li><a href="#ch8">The Trace Recording Path</a></li>
+    <li><a href="#ch9">Supporting Pieces</a></li>
+    <li><a href="#ch10">Read Path vs Write Path</a></li>
+  </ol>
+</nav>
+
+<!-- ================================================================
+     MAIN CONTENT
+     ================================================================ -->
+<main>
+
+<h1>WS1 Code Internals Reference</h1>
+<p class="subtitle">How the real plumbing works: classes, data flow, and the skills subsystem</p>
+
+<!-- ================================================================
+     1. OVERVIEW
+     ================================================================ -->
+<h2 id="ch1">1. Overview &amp; How to Read This</h2>
+
+<p>
+A user message enters <code>Pipeline.process</code> and flows through a fixed sequence:
+<strong>Pipeline</strong> (orchestrator) &rarr; <strong>ConversationAgent</strong> (load/save state) &rarr;
+<strong>Router</strong> (decide which strategy) &rarr; <strong>Dispatcher</strong> (look up the strategy
+by name in <code>StrategyRegistry</code> and call <code>execute</code>) &rarr;
+<strong>Strategy</strong> (do the work and return a response) &rarr; back to
+<strong>Pipeline</strong> (record outcome, finalise the trace).
+Every component is shared across strategies. Today only <code>FastStrategy</code> is built;
+<code>react</code> and <code>deep_agent</code> will share the same <code>StrategyContext</code> /
+<code>StrategyResult</code> contract but are not implemented yet. This document uses
+<code>fast</code> as the worked example throughout.
+</p>
+
+<p>
+References use <code>file.py:function</code> style so you can jump directly to the source.
+All paths are relative to the project root (<code>chatbot/</code>).
+This document is not architecture philosophy (see <code>docs/ARCHITECTURE.md</code>)
+and not the audit schema (see <code>docs/TRACE_SCHEMA.md</code>). It explains
+the classes, their exact signatures, and how data moves.
+</p>
+
+<h3>Class / Responsibility Quick Reference</h3>
+
+<table>
+<tr><th>Class</th><th>File</th><th>Responsibility</th></tr>
+<tr><td><code>Pipeline</code></td><td><code>core/pipeline.py</code></td><td>Request entry point. Owns the per-request trace. Sole finaliser/writer.</td></tr>
+<tr><td><code>ConversationAgent</code></td><td><code>core/conversation_agent.py</code></td><td>Single writer of conversation state. Pure plumbing, not an LLM.</td></tr>
+<tr><td><code>ConversationStore</code></td><td><code>core/conversation_store.py</code></td><td>Flat-JSON persistence for conversations.</td></tr>
+<tr><td><code>Router</code></td><td><code>core/router.py</code></td><td>State-aware routing. Reads state first, classifies only when IDLE.</td></tr>
+<tr><td><code>Dispatcher</code></td><td><code>core/dispatcher.py</code></td><td>Looks up a strategy by name in <code>StrategyRegistry</code>, calls <code>execute</code>.</td></tr>
+<tr><td><code>StrategyRegistry</code></td><td><code>core/registries.py</code></td><td>Name &rarr; Strategy mapping. <code>register</code> / <code>get</code>.</td></tr>
+<tr><td><code>FastStrategy</code></td><td><code>strategies/fast/strategy.py</code></td><td>One LLM call, no tools. Resolves skills, calls LLM, records trace.</td></tr>
+<tr><td><code>SkillRegistry</code></td><td><code>skills/registry.py</code></td><td>Knows the three skill tiers. Single seam strategies talk to for skills.</td></tr>
+<tr><td><code>SkillFragment</code></td><td><code>skills/fragment.py</code></td><td>One composable instruction unit (name + version + body).</td></tr>
+<tr><td><code>LocalSkillStore</code></td><td><code>skills/store_interface.py</code></td><td>Reads user skills from <code>&lt;root&gt;/&lt;user_id&gt;/*.md</code>.</td></tr>
+<tr><td><code>compose()</code></td><td><code>skills/composer.py</code></td><td>Assembles three tiers into the system prompt string + <code>SkillsResolved</code>.</td></tr>
+<tr><td><code>ModelResolver</code></td><td><code>models/resolver.py</code></td><td>Config-driven model selection (agent &rarr; strategy &rarr; default).</td></tr>
+<tr><td><code>Pricing</code></td><td><code>models/pricing.py</code></td><td>Token &rarr; USD cost from a versioned pricing table.</td></tr>
+<tr><td><code>AnthropicLLMClient</code></td><td><code>models/client.py</code></td><td>The single raw-SDK touch point. Returns <code>LLMResult</code>.</td></tr>
+<tr><td><code>TraceBuilder</code></td><td><code>tracing/trace.py</code></td><td>Accumulates one request's audit record; finalises into immutable <code>Trace</code>.</td></tr>
+<tr><td><code>TraceStore</code></td><td><code>tracing/store.py</code></td><td>Writes the trace JSON + blobs to disk.</td></tr>
+</table>
+
+
+<!-- ================================================================
+     2. THE WIRING (DEPENDENCY INJECTION)
+     ================================================================ -->
+<h2 id="ch2">2. The Wiring (Dependency Injection)</h2>
+
+<p>
+<span class="ref">pipeline.py:build_pipeline</span> is called once at startup. It constructs
+every long-lived collaborator and wires them together. Every collaborator is
+injectable (the <code>... or default</code> pattern) so tests can supply a
+<code>FakeLLMClient</code> or a custom <code>SkillRegistry</code> instead of the production ones.
+</p>
+
+<pre><code>def build_pipeline(
+    settings: PipelineSettings,
+    *,
+    llm_client: LLMClient | None = None,        # injectable
+    model_resolver: ModelResolver | None = None,  # injectable
+    pricing: Pricing | None = None,               # injectable
+    skill_registry: SkillRegistry | None = None,  # injectable
+) -&gt; Pipeline:</code></pre>
+
+<h3>Who Constructs Whom</h3>
+
+<pre><code>build_pipeline(settings)
+ |
+ |-- resolver     = model_resolver  or ModelResolver.from_file()
+ |-- price_table  = pricing         or Pricing.from_file()
+ |-- client       = llm_client      or AnthropicLLMClient(api_key=settings.anthropic_api_key)
+ |-- skills       = skill_registry  or SkillRegistry.with_defaults(
+ |                                        LocalSkillStore(settings.user_skills_dir)
+ |                                    )
+ |
+ |-- registry = StrategyRegistry()
+ |    '-- registry.register(
+ |           FastStrategy(
+ |               llm_client=client,
+ |               model_resolver=resolver,
+ |               pricing=price_table,
+ |               skill_registry=skills,
+ |           )
+ |       )
+ |
+ '-- Pipeline(
+         conversation_agent = ConversationAgent(
+                                  ConversationStore(settings.conversations_dir)
+                              ),
+         router             = Router(),
+         dispatcher          = Dispatcher(registry),
+         trace_store         = TraceStore(settings.traces_dir),
+         max_attachment_bytes = settings.attachment_max_bytes,
+     )</code></pre>
+
+<h3>Singleton vs Per-Request</h3>
+
+<div class="callout">
+<p><strong>Built once at startup (long-lived):</strong>
+<code>Pipeline</code>, <code>ConversationAgent</code>, <code>ConversationStore</code>,
+<code>Router</code>, <code>Dispatcher</code>, <code>StrategyRegistry</code>,
+<code>FastStrategy</code>, <code>ModelResolver</code>, <code>Pricing</code>,
+<code>AnthropicLLMClient</code>, <code>SkillRegistry</code>, <code>LocalSkillStore</code>,
+<code>TraceStore</code>.</p>
+<p><strong>Created per request:</strong>
+<code>TraceBuilder</code> (via <code>TraceBuilder.start()</code> inside <code>Pipeline.process</code>)
+and the loaded <code>Conversation</code> (via <code>ConversationAgent.load</code>).</p>
+</div>
+
+<h3>Why Everything is Injectable</h3>
+<p>
+Offline tests use <span class="ref">tests/helpers.py:FakeLLMClient</span> (a deterministic double
+that records calls and returns canned text) and
+<span class="ref">tests/helpers.py:build_skill_registry</span> (wires shipped skill dirs with no
+user store). These are injected through the same <code>llm_client=</code> /
+<code>skill_registry=</code> params, meaning zero test-specific code paths exist in
+production modules.
+</p>
+
+
+<!-- ================================================================
+     3. ONE REQUEST, END TO END
+     ================================================================ -->
+<h2 id="ch3">3. One Request, End to End</h2>
+
+<p>
+This is the numbered call trace for a normal successful message through
+<span class="ref">pipeline.py:Pipeline.process</span>. Each step cites the exact file and
+function.
+</p>
+
+<ol>
+<li><span class="ref">pipeline.py:Pipeline.process</span> -- entry point. Receives
+<code>conversation_id</code>, <code>message</code>, <code>principal</code>,
+<code>attachments</code>, <code>channel</code>.</li>
+
+<li><span class="ref">conversation_agent.py:ConversationAgent.load</span> -- loads (or creates) the
+<code>Conversation</code> from <code>ConversationStore.get_or_create</code>.</li>
+
+<li><span class="ref">trace.py:TraceBuilder.start</span> -- creates the per-request
+<code>TraceBuilder</code> with <code>conversation_id</code>, <code>turn_number</code>,
+<code>input_text</code>, <code>principal</code>, <code>attachments</code>, <code>channel</code>.
+This is the only place a <code>TraceBuilder</code> is born.</li>
+
+<li><span class="ref">pipeline.py:_zero_cost</span> -- <code>builder.set_cost(_zero_cost())</code>
+sets a default zero cost. The strategy will overwrite this later on success.</li>
+
+<li><span class="ref">pipeline.py:Pipeline._run</span> -- called inside a
+<code>try/except</code> block. If <code>_run</code> raises, the exception handler sets
+an error <code>Outcome</code> and resets the conversation to IDLE. Either way, the
+<code>finally</code> block (step 15) writes the trace. This is how the "trace on every
+path, even failure" invariant works.</li>
+
+<li><span class="ref">validation/input.py:validate_input</span> -- validates the message and
+attachments. Returns a <code>ValidationCheckpoint</code>.
+<code>builder.add_validation(checkpoint)</code>. If <code>checkpoint.halted</code> is true,
+the response is the validation error and we return early (no routing).</li>
+
+<li><span class="ref">conversation_agent.py:ConversationAgent.record_user_message</span> -- appends
+the user message to the conversation history (returns a new immutable
+<code>Conversation</code>).</li>
+
+<li><span class="ref">router.py:Router.route</span> -- reads <code>conversation.state</code>.
+If BUSY &rarr; rejected. If AWAITING_INPUT &rarr; continuation (routes back to
+<code>active_strategy</code>). If IDLE &rarr; calls <code>_classify</code> (stub: always
+returns <code>"fast"</code>). Returns a <code>RouteDecision</code>.</li>
+
+<li><code>builder.set_routing(...)</code> -- records the routing decision in the trace.</li>
+
+<li><strong>Busy-reject path:</strong> if <code>decision.accepted</code> is false, save the
+conversation (preserves the user message) and return the busy response.</li>
+
+<li><span class="ref">validation/route.py:validate_route</span> -- checks whether the chosen
+strategy can handle the request (e.g., <code>fast</code> + attachments = halt).
+<code>builder.add_validation(route_check)</code>.</li>
+
+<li><span class="ref">conversation_agent.py:ConversationAgent.begin_strategy</span> -- transitions
+state to <code>BUSY</code> and sets <code>active_strategy</code>. Then
+<span class="ref">conversation_agent.py:ConversationAgent.save</span> -- persists the user
+message + BUSY <em>before</em> dispatch, so an error mid-strategy does not lose the
+user's message.</li>
+
+<li><strong>Build StrategyContext:</strong>
+<pre><code>context = StrategyContext(
+    conversation_id=conversation.conversation_id,
+    user_message=message,
+    conversation_history=_history_dicts(conversation),
+    attachments=tuple(dict(a) for a in attachments),
+    user_id=principal.user_id,
+    trace=builder,          # decision B1: strategy records into this builder
+)</code></pre></li>
+
+<li><span class="ref">dispatcher.py:Dispatcher.dispatch</span> -- looks up the strategy by name
+via <code>StrategyRegistry.get(strategy_name)</code>. Raises
+<code>UnknownStrategyError</code> if not found. Calls
+<code>strategy.execute(context)</code> and returns the <code>StrategyResult</code>.</li>
+
+<li><span class="ref">conversation_agent.py:ConversationAgent.record_response</span> -- appends the
+assistant message to history, transitions to <code>result.next_state</code>
+(defaults to IDLE). Then <code>save</code> persists the updated conversation.</li>
+
+<li><code>builder.add_blob("final", {"response": result.response})</code> -- stores the
+full response as a blob. <code>builder.set_outcome(Outcome(status="success", ...))</code>
+records the final outcome including <code>human_facing_response_hash</code>.</li>
+
+<li><strong>Finally block (always runs):</strong>
+<code>builder.finalise()</code> stamps timing, computes the integrity hash, returns an
+immutable <code>Trace</code>.
+<code>trace_store.write(trace, builder.blobs)</code> persists the JSON + blobs.
+This is guarded in its own <code>try/except</code> -- a trace-write failure never
+crashes the caller or loses the already-computed response.</li>
+
+<li><code>PipelineResult(response=response, trace_id=trace_id)</code> is returned to
+the caller.</li>
+</ol>
+
+<div class="callout key">
+<p><strong>Key invariant:</strong> The Pipeline is the SOLE trace finaliser/writer.
+The strategy only records into the handed-in <code>TraceBuilder</code> (via
+<code>context.trace</code>). It never calls <code>finalise()</code> or writes to disk.</p>
+</div>
+
+<h3>ASCII Sequence Diagram</h3>
+
+<pre><code>Caller          Pipeline        ConvAgent       Router       Dispatcher     FastStrategy    TraceBuilder
+  |                |                |              |              |              |               |
+  |-- process() --&gt;|                |              |              |              |               |
+  |                |-- load() -----&gt;|              |              |              |               |
+  |                |&lt;-- Conversation|              |              |              |               |
+  |                |                                                            |-- start() ---&gt;|
+  |                |-- set_cost(zero) ------------------------------------------------ --------&gt;|
+  |                |                |              |              |              |               |
+  |                |=== _run() ====================================             |               |
+  |                | validate_input                |              |              |               |
+  |                |-- add_validation ------------------------------------------------ --------&gt;|
+  |                |                |              |              |              |               |
+  |                |-- record_user_message ------&gt;|              |              |               |
+  |                |                |              |              |              |               |
+  |                |-- route() -------------------|              |              |               |
+  |                |&lt;-- RouteDecision ------------|              |              |               |
+  |                |-- set_routing ------------------------------------------------------- ----&gt;|
+  |                |                |              |              |              |               |
+  |                | validate_route                |              |              |               |
+  |                |-- begin_strategy -----------&gt;|              |              |               |
+  |                |-- save() -------------------&gt;|              |              |               |
+  |                |                |              |              |              |               |
+  |                |-- dispatch(name, ctx) ----------------------&gt;|              |               |
+  |                |                |              |              |-- execute --&gt;|               |
+  |                |                |              |              |              |-- set_skills -&gt;|
+  |                |                |              |              |              |-- record_llm -&gt;|
+  |                |                |              |              |              |-- set_cost ---&gt;|
+  |                |                |              |              |&lt;- Result ----|               |
+  |                |&lt;-- StrategyResult ---------- ---------------|              |               |
+  |                |                |              |              |              |               |
+  |                |-- record_response ----------&gt;|              |              |               |
+  |                |-- save() -------------------&gt;|              |              |               |
+  |                |-- add_blob("final") ------------------------------------------------ ----&gt;|
+  |                |-- set_outcome -------------------------------------------------------  --&gt;|
+  |                |=== end _run ==================================             |               |
+  |                |                |              |              |              |               |
+  |                |-- finalise() -------------------------------------------------------  ---&gt;|
+  |                |&lt;-- Trace (immutable) ------------------------------------------------ ----|
+  |                |-- trace_store.write(trace, blobs)           |              |               |
+  |                |                |              |              |              |               |
+  |&lt;-- PipelineResult             |              |              |              |               |</code></pre>
+
+
+<!-- ================================================================
+     4. THE STRATEGY CONTRACT
+     ================================================================ -->
+<h2 id="ch4">4. The Strategy Contract</h2>
+
+<p>
+Defined in <span class="ref">strategies/base.py</span>. This is the seam every strategy
+implements. The Dispatcher resolves a strategy by name from the
+<code>StrategyRegistry</code> and calls <code>execute</code>.
+</p>
+
+<h3>StrategyContext</h3>
+
+<pre><code># strategies/base.py
+
+@dataclass(frozen=True)
+class StrategyContext:
+    conversation_id: str
+    user_message: str
+    conversation_history: tuple[dict[str, Any], ...]
+    attachments: tuple[dict[str, Any], ...]
+    user_id: str
+    trace: TraceBuilder     # decision B1: strategy records into this builder</code></pre>
+
+<p>
+<code>conversation_history</code> is a tuple of <code>{"role": ..., "content": ...}</code>
+dicts, built by <span class="ref">pipeline.py:_history_dicts</span> from the conversation's
+<code>Message</code> objects. The <code>trace</code> field gives the strategy direct write
+access to the pipeline's per-request <code>TraceBuilder</code> -- the strategy records
+what only it knows (LLM calls, cost, resolved skills) and the pipeline remains the
+sole finaliser/writer.
+</p>
+
+<h3>StrategyResult</h3>
+
+<pre><code>@dataclass(frozen=True)
+class StrategyResult:
+    response: str
+    next_state: ConversationState = ConversationState.IDLE</code></pre>
+
+<p>
+<code>next_state</code> tells the pipeline what conversation state to transition to.
+Fast and ReAct always finish IDLE (the default). The deep agent will return
+AWAITING_INPUT or BUSY in later phases. This field was added by decision D1.
+</p>
+
+<h3>Strategy Protocol</h3>
+
+<pre><code>class Strategy(Protocol):
+    @property
+    def name(self) -&gt; str: ...
+
+    def execute(self, context: StrategyContext) -&gt; StrategyResult: ...</code></pre>
+
+
+<!-- ================================================================
+     5. FASTSTRATEGY.EXECUTE
+     ================================================================ -->
+<h2 id="ch5">5. FastStrategy.execute, Step by Step</h2>
+
+<p>
+<span class="ref">strategies/fast/strategy.py:FastStrategy.execute</span> is the entire fast
+path. One LLM call, no tools, no looping. The constant <code>_AGENT = "fast"</code>
+is both the strategy name and the model-resolver key.
+</p>
+
+<ol>
+<li><strong>Resolve model:</strong>
+<code>model = self._resolver.resolve(self.name)</code> &rarr; returns a
+<code>ModelChoice(model_id="...", source="strategy:fast")</code>.
+Resolution walks agent &rarr; strategy &rarr; system default in
+<code>config/models.yaml</code>.</li>
+
+<li><strong>Copy history:</strong>
+<code>messages = list(context.conversation_history)</code> -- a mutable copy of the
+conversation so far, passed as-is to the LLM.</li>
+
+<li><strong>Resolve skills:</strong>
+<pre><code>system_prompt, skills_resolved = self._skills.resolve(
+    self.name, context.user_id
+)</code></pre>
+This fans out to the three-tier read (strategy + org + user), composes the system
+prompt string, and returns the <code>SkillsResolved</code> block. See Chapter 6.</li>
+
+<li><strong>Record skills into the trace:</strong>
+<code>context.trace.set_skills_resolved(skills_resolved)</code></li>
+
+<li><strong>Call the LLM:</strong>
+<pre><code>result = self._llm.complete(
+    model=model.model_id,
+    messages=messages,
+    system=system_prompt or None,   # empty composition = no system prompt
+)</code></pre>
+The <code>or None</code> means an empty composition (no skills at all) sends no
+<code>system</code> parameter to the API, rather than sending an empty string. The
+recorded hash is still <code>hash_text("")</code> via the composer -- the canonical
+"no system prompt" hash.</li>
+
+<li><strong>Record the LLM call + blob:</strong>
+<pre><code>context.trace.record_llm_call_with_blob(
+    agent=_AGENT,
+    model=result.model,              # API-echoed id (may carry date suffix)
+    model_source=model.source,       # e.g. "strategy:fast"
+    system_prompt_hash=skills_resolved.resolved_system_prompt_hash,
+    input_messages_hash=hash_text(json.dumps(messages, sort_keys=True)),
+    stop_reason=result.stop_reason,
+    tokens=Tokens(input=result.input_tokens, output=result.output_tokens),
+    latency_ms=result.latency_ms,
+    temperature=result.temperature,
+    output_summary=summarise(result.text),
+    output_content={"response": result.text},
+)</code></pre></li>
+
+<li><strong>Record cost:</strong>
+<pre><code>context.trace.set_cost(
+    self._pricing.cost_for(
+        model.model_id, result.input_tokens, result.output_tokens
+    )
+)</code></pre>
+Cost is priced by the <em>resolver id</em> (<code>model.model_id</code>), not the
+API-echoed model string -- the resolver id is the pricing-table key.</li>
+
+<li><strong>Return:</strong>
+<code>return StrategyResult(response=result.text)</code></li>
+</ol>
+
+
+<!-- ================================================================
+     6. THE SKILLS SUBSYSTEM
+     ================================================================ -->
+<h2 id="ch6">6. The Skills Subsystem</h2>
+
+<p>
+The skills subsystem controls what system prompt the LLM receives. It is built in
+four layers: fragments (atoms), stores (where user skills live), the registry
+(the single API strategies talk to), and the composer (assembly + hashing). A
+separate ingest module provides the write path.
+</p>
+
+
+<!-- ---- 6a. SkillFragment & loaders ---- -->
+<h3 id="ch6a">6a. SkillFragment &amp; Loaders</h3>
+
+<p>
+Defined in <span class="ref">skills/fragment.py</span>. A <code>SkillFragment</code> is one
+composable instruction unit:
+</p>
+
+<pre><code>@dataclass(frozen=True)
+class SkillFragment:
+    name: str       # unique identifier, becomes a filename and a trace token
+    version: str    # semantic version for auditability
+    body: str       # the instruction text the model receives</code></pre>
+
+<h4>Loading a Single Fragment</h4>
+
+<p>
+<span class="ref">fragment.py:load_fragment(path)</span> parses a <code>.md</code> file with YAML
+frontmatter:
+</p>
+
+<pre><code># A real fragment file: chatbot/skills/org/communication-standard.md
+---
+name: communication-standard
+version: 1.0.0
+---
+Communicate in clear, professional English. Prefer plain language over jargon,
+and only use a technical term if the user used it first. Never include internal
+system details, credentials, or stack traces in a user-facing response.</code></pre>
+
+<p>
+The loader splits the frontmatter via a regex (<code>_FRONTMATTER</code>), runs
+<code>yaml.safe_load</code> on the YAML block, validates that <code>name</code> and
+<code>version</code> are present, and runs the name through
+<code>is_valid_skill_name()</code>. It raises <code>ValueError</code> if any check fails --
+malformed fragments fail fast.
+</p>
+
+<h4>The Name Security Guard</h4>
+
+<pre><code>_NAME = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._-]*\Z")
+
+def is_valid_skill_name(name: str) -&gt; bool:
+    return bool(_NAME.match(name)) and ".." not in name</code></pre>
+
+<p>
+A skill name becomes a filename (<code>&lt;name&gt;.md</code>) and a trace token
+(<code>&lt;tier&gt;:&lt;name&gt;</code>). This regex ensures it is a single safe path
+segment -- no separators, no <code>..</code> traversal, no leading dot. This is
+the parse-boundary guard that prevents an attacker-authored name from escaping
+the user-skill directory.
+</p>
+
+<h4>Loading a Directory of Fragments</h4>
+
+<pre><code># fragment.py:load_fragments
+def load_fragments(directory: Path) -&gt; tuple[SkillFragment, ...]:
+    if not directory.is_dir():
+        return ()                     # missing tier = empty, not an error
+    paths = sorted(directory.glob("*.md"), key=lambda p: p.name)
+    return tuple(load_fragment(path) for path in paths)</code></pre>
+
+<p>
+Sorted by filename for deterministic composition order. A missing directory is
+not an error -- a tier with no fragments simply contributes nothing.
+</p>
+
+
+<!-- ---- 6b. Stores ---- -->
+<h3 id="ch6b">6b. Stores</h3>
+
+<p>
+Defined in <span class="ref">skills/store_interface.py</span>. The read path for user skills is
+abstracted behind a Protocol:
+</p>
+
+<pre><code>class SkillStore(Protocol):
+    def get_user_skills(self, user_id: str) -&gt; tuple[SkillFragment, ...]: ...</code></pre>
+
+<p>
+<strong>Why a Protocol?</strong> Source-agnostic design (Decision A). The POC uses a local
+directory (<code>LocalSkillStore</code>); a future remote source (repo, database, service)
+drops in behind the same interface without touching any caller.
+</p>
+
+<h4>LocalSkillStore</h4>
+
+<pre><code>class LocalSkillStore:
+    def __init__(self, root: Path) -&gt; None:
+        self._root = root
+
+    def get_user_skills(self, user_id: str) -&gt; tuple[SkillFragment, ...]:
+        directory = user_skill_dir(self._root, user_id)
+        if directory is None:
+            return ()
+        return load_fragments(directory)</code></pre>
+
+<p>
+Reads <code>&lt;root&gt;/&lt;user_id&gt;/*.md</code>. Delegates to
+<code>load_fragments</code> for the actual parsing.
+</p>
+
+<h4>The Containment Guard: <code>user_skill_dir()</code></h4>
+
+<pre><code>def user_skill_dir(root: Path, user_id: str) -&gt; Path | None:
+    if not user_id:
+        return None
+    root_resolved = root.resolve()
+    candidate = (root / user_id).resolve()
+    if candidate == root_resolved or not candidate.is_relative_to(root_resolved):
+        return None
+    return candidate</code></pre>
+
+<p>
+Returns <code>None</code> for an empty <code>user_id</code> (which would resolve to the
+store root itself) or one that escapes via traversal (<code>../x</code>). Uses
+<code>Path.resolve()</code> + <code>is_relative_to()</code> so symlinks and <code>..</code>
+are resolved before the check. This guard is shared by both the read store and
+the ingest write path.
+</p>
+
+
+<!-- ---- 6c. The Registry ---- -->
+<h3 id="ch6c">6c. The Registry</h3>
+
+<p>
+<span class="ref">skills/registry.py:SkillRegistry</span> is the single thing a strategy talks to
+for skills. It holds the three tier sources:
+</p>
+
+<pre><code>class SkillRegistry:
+    def __init__(
+        self,
+        *,
+        strategies_root: Path,     # parent of all strategy skill dirs
+        org_dir: Path,             # org-level skill fragments
+        store: SkillStore | None = None,  # user-skill store (optional)
+    ) -&gt; None:</code></pre>
+
+<h4>Per-Tier Accessors</h4>
+
+<pre><code># Read strategy-tier skills for a named strategy
+def strategy_skills(self, strategy: str) -&gt; tuple[SkillFragment, ...]:
+    return load_fragments(self._strategies_root / strategy / "skills")
+
+# Read org-tier skills
+def org_skills(self) -&gt; tuple[SkillFragment, ...]:
+    return load_fragments(self._org_dir)
+
+# Read user-tier skills (delegates to the SkillStore protocol)
+def user_skills(self, user_id: str) -&gt; tuple[SkillFragment, ...]:
+    if self._store is None:
+        return ()
+    return self._store.get_user_skills(user_id)</code></pre>
+
+<h4>resolve()</h4>
+
+<pre><code>def resolve(self, strategy: str, user_id: str) -&gt; tuple[str, SkillsResolved]:
+    return compose(
+        self.strategy_skills(strategy),
+        self.org_skills(),
+        self.user_skills(user_id),
+    )</code></pre>
+
+<p>
+<code>resolve()</code> reads all three tiers and hands them to
+<span class="ref">composer.py:compose</span>. The return is
+<code>(system_prompt_string, SkillsResolved)</code>.
+</p>
+
+<h4>with_defaults()</h4>
+
+<pre><code>_PACKAGE_DIR = Path(__file__).resolve().parent    # chatbot/skills/
+
+@classmethod
+def with_defaults(cls, store: SkillStore | None = None) -&gt; SkillRegistry:
+    return cls(
+        strategies_root=_PACKAGE_DIR.parent / "strategies",   # chatbot/strategies/
+        org_dir=_PACKAGE_DIR / "org",                         # chatbot/skills/org/
+        store=store,
+    )</code></pre>
+
+<p>
+Resolves the shipped dev-controlled paths relative to the package, not the current
+working directory. This means the registry behaves identically regardless of where
+the process was started.
+</p>
+
+
+<!-- ---- 6d. The Composer ---- -->
+<h3 id="ch6d">6d. The Composer</h3>
+
+<p>
+<span class="ref">skills/composer.py:compose</span> assembles the three tiers into the system
+prompt string and a <code>SkillsResolved</code> trace block.
+</p>
+
+<pre><code>def compose(
+    strategy_skills: tuple[SkillFragment, ...],
+    org_skills: tuple[SkillFragment, ...],
+    user_skills: tuple[SkillFragment, ...],
+) -&gt; tuple[str, SkillsResolved]:</code></pre>
+
+<h4>Fixed Order</h4>
+<p>
+Tier order is always <strong>strategy &rarr; org &rarr; user</strong>
+(<code>_TIER_ORDER = ("strategy", "org", "user")</code>). Bodies from kept fragments
+are joined by a blank line (<code>"\n\n"</code>).
+</p>
+
+<h4>Name-Collision Rule</h4>
+<p>
+If two fragments share a name, the one from the higher (earlier) tier wins. The
+loser is dropped from both the composed prompt and its tier's <code>SkillRef</code> list,
+and the drop is recorded in <code>conflicts_detected</code>:
+</p>
+
+<pre><code># Inside compose():
+for tier in _TIER_ORDER:
+    for fragment in tiers[tier]:
+        winner = claimed_by.get(fragment.name)
+        if winner is not None:
+            conflicts.append(
+                f"{tier}:{fragment.name} dropped "
+                f"(collides with {winner}:{fragment.name})"
+            )
+            continue
+        claimed_by[fragment.name] = tier
+        kept[tier].append(fragment)</code></pre>
+
+<h4>Composition Order &amp; Hash</h4>
+
+<pre><code>composition_order = tuple(
+    f"{tier}:{fragment.name}" for tier in _TIER_ORDER for fragment in kept[tier]
+)
+# e.g. ("strategy:direct-answer", "org:communication-standard")
+
+resolved_system_prompt_hash = hash_text(composed)
+# SHA-256 of the assembled string -- proves what the model was told</code></pre>
+
+<p>
+The returned <code>SkillsResolved</code> dataclass carries per-tier
+<code>SkillRef</code> tuples (name + version), the composition order, the hash,
+and any conflicts.
+</p>
+
+
+<!-- ---- 6e. Ingest ---- -->
+<h3 id="ch6e">6e. Ingest / the Write Path</h3>
+
+<p>
+<span class="ref">skills/ingest.py</span> provides <code>add_user_skill</code> and
+<code>remove_user_skill</code>. These live entirely OUTSIDE the request pipeline.
+</p>
+
+<div class="callout warn">
+<p><strong>Important:</strong> Ingest never imports tracing, pipeline, or the LLM client.
+It never touches a trace. It only mutates the on-disk store that the read path
+later reads. It is invoked by demos and CLI tooling, not by
+<code>Pipeline.process</code>.</p>
+</div>
+
+<h4>add_user_skill</h4>
+
+<pre><code>def add_user_skill(*, source: Path, user_id: str, store_root: Path) -&gt; SkillFragment:
+    fragment = load_fragment(source)                  # parse-check first
+    directory = _require_user_dir(store_root, user_id)  # containment guard
+    directory.mkdir(parents=True, exist_ok=True)
+    target = directory / f"{fragment.name}.md"
+    target.write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
+    return fragment</code></pre>
+
+<p>
+Parse-checked before writing: a bad fragment never reaches the store. The stored
+file is named by the skill's own <code>name</code> field, so re-adding a skill with
+the same name updates it in place.
+</p>
+
+<h4>remove_user_skill</h4>
+
+<pre><code>def remove_user_skill(*, name: str, user_id: str, store_root: Path) -&gt; bool:
+    directory = _require_user_dir(store_root, user_id)
+    if not is_valid_skill_name(name):
+        raise ValueError(f"invalid skill name: {name!r}")
+    target = directory / f"{name}.md"
+    if target.exists():
+        target.unlink()
+        return True
+    return False</code></pre>
+
+<p>
+Returns <code>True</code> if a file was removed, <code>False</code> if already absent.
+Validates the <code>name</code> with <code>is_valid_skill_name()</code> because the name
+is caller-supplied (from a CLI), not parsed from a fragment.
+</p>
+
+
+<!-- ================================================================
+     7. WHERE DOES THE SYSTEM PROMPT COME FROM?
+     ================================================================ -->
+<h2 id="ch7">7. Where Does the System Prompt Come From, and When?</h2>
+
+<p>
+This chapter answers the question crisply with the exact call chain.
+</p>
+
+<h3>The Call Chain</h3>
+
+<ol>
+<li><span class="ref">strategies/fast/strategy.py:FastStrategy.execute</span> calls
+<code>self._skills.resolve("fast", context.user_id)</code> at <strong>execute-time</strong>
+(per request).</li>
+
+<li><span class="ref">skills/registry.py:SkillRegistry.resolve</span> reads the three tiers:
+  <ul>
+    <li><code>strategy_skills("fast")</code> &rarr; reads <code>chatbot/strategies/fast/skills/*.md</code></li>
+    <li><code>org_skills()</code> &rarr; reads <code>chatbot/skills/org/*.md</code></li>
+    <li><code>user_skills(user_id)</code> &rarr; delegates to <code>SkillStore.get_user_skills(user_id)</code></li>
+  </ul>
+</li>
+
+<li><span class="ref">skills/composer.py:compose</span> assembles the string in fixed
+strategy &rarr; org &rarr; user order, handles name collisions, computes the hash,
+and returns <code>(system_prompt, SkillsResolved)</code>.</li>
+
+<li>Back in <code>FastStrategy.execute</code>: the system prompt is passed as
+<code>system=system_prompt or None</code> to the LLM call, and
+<code>skills_resolved.resolved_system_prompt_hash</code> is recorded in the trace.</li>
+</ol>
+
+<h3>Injection Time vs Resolution Time</h3>
+
+<div class="callout">
+<p><strong>Injection time (once, at startup):</strong> The <code>SkillRegistry</code> object
+is injected into <code>FastStrategy</code>'s constructor via <code>build_pipeline</code>.
+The registry itself is long-lived -- its <code>strategies_root</code>,
+<code>org_dir</code>, and <code>store</code> references never change.</p>
+
+<p><strong>Resolution time (per request, inside execute):</strong>
+<code>resolve()</code> runs on every request. It reads the strategy and org skill
+directories and calls <code>store.get_user_skills(user_id)</code> fresh from disk.
+This means user skills are read FRESH on every request, are user-scoped and
+cross-conversation, NOT session-scoped.</p>
+</div>
+
+<h3>resolve() Fan-Out Diagram</h3>
+
+<pre><code>FastStrategy.execute(context)
+    |
+    '-- self._skills.resolve("fast", context.user_id)
+            |
+            |-- strategy_skills("fast")
+            |       '-- load_fragments( strategies/fast/skills/ )
+            |               '-- [direct-answer.md] -&gt; SkillFragment
+            |
+            |-- org_skills()
+            |       '-- load_fragments( skills/org/ )
+            |               '-- [communication-standard.md] -&gt; SkillFragment
+            |
+            |-- user_skills("u-42")
+            |       '-- store.get_user_skills("u-42")
+            |               '-- user_skill_dir(root, "u-42")
+            |               '-- load_fragments( data/user_skills/u-42/ )
+            |                       '-- [*.md] -&gt; SkillFragment(s)
+            |
+            '-- compose(strategy_frags, org_frags, user_frags)
+                    |
+                    |-- fixed order: strategy -&gt; org -&gt; user
+                    |-- name-collision dedup (higher tier wins)
+                    |-- bodies joined by "\n\n"
+                    |-- hash_text(composed) -&gt; resolved_system_prompt_hash
+                    |
+                    '-&gt; (system_prompt_string, SkillsResolved)</code></pre>
+
+
+<!-- ================================================================
+     8. THE TRACE RECORDING PATH
+     ================================================================ -->
+<h2 id="ch8">8. The Trace Recording Path</h2>
+
+<p>
+The strategy records into the <code>TraceBuilder</code> it received via
+<code>context.trace</code> (decision B1). The pipeline finalises and persists.
+For full field meanings, see <code>docs/TRACE_SCHEMA.md</code>.
+</p>
+
+<h3>What the Strategy Records</h3>
+
+<ul>
+<li><code>set_skills_resolved(skills_resolved)</code> -- the <code>SkillsResolved</code>
+block with per-tier refs, composition order, hash, and conflicts.</li>
+
+<li><code>record_llm_call_with_blob(...)</code> -- a convenience wrapper that
+auto-assigns sequential <code>llm-N</code> refs (1-indexed, per builder),
+stores the output content as a blob under <code>blobs/&lt;trace_id&gt;/llm-N-output.json</code>,
+wires <code>output_ref</code>, and appends the <code>LLMCall</code> to the builder's list.
+Returns the ref string (e.g. <code>"llm-1"</code>) for cross-referencing.</li>
+
+<li><code>set_cost(pricing.cost_for(...))</code> -- the <code>Cost</code> block with
+input/output tokens, estimated USD, pricing table version, and model breakdown.
+Note: <code>set_cost</code> is last-writer-wins. Fine for the single-call fast path;
+multi-call strategies (ReAct, deep agent) will need an accumulator (deferred D6).</li>
+</ul>
+
+<h3>How the Pipeline Finalises</h3>
+
+<ul>
+<li><span class="ref">trace.py:TraceBuilder.finalise</span> -- stamps
+<code>completed_at</code>, computes <code>duration_ms</code>, builds the immutable
+<code>Trace</code> dataclass, then computes <code>integrity.trace_hash</code> as
+<code>hash_json(body)</code> (SHA-256 of the trace dict minus the integrity block
+itself) and stamps <code>written_at</code>.</li>
+
+<li><code>trace_store.write(trace, builder.blobs)</code> -- persists the trace JSON to
+<code>data/traces/&lt;trace_id&gt;.json</code> and each blob to its ref path. This is
+guarded in a <code>try/except</code> so a write failure never loses the response.</li>
+</ul>
+
+<p>
+<code>actions_taken</code> is always an empty tuple -- there is no
+<code>add_action</code> method on <code>TraceBuilder</code>, so this is empty by
+construction (WS1 changes nothing real).
+</p>
+
+
+<!-- ================================================================
+     9. SUPPORTING PIECES
+     ================================================================ -->
+<h2 id="ch9">9. Supporting Pieces</h2>
+
+<h3>ModelResolver</h3>
+<p>
+<span class="ref">models/resolver.py:ModelResolver</span>. Loaded from
+<code>config/models.yaml</code> via <code>ModelResolver.from_file()</code>.
+Three-level resolution: agent override &rarr; strategy default &rarr; system default.
+Returns <code>ModelChoice(model_id, source)</code> where <code>source</code> is a string
+like <code>"strategy:fast"</code> or <code>"system_default"</code>. Only the strategy
+level is populated today.
+</p>
+
+<pre><code>def resolve(self, strategy: str, agent: str | None = None) -&gt; ModelChoice:
+    # 1. agent override: strategies.&lt;strategy&gt;.agents.&lt;agent&gt;
+    # 2. strategy default: strategies.&lt;strategy&gt;.default
+    # 3. system default: config["default"]</code></pre>
+
+<h3>Pricing</h3>
+<p>
+<span class="ref">models/pricing.py:Pricing</span>. Loaded from
+<code>config/pricing.yaml</code> via <code>Pricing.from_file()</code>. Contains a
+<code>version</code> string that lands in every trace's cost block.
+</p>
+
+<pre><code>def cost_for(self, model: str, input_tokens: int, output_tokens: int) -&gt; Cost:</code></pre>
+
+<p>
+Priced by the <strong>resolver id</strong> (the key in <code>models.yaml</code>), not the
+API-echoed id (which may carry a date suffix like
+<code>claude-sonnet-4-20250514</code>). Fail-fast: raises <code>ValueError</code> if
+<code>model</code> has no pricing entry.
+</p>
+
+<h3>LLMClient Protocol &amp; AnthropicLLMClient</h3>
+<p>
+<span class="ref">models/client.py</span>. <code>LLMClient</code> is a Protocol with one method:
+</p>
+
+<pre><code>class LLMClient(Protocol):
+    def complete(
+        self,
+        *,
+        model: str,
+        messages: Sequence[Mapping[str, Any]],
+        system: str | None = None,
+        max_tokens: int = 16000,
+    ) -&gt; LLMResult: ...</code></pre>
+
+<p>
+<code>AnthropicLLMClient</code> is the single raw-SDK touch point. It wraps
+<code>anthropic.Anthropic</code>, calls <code>client.messages.create()</code>, times
+the call, and normalises the response into an <code>LLMResult</code>:
+</p>
+
+<pre><code>@dataclass(frozen=True)
+class LLMResult:
+    text: str
+    model: str             # API-echoed model id
+    input_tokens: int
+    output_tokens: int
+    stop_reason: str
+    latency_ms: int
+    temperature: float = 1.0   # not sent to API (decision C); records the default</code></pre>
+
+<p>
+Temperature is intentionally NOT sent to the API -- Opus-tier models reject it.
+The API default of 1.0 is recorded in the trace. Thinking is off for the fast
+path (decision C).
+</p>
+
+<h3>FakeLLMClient (Test Double)</h3>
+<p>
+<span class="ref">tests/helpers.py:FakeLLMClient</span>. Returns a canned
+<code>LLMResult</code> and records every call in <code>self.calls</code> for assertions.
+Supports a <code>model_override</code> parameter to simulate the API echoing a
+different model id than requested, proving cost is priced by the resolver id.
+</p>
+
+<pre><code>class FakeLLMClient:
+    def __init__(self, text="5 meters is 500 centimeters.", ...) -&gt; None:
+        ...
+    def complete(self, *, model, messages, system=None, max_tokens=16000) -&gt; LLMResult:
+        self.calls.append({"model": model, "messages": list(messages), "system": system})
+        return LLMResult(text=self._text, model=self._model_override or model, ...)</code></pre>
+
+<h3>Test Factories</h3>
+<p>
+<span class="ref">tests/helpers.py:build_fast_strategy</span> wires a
+<code>FastStrategy</code> with <code>FakeLLMClient</code>, real
+<code>ModelResolver.from_file()</code>, real <code>Pricing.from_file()</code>, and
+<code>build_skill_registry()</code> (shipped strategy + org skills, no user store).
+<span class="ref">tests/helpers.py:build_skill_registry</span> calls
+<code>SkillRegistry.with_defaults()</code> with no store.
+</p>
+
+<h3>Settings</h3>
+<p>
+<span class="ref">config/settings.py:Settings</span> is a <code>pydantic_settings.BaseSettings</code>
+subclass loaded from environment / <code>.env</code>.  Fields the pipeline reads:
+</p>
+
+<table>
+<tr><th>Field</th><th>Type</th><th>Default</th><th>Used By</th></tr>
+<tr><td><code>anthropic_api_key</code></td><td><code>str</code></td><td>(required)</td><td><code>AnthropicLLMClient</code></td></tr>
+<tr><td><code>conversations_dir</code></td><td><code>Path</code></td><td><code>data/conversations</code></td><td><code>ConversationStore</code></td></tr>
+<tr><td><code>traces_dir</code></td><td><code>Path</code></td><td><code>data/traces</code></td><td><code>TraceStore</code></td></tr>
+<tr><td><code>user_skills_dir</code></td><td><code>Path</code></td><td><code>data/user_skills</code></td><td><code>LocalSkillStore</code></td></tr>
+<tr><td><code>attachment_max_bytes</code></td><td><code>int</code></td><td><code>10485760</code> (10 MB)</td><td><code>Pipeline</code> (input validation)</td></tr>
+</table>
+
+
+<!-- ================================================================
+     10. READ PATH VS WRITE PATH
+     ================================================================ -->
+<h2 id="ch10">10. Read Path vs Write Path</h2>
+
+<p>
+The request (read) path and the skill-ingest (write) path are completely separate
+code paths. They meet only at the directory on disk.
+</p>
+
+<table>
+<tr><th></th><th>Read Path (request time)</th><th>Write Path (admin / CLI)</th></tr>
+<tr>
+  <td><strong>Entry point</strong></td>
+  <td><code>Pipeline.process()</code></td>
+  <td><code>ingest.add_user_skill()</code> / <code>ingest.remove_user_skill()</code></td>
+</tr>
+<tr>
+  <td><strong>Flow</strong></td>
+  <td><code>FastStrategy.execute</code> &rarr; <code>SkillRegistry.resolve</code> &rarr; <code>LocalSkillStore.get_user_skills</code> &rarr; <code>load_fragments</code></td>
+  <td><code>add_user_skill</code> &rarr; <code>load_fragment</code> (parse check) &rarr; write to <code>&lt;store_root&gt;/&lt;user_id&gt;/&lt;name&gt;.md</code></td>
+</tr>
+<tr>
+  <td><strong>Touches LLM?</strong></td>
+  <td>Yes (calls <code>llm.complete</code>)</td>
+  <td>No</td>
+</tr>
+<tr>
+  <td><strong>Touches trace?</strong></td>
+  <td>Yes (records skills, LLM call, cost)</td>
+  <td>No</td>
+</tr>
+<tr>
+  <td><strong>Imports pipeline?</strong></td>
+  <td>Is the pipeline</td>
+  <td>No -- zero imports from core or tracing</td>
+</tr>
+<tr>
+  <td><strong>Shared guard</strong></td>
+  <td colspan="2"><code>user_skill_dir(root, user_id)</code> -- containment check in <code>store_interface.py</code></td>
+</tr>
+<tr>
+  <td><strong>Meeting point</strong></td>
+  <td colspan="2">The on-disk directory <code>&lt;user_skills_dir&gt;/&lt;user_id&gt;/</code></td>
+</tr>
+</table>
+
+<h3>Diagram</h3>
+
+<pre><code>                     REQUEST PATH                     WRITE PATH
+                     (per request)                     (admin / CLI)
+                     ============                      ===========
+
+Pipeline.process()                           demos/CLI scripts
+       |                                            |
+       v                                            v
+FastStrategy.execute                       ingest.add_user_skill
+       |                                            |
+       v                                            v
+SkillRegistry.resolve("fast", user_id)     load_fragment(source)   &lt;-- parse check
+       |                                            |
+       +-- strategy_skills("fast")                  v
+       |       '-- load_fragments(fast/skills/)    _require_user_dir(root, user_id)
+       |                                            |
+       +-- org_skills()                             v
+       |       '-- load_fragments(skills/org/)     write to disk:
+       |                                           &lt;root&gt;/&lt;user_id&gt;/&lt;name&gt;.md
+       +-- user_skills(user_id)                     ^
+       |       '-- store.get_user_skills(user_id)   |
+       |               |                            |
+       |               v                            |
+       |       user_skill_dir(root, user_id)        |
+       |               |                            |
+       |               v                            |
+       |       load_fragments(&lt;root&gt;/&lt;user_id&gt;/)   |
+       |               |                            |
+       |               '--- READS from disk &lt;------'
+       |
+       v
+compose(strategy, org, user)
+       |
+       '-&gt; (system_prompt, SkillsResolved)</code></pre>
+
+
+</main>
+</body>
+</html>

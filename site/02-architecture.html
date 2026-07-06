@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Architecture - WS1 Documentation</title>
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<nav class="sidebar">
+  <div class="sidebar-wordmark">Nordea<span>WS1 Engineering Docs</span></div>
+  <ul class="sidebar-nav">
+    <li class="sidebar-section">Home</li>
+    <li><a href="index.html">WS1 Documentation</a></li>
+    <li class="sidebar-section">Chapters</li>
+    <li><a href="01-overview.html"><span class="chapter-num">01</span> Overview &amp; Design Philosophy</a></li>
+    <li class="active"><a href="02-architecture.html"><span class="chapter-num">02</span> Architecture</a></li>
+    <li><a href="03-request-lifecycle.html"><span class="chapter-num">03</span> Request Lifecycle</a></li>
+    <li><a href="04-conversation-and-state.html"><span class="chapter-num">04</span> Conversation &amp; State</a></li>
+    <li><a href="05-routing.html"><span class="chapter-num">05</span> Routing &amp; Classification</a></li>
+    <li><a href="06-strategies.html"><span class="chapter-num">06</span> Strategies</a></li>
+    <li><a href="07-skills.html"><span class="chapter-num">07</span> Skills Subsystem</a></li>
+    <li><a href="08-tools.html"><span class="chapter-num">08</span> Tools</a></li>
+    <li><a href="09-models-and-cost.html"><span class="chapter-num">09</span> Models &amp; Cost</a></li>
+    <li><a href="10-tracing.html"><span class="chapter-num">10</span> Tracing &amp; Audit</a></li>
+    <li><a href="11-invariants-security-storage.html"><span class="chapter-num">11</span> Invariants &amp; Security</a></li>
+    <li><a href="12-roadmap-phase4.html"><span class="chapter-num">12</span> Roadmap: Phase 4</a></li>
+  </ul>
+</nav>
+<main class="content">
+  <div class="breadcrumb">
+    <a href="index.html">WS1 Documentation</a>
+    <span class="sep">/</span>
+    <span class="current">Architecture</span>
+  </div>
+  <div class="content-inner">
+
+    <div class="page-header">
+      <div class="chapter-label">Chapter 02</div>
+      <h1>Architecture</h1>
+      <p class="page-desc">Component map, layering and dependency direction, synchronous model, raw-SDK stance, and the composition root.</p>
+    </div>
+
+    <div class="key-files">
+      <div class="key-files-label">Key files</div>
+      <table>
+        <tr><td>chatbot/core/pipeline.py</td><td>Pipeline orchestrator and build_pipeline composition root</td></tr>
+        <tr><td>chatbot/core/conversation_agent.py</td><td>Single writer of conversation state</td></tr>
+        <tr><td>chatbot/core/router.py</td><td>State-first router</td></tr>
+        <tr><td>chatbot/core/dispatcher.py</td><td>Strategy dispatch</td></tr>
+        <tr><td>chatbot/core/registries.py</td><td>Strategy and tool registries</td></tr>
+        <tr><td>chatbot/models/client.py</td><td>Sole Anthropic SDK touchpoint</td></tr>
+        <tr><td>chatbot/tracing/trace.py</td><td>TraceBuilder &mdash; accumulates the per-request audit record</td></tr>
+      </table>
+    </div>
+
+    <h2 id="big-picture">Big Picture</h2>
+    <p>The <strong>Pipeline</strong> is the orchestrator. Everything else is a collaborator called by the pipeline in a fixed sequence. No component calls the pipeline back; the flow is strictly top-down and linear within a single request.</p>
+
+    <div class="diagram">
+      <div class="diagram-title">WS1 architecture &mdash; component block diagram</div>
+      <div style="display:flex;flex-direction:column;gap:12px;align-items:center;">
+        <div class="diag-box center-primary" style="min-width:200px;">Pipeline</div>
+        <div class="diag-arrow-down">&darr;</div>
+        <div class="diag-row" style="justify-content:center;gap:20px;">
+          <div class="diag-col">
+            <div class="diag-box" style="min-width:130px;">ConversationAgent</div>
+            <div class="diag-label">single writer of state</div>
+          </div>
+          <div class="diag-col">
+            <div class="diag-box" style="min-width:130px;">Router</div>
+            <div class="diag-label">classify &rarr; RouteDecision</div>
+          </div>
+          <div class="diag-col">
+            <div class="diag-box" style="min-width:130px;">Dispatcher</div>
+            <div class="diag-label">resolve name &rarr; execute</div>
+          </div>
+          <div class="diag-col">
+            <div class="diag-box" style="min-width:130px;">TraceBuilder</div>
+            <div class="diag-label">accumulate audit record</div>
+          </div>
+        </div>
+        <div class="diag-arrow-down">&darr;</div>
+        <div class="diag-row" style="justify-content:center;gap:20px;">
+          <div class="diag-col">
+            <div class="diag-box" style="min-width:130px;">FastStrategy</div>
+          </div>
+          <div class="diag-col">
+            <div class="diag-box" style="min-width:130px;">ReactStrategy</div>
+          </div>
+          <div class="diag-col">
+            <div class="diag-box roadmap" style="min-width:130px;">DeepAgent (roadmap)</div>
+          </div>
+        </div>
+        <div class="diag-arrow-down">&darr;</div>
+        <div class="diag-row" style="justify-content:center;gap:20px;">
+          <div class="diag-box secondary">SkillRegistry</div>
+          <div class="diag-box secondary">ToolRegistry</div>
+          <div class="diag-box secondary">ModelResolver</div>
+          <div class="diag-box secondary">Pricing</div>
+        </div>
+        <div class="diag-arrow-down">&darr;</div>
+        <div class="diag-row" style="justify-content:center;gap:20px;">
+          <div class="diag-box secondary">AnthropicLLMClient</div>
+          <div class="diag-box secondary">ConversationStore</div>
+          <div class="diag-box secondary">TraceStore</div>
+        </div>
+      </div>
+    </div>
+
+    <h2 id="component-map">Component Map</h2>
+    <div class="table-wrap">
+      <table class="doc-table">
+        <thead>
+          <tr><th>Component</th><th>Home file</th><th>Responsibility</th><th>Chapter</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Pipeline</td><td><code>core/pipeline.py</code></td><td>Request orchestrator; owns trace lifecycle</td><td><a href="03-request-lifecycle.html">03</a></td></tr>
+          <tr><td>ConversationAgent</td><td><code>core/conversation_agent.py</code></td><td>Single writer of conversation state; all transitions flow through here</td><td><a href="04-conversation-and-state.html">04</a></td></tr>
+          <tr><td>ConversationStore</td><td><code>core/conversation_store.py</code></td><td>Flat-JSON persistence; one file per conversation</td><td><a href="04-conversation-and-state.html">04</a></td></tr>
+          <tr><td>Router</td><td><code>core/router.py</code></td><td>Reads state first, then classifies new requests; skill-blind</td><td><a href="05-routing.html">05</a></td></tr>
+          <tr><td>RouteClassifier</td><td><code>core/classifier.py</code></td><td>One Haiku call; two-question rubric; defensive JSON parsing</td><td><a href="05-routing.html">05</a></td></tr>
+          <tr><td>Dispatcher</td><td><code>core/dispatcher.py</code></td><td>Resolves strategy by name and calls execute</td><td><a href="06-strategies.html">06</a></td></tr>
+          <tr><td>StrategyRegistry / ToolRegistry</td><td><code>core/registries.py</code></td><td>Simple name-keyed registries; register/get/list</td><td><a href="06-strategies.html">06</a></td></tr>
+          <tr><td>FastStrategy</td><td><code>strategies/fast/strategy.py</code></td><td>One LLM call, no tools, always-on three-tier skill injection</td><td><a href="06-strategies.html">06</a></td></tr>
+          <tr><td>ReactStrategy + loop</td><td><code>strategies/react/strategy.py</code>, <code>loop.py</code></td><td>ReAct tool loop with hard step cap</td><td><a href="06-strategies.html">06</a></td></tr>
+          <tr><td>SkillRegistry / composer</td><td><code>skills/registry.py</code>, <code>composer.py</code></td><td>Three-tier skill composition; source-agnostic read path</td><td><a href="07-skills.html">07</a></td></tr>
+          <tr><td>LocalSkillStore</td><td><code>skills/store_interface.py</code></td><td>Reads user skills from <code>data/user_skills/&lt;user_id&gt;/*.md</code></td><td><a href="07-skills.html">07</a></td></tr>
+          <tr><td>JiraSearchIssuesStub</td><td><code>tools/jira_stub.py</code></td><td>Canned READ tool; exercises tool plumbing without network</td><td><a href="08-tools.html">08</a></td></tr>
+          <tr><td>SkillTool</td><td><code>tools/skill_tool.py</code></td><td>On-demand user-skill access for ReAct</td><td><a href="08-tools.html">08</a></td></tr>
+          <tr><td>AnthropicLLMClient</td><td><code>models/client.py</code></td><td>Sole SDK touchpoint; normalises LLMResult / LLMToolResult</td><td><a href="09-models-and-cost.html">09</a></td></tr>
+          <tr><td>ModelResolver</td><td><code>models/resolver.py</code></td><td>agent &rarr; strategy &rarr; system-default resolution from models.yaml</td><td><a href="09-models-and-cost.html">09</a></td></tr>
+          <tr><td>Pricing</td><td><code>models/pricing.py</code></td><td>Versioned per-model pricing; fail-fast on unpriced model</td><td><a href="09-models-and-cost.html">09</a></td></tr>
+          <tr><td>TraceBuilder</td><td><code>tracing/trace.py</code></td><td>Accumulates, finalises, and integrity-hashes the audit record</td><td><a href="10-tracing.html">10</a></td></tr>
+          <tr><td>TraceStore</td><td><code>tracing/store.py</code></td><td>Write-once persistence; refuses overwrites</td><td><a href="10-tracing.html">10</a></td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="layering">Layering and Dependency Direction</h2>
+    <p>Dependencies flow in one direction only, from outer to inner:</p>
+    <div class="diagram">
+      <div class="diagram-title">Dependency layers (arrows point inward)</div>
+      <div class="diag-col" style="align-items:stretch;gap:6px;max-width:500px;margin:0 auto;">
+        <div style="border:2px solid #0000A0;border-radius:4px;padding:10px 16px;background:rgba(0,0,160,0.04);text-align:center;">
+          <strong style="color:#00005E;">Core</strong>
+          <div style="font-size:12px;color:#6B7280;margin-top:4px;">Pipeline &bull; ConversationAgent &bull; Router &bull; Dispatcher</div>
+        </div>
+        <div style="text-align:center;color:#9CA3AF;font-size:18px;">&darr; calls</div>
+        <div style="border:2px solid #374151;border-radius:4px;padding:10px 16px;background:rgba(55,65,81,0.03);text-align:center;">
+          <strong style="color:#374151;">Strategies</strong>
+          <div style="font-size:12px;color:#6B7280;margin-top:4px;">FastStrategy &bull; ReactStrategy (+ loop)</div>
+        </div>
+        <div style="text-align:center;color:#9CA3AF;font-size:18px;">&darr; calls</div>
+        <div style="border:2px solid #059669;border-radius:4px;padding:10px 16px;background:rgba(5,150,105,0.03);text-align:center;">
+          <strong style="color:#065F46;">Services</strong>
+          <div style="font-size:12px;color:#6B7280;margin-top:4px;">Skills &bull; Tools &bull; Models &bull; Tracing</div>
+        </div>
+        <div style="text-align:center;color:#9CA3AF;font-size:18px;">&darr; reads</div>
+        <div style="border:2px solid #9CA3AF;border-radius:4px;padding:10px 16px;background:#F4F5F7;text-align:center;">
+          <strong style="color:#374151;">Config / Storage</strong>
+          <div style="font-size:12px;color:#6B7280;margin-top:4px;">models.yaml &bull; pricing.yaml &bull; data/ directories</div>
+        </div>
+      </div>
+    </div>
+    <p>Strategies depend on services (skills, tools, models, tracing). Services do not depend on strategies. The core layer calls strategies through the dispatcher, never directly. This means a new strategy is a <code>StrategyRegistry.register</code> call in <code>build_pipeline</code>, not an edit to any existing component.</p>
+
+    <h2 id="single-threaded">Synchronous Single-Threaded Model</h2>
+    <p>WS1 processes one conversation at a time. There is no concurrency within a request. This simplifies the design considerably:</p>
+    <ul>
+      <li>Immutability is enforced by frozen dataclasses (<code>Conversation</code>, <code>Message</code>, all trace blocks). A state change always produces a new object, never mutates in place.</li>
+      <li>The single-writer pattern (<code>ConversationAgent</code> is the only component that saves conversation state) is easy to audit: state transitions are all in one file.</li>
+      <li>Dict fields on frozen dataclasses (<code>ToolCall.input_params</code>, <code>Environment.mcp_server_versions</code>) are technically mutable at the Python level, but the system never mutates them after construction. This is documented as a known POC trade-off (Decision D2).</li>
+    </ul>
+
+    <h2 id="raw-sdk">Raw-SDK-Only Stance</h2>
+    <p><code>AnthropicLLMClient</code> in <code>chatbot/models/client.py</code> is the sole place the raw Anthropic SDK is imported and called. Every other component depends on the <code>LLMClient</code> protocol:</p>
+    <div class="code-block">
+      <div class="code-caption">chatbot/models/client.py</div>
+      <pre>class LLMClient(Protocol):
+    def complete(self, *, model, messages, system=None,
+                 max_tokens=16000) -&gt; LLMResult: ...
+    def complete_with_tools(self, *, model, messages, tools,
+                            system=None, max_tokens=16000) -&gt; LLMToolResult: ...</pre>
+    </div>
+    <p>Tests supply a fake <code>LLMClient</code> implementation that returns deterministic results without network calls. The real <code>AnthropicLLMClient</code> is constructed once in <code>build_pipeline</code> and injected everywhere that needs it.</p>
+
+    <h2 id="composition-root">Composition Root: <code>build_pipeline</code></h2>
+    <p><code>build_pipeline</code> at <code>chatbot/core/pipeline.py:321</code> wires the entire object graph. It:</p>
+    <ol>
+      <li>Resolves the model resolver and pricing table (defaulting to <code>config/models.yaml</code> and <code>config/pricing.yaml</code>).</li>
+      <li>Constructs the <code>AnthropicLLMClient</code> from <code>settings.anthropic_api_key</code>.</li>
+      <li>Builds the <code>SkillRegistry</code> with a <code>LocalSkillStore</code> rooted at <code>settings.user_skills_dir</code>.</li>
+      <li>Constructs the <code>RouteClassifier</code> and <code>Router</code>, using the system-default model ID (Haiku) as the classifier model.</li>
+      <li>Registers <code>JiraSearchIssuesStub</code> in the <code>ToolRegistry</code>.</li>
+      <li>Registers <code>FastStrategy</code> and <code>ReactStrategy</code> in the <code>StrategyRegistry</code>.</li>
+      <li>Returns a fully wired <code>Pipeline</code> instance.</li>
+    </ol>
+    <div class="callout callout-info">
+      <div class="callout-title">Injectability</div>
+      Every collaborator in <code>build_pipeline</code> is injectable. Tests pass a fake <code>LLMClient</code>, a fake <code>SkillRegistry</code>, or a custom <code>Pricing</code> to exercise the pipeline offline. In production, defaults are used.
+    </div>
+
+    <a href="#" class="back-top">Back to top</a>
+  </div>
+</main>
+</body>
+</html>

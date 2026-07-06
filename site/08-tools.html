@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Tools - WS1 Documentation</title>
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<nav class="sidebar">
+  <div class="sidebar-wordmark">Nordea<span>WS1 Engineering Docs</span></div>
+  <ul class="sidebar-nav">
+    <li class="sidebar-section">Home</li>
+    <li><a href="index.html">WS1 Documentation</a></li>
+    <li class="sidebar-section">Chapters</li>
+    <li><a href="01-overview.html"><span class="chapter-num">01</span> Overview &amp; Design Philosophy</a></li>
+    <li><a href="02-architecture.html"><span class="chapter-num">02</span> Architecture</a></li>
+    <li><a href="03-request-lifecycle.html"><span class="chapter-num">03</span> Request Lifecycle</a></li>
+    <li><a href="04-conversation-and-state.html"><span class="chapter-num">04</span> Conversation &amp; State</a></li>
+    <li><a href="05-routing.html"><span class="chapter-num">05</span> Routing &amp; Classification</a></li>
+    <li><a href="06-strategies.html"><span class="chapter-num">06</span> Strategies</a></li>
+    <li><a href="07-skills.html"><span class="chapter-num">07</span> Skills Subsystem</a></li>
+    <li class="active"><a href="08-tools.html"><span class="chapter-num">08</span> Tools</a></li>
+    <li><a href="09-models-and-cost.html"><span class="chapter-num">09</span> Models &amp; Cost</a></li>
+    <li><a href="10-tracing.html"><span class="chapter-num">10</span> Tracing &amp; Audit</a></li>
+    <li><a href="11-invariants-security-storage.html"><span class="chapter-num">11</span> Invariants &amp; Security</a></li>
+    <li><a href="12-roadmap-phase4.html"><span class="chapter-num">12</span> Roadmap: Phase 4</a></li>
+  </ul>
+</nav>
+<main class="content">
+  <div class="breadcrumb">
+    <a href="index.html">WS1 Documentation</a>
+    <span class="sep">/</span>
+    <span class="current">Tools</span>
+  </div>
+  <div class="content-inner">
+
+    <div class="page-header">
+      <div class="chapter-label">Chapter 08</div>
+      <h1>Tools</h1>
+      <p class="page-desc">Tool protocol, access modes (no WRITE), the Jira stub, SkillTool, and how tool calls are wired and recorded.</p>
+    </div>
+
+    <div class="key-files">
+      <div class="key-files-label">Key files</div>
+      <table>
+        <tr><td>chatbot/tools/interface.py</td><td>Tool protocol, ExternalDataTool, AccessMode enum</td></tr>
+        <tr><td>chatbot/tools/jira_stub.py</td><td>JiraSearchIssuesStub &mdash; canned READ tool</td></tr>
+        <tr><td>chatbot/tools/skill_tool.py</td><td>SkillTool &mdash; on-demand user-skill access</td></tr>
+        <tr><td>chatbot/strategies/react/loop.py</td><td>_run_tool &mdash; invocation and trace recording</td></tr>
+      </table>
+    </div>
+
+    <h2 id="protocol">Tool Protocol</h2>
+    <p>Every tool implements the <code>Tool</code> protocol defined in <code>chatbot/tools/interface.py</code>:</p>
+    <div class="code-block">
+      <div class="code-caption">chatbot/tools/interface.py</div>
+      <pre>class Tool(Protocol):
+    @property
+    def name(self) -&gt; str: ...          # registered name, model calls by this
+    @property
+    def description(self) -&gt; str: ...   # sent to the model in the tools payload
+    @property
+    def input_schema(self) -&gt; dict: ... # JSON Schema for the model's arguments
+    @property
+    def access_mode(self) -&gt; AccessMode: ...
+    @property
+    def tool_type(self) -&gt; str: ...     # "mcp" | "builtin" | ...
+    @property
+    def source(self) -&gt; str: ...        # system name for audit
+    def call(self, params: dict) -&gt; dict: ...</pre>
+    </div>
+    <p>A tool that reads from an external system additionally implements <code>ExternalDataTool</code> (a <code>@runtime_checkable</code> protocol) which adds <code>describe_access(params, result, at) -&gt; ExternalDataAccess</code>. The react loop uses <code>isinstance(tool, ExternalDataTool)</code> to decide whether to also record an <code>external_data_access</code> entry in the trace. See <a href="10-tracing.html">Chapter 10</a>.</p>
+
+    <h2 id="access-modes">Access Modes: No WRITE</h2>
+    <p><code>AccessMode</code> is an enum with three values:</p>
+    <div class="table-wrap">
+      <table class="doc-table">
+        <thead>
+          <tr><th>Mode</th><th>Meaning</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><code>READ</code></td><td>Reads data from an external system. Returns results as observations.</td></tr>
+          <tr><td><code>EXECUTE</code></td><td>Runs a computation (reserved for future sandbox execution).</td></tr>
+          <tr><td><code>GENERATE</code></td><td>Generates artefacts (reserved for future code generation).</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="callout callout-invariant">
+      <div class="callout-title">Invariant &mdash; no WRITE access mode</div>
+      <code>AccessMode</code> deliberately has no <code>WRITE</code> value. WS1 changes nothing real in external systems. This is reinforced in <code>TraceBuilder.record_tool_call</code> and <code>record_external_data_access</code>, which both raise a <code>ValueError</code> if <code>access_mode.lower() == "write"</code> is ever passed &mdash; these are the load-bearing enforcement points (trace.py lines 314 and 329). See <a href="11-invariants-security-storage.html">Chapter 11</a>.
+    </div>
+
+    <h2 id="jira-stub">Jira Stub: JiraSearchIssuesStub</h2>
+    <p><code>JiraSearchIssuesStub</code> in <code>chatbot/tools/jira_stub.py</code> is a canned READ tool that stands in for a live Jira MCP connection. It lets the react loop exercise tool plumbing end-to-end, produce trace records, and return observations &mdash; all without a network dependency.</p>
+    <ul>
+      <li><code>name</code>: <code>jira_search_issues</code></li>
+      <li><code>tool_type</code>: <code>mcp</code> (categorised as an MCP-style tool, even though no MCP is connected)</li>
+      <li><code>source</code>: <code>jira</code></li>
+      <li><code>access_mode</code>: <code>READ</code></li>
+      <li><code>input_schema</code>: requires a <code>jql</code> string (Jira Query Language)</li>
+    </ul>
+    <p><code>call(params)</code> validates that <code>jql</code> is a non-empty string (returning an error dict if not), then returns two fixed sample issues regardless of the query, with <code>"stub": true</code> in the result. This makes the stub's nature self-documenting to the model and to trace readers.</p>
+    <p><code>describe_access</code> returns an <code>ExternalDataAccess</code> recording the system (<code>jira</code>), the JQL scope, the record count, and a classification of <code>internal</code>.</p>
+
+    <h2 id="skill-tool">SkillTool: On-Demand User Skills</h2>
+    <p><code>SkillTool</code> in <code>chatbot/tools/skill_tool.py</code> gives ReAct agents on-demand access to the current user's skills. It is bound at request time to a specific <code>user_id</code> and reads from the shared <code>SkillRegistry</code>.</p>
+    <ul>
+      <li><code>name</code>: <code>user_skills</code></li>
+      <li><code>tool_type</code>: <code>builtin</code></li>
+      <li><code>source</code>: <code>user_skills</code></li>
+      <li><code>access_mode</code>: <code>READ</code></li>
+    </ul>
+    <p><code>call(params)</code> operates in two modes:</p>
+    <ul>
+      <li><strong>List mode (no <code>name</code> argument):</strong> returns a list of all user skills with <code>name</code>, <code>version</code>, and a <code>preview</code> (first non-empty line, truncated to 120 chars). The agent uses this to discover what is available.</li>
+      <li><strong>Read mode (<code>name</code> argument present):</strong> returns the full body of the named skill. Returns an error with the list of available names if the skill is not found.</li>
+    </ul>
+    <p><code>SkillTool</code> does not implement <code>ExternalDataTool</code> because it reads local data that is already part of the WS1 system, not an external system. Its calls are recorded as <code>ToolCall</code> entries in the trace but not as <code>ExternalDataAccess</code> entries. This is the intended audit shape: the trace shows exactly which user skills were fetched by ReAct, and when. See <a href="06-strategies.html#react">Chapter 06 &sect; ReAct</a> and <a href="07-skills.html#three-tiers">Chapter 07 &sect; Tiers</a>.</p>
+
+    <h2 id="tool-catalog">Tool Catalog</h2>
+    <div class="table-wrap">
+      <table class="doc-table">
+        <thead>
+          <tr><th>Tool</th><th>tool_type</th><th>source</th><th>access_mode</th><th>Status</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>jira_search_issues</code></td>
+            <td><code>mcp</code></td>
+            <td><code>jira</code></td>
+            <td><code>READ</code></td>
+            <td><span class="tag tag-stub">Stub (no live MCP)</span></td>
+          </tr>
+          <tr>
+            <td><code>user_skills</code></td>
+            <td><code>builtin</code></td>
+            <td><code>user_skills</code></td>
+            <td><code>READ</code></td>
+            <td><span class="tag tag-built">Built</span></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="wiring">How Tools Are Wired and Recorded</h2>
+    <p><strong>Registration:</strong> tools are registered in the <code>ToolRegistry</code> inside <code>build_pipeline</code>. Today only <code>JiraSearchIssuesStub</code> is registered. Adding a tool is a <code>tools.register(MyTool())</code> call.</p>
+    <p><strong>Assembly per request:</strong> <code>ReactStrategy._assemble_tools</code> builds the list for each request: <code>[SkillTool(registry, user_id)] + all ToolRegistry tools</code>. The <code>SkillTool</code> is request-scoped (bound to the specific <code>user_id</code>) and not registered globally.</p>
+    <p><strong>Trace recording in <code>_run_tool</code>:</strong> every tool invocation, success or error, records a <code>ToolCall</code> block. Genuine external data reads (tools implementing <code>ExternalDataTool</code>) additionally record an <code>ExternalDataAccess</code> block. Errors are captured as observations and recorded as <code>result_status="error"</code> &mdash; they never propagate out of the loop. See <a href="06-strategies.html#react">Chapter 06</a> and <a href="10-tracing.html">Chapter 10</a>.</p>
+
+    <h2 id="scaffold-note">Scaffold Note</h2>
+    <div class="callout callout-roadmap">
+      <div class="callout-title">Roadmap &mdash; chatbot/mcp/ scaffold</div>
+      <code>chatbot/mcp/__init__.py</code> is an empty scaffold. No live MCP integration exists. The open decision on which two MCPs to integrate (default: Jira and Confluence) is deferred to Phase 4. The Jira stub exercises the MCP-shaped tool interface without a real MCP connection. See <a href="12-roadmap-phase4.html">Chapter 12</a>.
+    </div>
+
+    <a href="#" class="back-top">Back to top</a>
+  </div>
+</main>
+</body>
+</html>

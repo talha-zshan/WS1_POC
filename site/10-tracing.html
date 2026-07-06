@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Tracing &amp; Audit - WS1 Documentation</title>
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<nav class="sidebar">
+  <div class="sidebar-wordmark">Nordea<span>WS1 Engineering Docs</span></div>
+  <ul class="sidebar-nav">
+    <li class="sidebar-section">Home</li>
+    <li><a href="index.html">WS1 Documentation</a></li>
+    <li class="sidebar-section">Chapters</li>
+    <li><a href="01-overview.html"><span class="chapter-num">01</span> Overview &amp; Design Philosophy</a></li>
+    <li><a href="02-architecture.html"><span class="chapter-num">02</span> Architecture</a></li>
+    <li><a href="03-request-lifecycle.html"><span class="chapter-num">03</span> Request Lifecycle</a></li>
+    <li><a href="04-conversation-and-state.html"><span class="chapter-num">04</span> Conversation &amp; State</a></li>
+    <li><a href="05-routing.html"><span class="chapter-num">05</span> Routing &amp; Classification</a></li>
+    <li><a href="06-strategies.html"><span class="chapter-num">06</span> Strategies</a></li>
+    <li><a href="07-skills.html"><span class="chapter-num">07</span> Skills Subsystem</a></li>
+    <li><a href="08-tools.html"><span class="chapter-num">08</span> Tools</a></li>
+    <li><a href="09-models-and-cost.html"><span class="chapter-num">09</span> Models &amp; Cost</a></li>
+    <li class="active"><a href="10-tracing.html"><span class="chapter-num">10</span> Tracing &amp; Audit</a></li>
+    <li><a href="11-invariants-security-storage.html"><span class="chapter-num">11</span> Invariants &amp; Security</a></li>
+    <li><a href="12-roadmap-phase4.html"><span class="chapter-num">12</span> Roadmap: Phase 4</a></li>
+  </ul>
+</nav>
+<main class="content">
+  <div class="breadcrumb">
+    <a href="index.html">WS1 Documentation</a>
+    <span class="sep">/</span>
+    <span class="current">Tracing &amp; Audit</span>
+  </div>
+  <div class="content-inner">
+
+    <div class="page-header">
+      <div class="chapter-label">Chapter 10</div>
+      <h1>Tracing &amp; Audit</h1>
+      <p class="page-desc">TraceBuilder lifecycle, write-once store + blobs, integrity hashing, and a guided index of the frozen schema.</p>
+    </div>
+
+    <div class="callout callout-invariant">
+      <div class="callout-title">Canonical reference &mdash; frozen schema</div>
+      <a href="../docs/TRACE_SCHEMA.md"><code>docs/TRACE_SCHEMA.md</code></a> is the canonical, frozen (2026-06-22) definition of the trace document shape. This chapter is a guided summary and lifecycle description; it does not restate schema field definitions. When in doubt, the schema document is authoritative. Companion reference: <a href="../docs/TRACING.md"><code>docs/TRACING.md</code></a> and <a href="../docs/phase/trace-explained.md"><code>docs/phase/trace-explained.md</code></a> for worked examples.
+    </div>
+
+    <div class="key-files">
+      <div class="key-files-label">Key files</div>
+      <table>
+        <tr><td>chatbot/tracing/trace.py</td><td>TraceBuilder &mdash; accumulate, finalise, integrity hash</td></tr>
+        <tr><td>chatbot/tracing/schema.py</td><td>Frozen dataclasses mirroring TRACE_SCHEMA.md</td></tr>
+        <tr><td>chatbot/tracing/store.py</td><td>TraceStore &mdash; write-once persistence</td></tr>
+        <tr><td>chatbot/tracing/hashing.py</td><td>hash_bytes / hash_text / hash_json (sha256: prefix)</td></tr>
+        <tr><td>chatbot/tracing/formatting.py</td><td>summarise &mdash; 120-char truncation for summary fields</td></tr>
+        <tr><td>docs/TRACE_SCHEMA.md</td><td>Frozen canonical schema definition</td></tr>
+      </table>
+    </div>
+
+    <h2 id="what-a-trace-is">What a Trace Is</h2>
+    <p>One trace is one JSON document, produced per request. It captures the complete decision and cost record for that request: who sent it, what the router decided, which skills were resolved, what the model was told, what tools were called and what they returned, what the model replied, what it cost, and a tamper-evident hash of the whole record. Traces are the primary audit artefact for WS1.</p>
+
+    <h2 id="lifecycle">TraceBuilder Lifecycle</h2>
+    <p>The pipeline owns and controls the <code>TraceBuilder</code>. Strategies record into it; only the pipeline finalises and writes it.</p>
+
+    <div class="seq-diagram">
+      <div class="seq-row seq-header">
+        <div class="seq-step">#</div>
+        <div class="seq-actor">Builder call</div>
+        <div class="seq-desc" style="font-weight:600;font-size:12px;color:#00005E;">What it records</div>
+      </div>
+      <div class="seq-row">
+        <div class="seq-step">1</div>
+        <div class="seq-actor"><code>start()</code></div>
+        <div class="seq-desc">Seeds identity (trace_id, conversation_id, turn_number), input hash, principal, attachments, channel, start timestamp. Zero-cost baseline via <code>set_cost(zero_cost())</code>.</div>
+      </div>
+      <div class="seq-row">
+        <div class="seq-step">2</div>
+        <div class="seq-actor"><code>add_validation</code></div>
+        <div class="seq-desc">Appends a <code>ValidationCheckpoint</code> block. Called twice: after <code>validate_input</code> and after <code>validate_route</code>.</div>
+      </div>
+      <div class="seq-row">
+        <div class="seq-step">3</div>
+        <div class="seq-actor"><code>set_routing</code></div>
+        <div class="seq-desc">Sets the <code>Routing</code> block: decision, reason, confidence, method, classifier_model, alternatives, deterministic_override, low_confidence_action, is_continuation, pending_plan_id.</div>
+      </div>
+      <div class="seq-row">
+        <div class="seq-step">4</div>
+        <div class="seq-actor"><code>set_skills_resolved</code></div>
+        <div class="seq-desc">Sets the <code>SkillsResolved</code> block: per-tier skill refs, composition order, resolved_system_prompt_hash, conflicts_detected. Called by the strategy after composing the system prompt.</div>
+      </div>
+      <div class="seq-row">
+        <div class="seq-step">5</div>
+        <div class="seq-actor"><code>record_llm_call_with_blob</code></div>
+        <div class="seq-desc">Auto-assigns ref <code>llm-N</code> (sequential), stores output blob under <code>llm-N-output</code>, wires <code>output_ref</code>, appends <code>LLMCall</code>. Called once per Fast call; once per ReAct iteration. Returns the ref.</div>
+      </div>
+      <div class="seq-row">
+        <div class="seq-step">6</div>
+        <div class="seq-actor"><code>record_tool_call</code></div>
+        <div class="seq-desc">Appends a <code>ToolCall</code> block. Enforces access_mode != "write" (invariant). Called once per tool invocation in the ReAct loop.</div>
+      </div>
+      <div class="seq-row">
+        <div class="seq-step">7</div>
+        <div class="seq-actor"><code>record_external_data_access</code></div>
+        <div class="seq-desc">Appends an <code>ExternalDataAccess</code> block. Enforces access_mode != "write" (invariant). Called only for genuine external reads (tools implementing <code>ExternalDataTool</code>).</div>
+      </div>
+      <div class="seq-row">
+        <div class="seq-step">8</div>
+        <div class="seq-actor"><code>add_cost</code></div>
+        <div class="seq-desc">Accumulates cost per LLM call (merges model_breakdown, sums tokens and USD). Called by strategies after each LLM call; also called by the pipeline for the classifier cost.</div>
+      </div>
+      <div class="seq-row">
+        <div class="seq-step">9</div>
+        <div class="seq-actor"><code>set_outcome</code></div>
+        <div class="seq-desc">Sets the final <code>Outcome</code> block: status (success/failure/rejected), summary, output ref, response hash, error string.</div>
+      </div>
+      <div class="seq-row">
+        <div class="seq-step">10</div>
+        <div class="seq-actor"><code>finalise()</code></div>
+        <div class="seq-desc">Stamps <code>Timing</code> (start, end, duration_ms), builds the <code>Integrity</code> block (sha256 of the trace body excluding integrity), returns an immutable <code>Trace</code>. Written to never raise.</div>
+      </div>
+    </div>
+
+    <h2 id="write-guards">Write Guards</h2>
+    <p>Two methods in <code>trace.py</code> enforce the "no WRITE" invariant at the trace-recording level:</p>
+    <ul>
+      <li><code>record_tool_call</code> (line 308): raises <code>ValueError</code> if <code>call.access_mode.lower() == "write"</code>.</li>
+      <li><code>record_external_data_access</code> (line 324): same check for external data access records.</li>
+    </ul>
+    <p>The check is case-insensitive to ensure "WRITE" and "Write" do not slip through. These are the sole enforcement points for this invariant. See <a href="11-invariants-security-storage.html">Chapter 11</a>.</p>
+    <p>Additionally, <code>actions_taken</code> in the finalised <code>Trace</code> is always <code>()</code> (an empty tuple). There is no <code>add_action</code> method on <code>TraceBuilder</code>, so there is no code path that could populate it. WS1 changes nothing real; the empty <code>actions_taken</code> field is structural proof of that.</p>
+
+    <h2 id="storage-blobs">Storage and Blobs</h2>
+    <p><code>TraceStore</code> persists traces and their associated blobs. Key properties:</p>
+    <ul>
+      <li><strong>Write-once:</strong> <code>TraceStore.write</code> raises <code>FileExistsError</code> if the trace file already exists. An audit record is never mutated after the fact.</li>
+      <li><strong>Blob location:</strong> blobs live under <code>&lt;traces_dir&gt;/blobs/&lt;trace_id&gt;/&lt;name&gt;.json</code>. The trace holds <code>ref</code> strings in the form <code>blobs/&lt;trace_id&gt;/&lt;name&gt;.json</code>. A reader can resolve any ref against <code>traces_dir</code> without extra configuration.</li>
+      <li><strong>Blob naming validation:</strong> <code>add_blob</code> rejects names containing <code>/</code>, <code>\</code>, or <code>..</code> to prevent path traversal when the blob ref is later resolved to a filesystem path.</li>
+      <li><strong>Raw content stored by design:</strong> traces and blobs store full LLM inputs and outputs, tool results, and the user's original message. Access control on these directories is deferred (D8) and is a deployment concern; see <a href="11-invariants-security-storage.html">Chapter 11</a>.</li>
+    </ul>
+
+    <h2 id="hashing">Hashing and Integrity</h2>
+    <p><code>chatbot/tracing/hashing.py</code> provides three helpers, all producing <code>sha256:&lt;hex&gt;</code> strings:</p>
+    <ul>
+      <li><code>hash_bytes(data)</code> &mdash; raw bytes</li>
+      <li><code>hash_text(text)</code> &mdash; UTF-8 encoding of a string</li>
+      <li><code>hash_json(obj)</code> &mdash; canonical JSON (sorted keys, compact separators) so the same logical object always yields the same digest regardless of field order</li>
+    </ul>
+    <p>The <code>sha256:</code> prefix makes hashes self-describing in the audit record. The algorithm is recorded in <code>Integrity.hash_algorithm</code>.</p>
+    <p><strong>Composed-prompt integrity chain:</strong> the composer produces <code>resolved_system_prompt_hash = hash_text(composed_prompt)</code>. The strategy records this same hash in the <code>LLMCall</code> block. So the trace proves: "the model received a system prompt whose sha256 is X; the composer produced a prompt whose sha256 is X; they are the same string." No separate verification step is needed &mdash; the hash chain is self-consistent by construction.</p>
+
+    <h2 id="block-index">Trace Block Index</h2>
+    <p>The blocks defined in <a href="../docs/TRACE_SCHEMA.md"><code>docs/TRACE_SCHEMA.md</code></a> and mirrored in <code>chatbot/tracing/schema.py</code>:</p>
+    <div class="table-wrap">
+      <table class="doc-table">
+        <thead>
+          <tr><th>Block / Dataclass</th><th>What it holds</th><th>Status today</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><code>Principal</code></td><td>user_id, org_id, team_id, roles, session_id</td><td><span class="tag tag-built">Built</span></td></tr>
+          <tr><td><code>Request</code></td><td>input_text, input_hash, attachments, channel</td><td><span class="tag tag-built">Built</span></td></tr>
+          <tr><td><code>Routing</code></td><td>decision, reason, confidence, method, classifier_model, alternatives, deterministic_override, low_confidence_action, is_continuation, pending_plan_id</td><td><span class="tag tag-built">Built</span></td></tr>
+          <tr><td><code>SkillsResolved</code></td><td>per-tier skill refs, composition_order, resolved_system_prompt_hash, conflicts_detected</td><td><span class="tag tag-built">Built</span></td></tr>
+          <tr><td><code>ValidationCheckpoint</code></td><td>stage, result, checks, findings, halted, at</td><td><span class="tag tag-built">Built</span></td></tr>
+          <tr><td><code>LLMCall</code></td><td>ref, agent, model, model_source, system_prompt_hash, input_messages_hash, stop_reason, tokens, latency_ms, temperature, output_summary, output_ref</td><td><span class="tag tag-built">Built</span></td></tr>
+          <tr><td><code>Tokens</code></td><td>input, output token counts</td><td><span class="tag tag-built">Built</span></td></tr>
+          <tr><td><code>ToolCall</code></td><td>ref, tool, tool_type, source, access_mode, input_params, result_status, result_summary, result_ref, error, latency_ms, invoked_by_agent, at</td><td><span class="tag tag-built">Built (ReAct)</span></td></tr>
+          <tr><td><code>ExternalDataAccess</code></td><td>system, access_mode, scope, records_accessed, data_classification, at</td><td><span class="tag tag-built">Built (ReAct)</span></td></tr>
+          <tr><td><code>Cost</code> / <code>ModelBreakdown</code></td><td>total tokens, estimated_cost_usd, pricing_table_version, per-model breakdown</td><td><span class="tag tag-built">Built</span></td></tr>
+          <tr><td><code>Environment</code></td><td>codebase_ref, mcp_server_versions, model_config_version, skills_version, ws1_version</td><td><span class="tag tag-built">Built (partially populated)</span></td></tr>
+          <tr><td><code>Integrity</code></td><td>trace_hash (sha256 of body), hash_algorithm, written_at</td><td><span class="tag tag-built">Built</span></td></tr>
+          <tr><td><code>Timing</code></td><td>started_at, completed_at, duration_ms</td><td><span class="tag tag-built">Built</span></td></tr>
+          <tr><td><code>Plan</code> / <code>PlanStep</code> / <code>PlanRevision</code></td><td>Plan-and-confirm record for deep agent</td><td><span class="tag tag-roadmap">Reserved &mdash; plan=None today</span></td></tr>
+          <tr><td><code>AgentInvocation</code></td><td>Deep agent specialist invocation records</td><td><span class="tag tag-roadmap">Reserved &mdash; execution.agent_invocations=() today</span></td></tr>
+          <tr><td><code>ExecutionEvent</code></td><td>Sandbox execution events</td><td><span class="tag tag-roadmap">Reserved &mdash; execution_events=() today</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="callout callout-roadmap">
+      <div class="callout-title">Roadmap &mdash; reserved builder methods</div>
+      Three <code>TraceBuilder</code> methods exist but are never called today:
+      <ul>
+        <li><code>set_plan(plan)</code> &mdash; records the deep agent's plan block. <code>trace.plan</code> is always <code>None</code> today.</li>
+        <li><code>record_agent_invocation(invocation)</code> &mdash; records a specialist agent invocation. <code>trace.execution.agent_invocations</code> is always <code>()</code> today.</li>
+        <li><code>record_execution_event(event)</code> &mdash; records a sandbox execution event. <code>trace.execution_events</code> is always <code>()</code> today.</li>
+      </ul>
+      These will be called by the deep agent in Phase 4. The dataclasses and methods are frozen (part of the frozen schema) and are in place from Phase 0 so the schema has never needed to change mid-build. See <a href="12-roadmap-phase4.html">Chapter 12</a>.
+    </div>
+
+    <a href="#" class="back-top">Back to top</a>
+  </div>
+</main>
+</body>
+</html>

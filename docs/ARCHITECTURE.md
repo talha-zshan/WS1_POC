@@ -8,8 +8,13 @@
 > (decisions + reasoning). `TRACE_SCHEMA.md` defines the audit record. This
 > document explains the *built system* and is kept current as code lands.
 >
-> **Status:** Skeleton — sections marked *(pending)* fill in as components are
-> built. Update this at the end of every build session.
+> **Status:** Current through the Phase 4 flagship-groundwork sub-block (two
+> code guards — a repo-relative path guard and a plan-shape review-gate rule —
+> plus the three GitHub write tools (branch/push/PR) and the `build_pipeline`
+> live-wiring switch that the flagship e2e will use). The gating e2e itself,
+> the D14 web UI, the showcase run, and the D4 invariant sweep are not built
+> yet. Update when a component differs from what is described, or when a
+> pending section can be filled in.
 
 ---
 
@@ -35,10 +40,21 @@ conversation agent ──── owns conversation state + history; the single wr
    │                    of state; the user-facing surface. NOT an LLM.
    ▼
 router ───────────────  reads conversation state FIRST.
-   │                      • state == IDLE          → classify to a strategy (LLM)
+   │                      • state == BUSY           → reject immediately
    │                      • state == AWAITING_INPUT → route reply back to the
    │                                                  waiting strategy (no classify)
-   │                      • state == BUSY           → reject (busy)
+   │                      • state == IDLE           → classify (two-layer rubric):
+   │                            deterministic pre-check first:
+   │                              attachment present → react (no LLM needed)
+   │                            then cheap Haiku classifier:
+   │                              Q1: needs external data? no → fast
+   │                              Q2: plan-worthy? no → react, yes → deep
+   │                              low confidence → ask for clarification
+   ▼
+pipeline ─────────────  handles clarification before dispatch
+   │                    (clarification → short reply, no strategy runs;
+   │                     adds classifier's Haiku cost to the trace;
+   │                     threads pending_plan_id in/out of record_response)
    ▼
 dispatcher ───────────  resolves the strategy from the strategy registry
    │
@@ -57,6 +73,13 @@ The single most important thing to understand: **the router reads state before
 it does anything else.** Classification only happens when the conversation is
 IDLE. This is what lets a paused multi-turn task (deep agent confirmation)
 resume correctly instead of being treated as a new request.
+
+The router uses a **two-layer classification rubric** (Decision J): deterministic
+pre-checks first (so obvious cases never pay for an LLM call), then a single
+cheap Haiku call that answers two yes/no questions. Low confidence on either
+question produces a clarification request rather than a misroute. The classifier
+is **skill-blind** (Decision D10) — it sees only the work-shape of the request.
+Its token cost is accumulated into the same trace as the strategy's cost (D6).
 
 ---
 
@@ -96,7 +119,7 @@ chatbot/strategies/  fast/, react/, deep_agent/ — each self-contained
 chatbot/skills/      the loader + composer (mechanism only; content is external)
 chatbot/tools/       tool interface + registry + file_reader, sandbox, etc.
 chatbot/mcp/         MCP adapter + per-integration modules (read-only)
-chatbot/validation/  input, route, tool-schema, plan, action checkpoints
+chatbot/validation/  input, route, tool-schema, plan, paths, action checkpoints
 chatbot/models/      the three-level model resolver
 chatbot/tracing/     trace dataclasses, builder, store (+ blobs)
 data/                conversations/, plans/, traces/ — runtime state
@@ -110,8 +133,8 @@ docs/                PRD, TRACE_SCHEMA, this file
 |------|-------|------|----------------|
 | Conversation agent | `core/conversation_agent.py` | No | Owns state + history; single writer of state. |
 | Router | `core/router.py` | Yes (cheap) | Reads state; classifies when IDLE. |
-| Lead | `strategies/deep_agent/lead.py` | Yes | Plans, delegates, synthesises. |
-| Specialists | `strategies/deep_agent/agents/` | Yes (each) | Stateless: task in, result out. |
+| Lead | `strategies/deep_agent/strategy.py` (`DeepAgentStrategy`) | Yes | Plans, delegates, synthesises. |
+| Specialists | `strategies/deep_agent/agents/` | Yes (each) | Tool-capable mini-agents: each runs a scoped ReAct loop (reusing `react/loop.py`); task in, LoopResult out; self-serves data via read tools. |
 
 The conversation agent and registries are plumbing — no reasoning. The
 intelligence is distributed across the router and the strategies/specialists.
@@ -146,6 +169,47 @@ Two distinctions decide the route:
 ReAct deliberately has **no plan and no plan store** — it reacts step by step, so
 there is nothing to persist.
 
+### 5.1 The ReAct loop in detail
+
+The react strategy runs a reason→act→observe loop entirely inside one
+`strategy.execute()` call. The router never sees individual tool calls — from
+the outside the strategy is one atomic step.
+
+```
+1. Compose system prompt (strategy + org skill tiers; user tier is on-demand only)
+2. Call the LLM with the conversation history + available tool schemas
+3. If the response has no tool_uses → return the answer; loop done.
+4. If stop_reason == max_tokens → return an honest capacity error; loop done.
+5. For each tool_use block:
+     - look up the tool in the registry
+     - if the tool is an ExecutionTool: call it as an execution tool; record an
+       ExecutionEvent (not a ToolCall) — gated by invariant-4 guard (access_mode=
+       "execute", network="none"). The tool's describe_execution(call_raised: bool)
+       encodes PRD §8's classification: a sandbox that raised → outcome="could_not_run"
+       (step failure); one that returned normally → step success, even if tests failed.
+     - otherwise: call tool.call(input); capture errors without raising; record a
+       ToolCall (access_mode enforced by the write-guard); if the tool is an external
+       data source, record an ExternalDataAccess entry
+6. Append all tool results to the message history as the observation
+7. If steps used == step_limit → return partial answer; loop done.  ← HARD CAP in code
+8. Go to step 2.
+```
+
+The step cap is a **real counter in code** (not a prompt instruction) — a model
+that requests tools forever will be stopped at `step_limit` LLM calls regardless
+of what it says. On cap, the partial result gathered so far is returned and the
+conversation returns to IDLE (not paused).
+
+The loop returns a `LoopResult` (text, outcome Literal, accumulated ref tuples
+for llm_calls/tool_calls/execution_events). Deep agent specialists run the same
+loop with a `step_id` identifying the authorising plan step, enabling the lead to
+assemble cross-ref-clean `AgentInvocation` records correct-by-construction.
+
+**User skills in react** are on-demand only (Decision D10): the model may call the
+`user_skills` tool at any step to list or read the user's personal skill
+fragments. They are NOT composed into the system prompt the way they are for fast.
+Strategy and org skills are always-on and composed into the system prompt at step 1.
+
 ---
 
 ## 6. The deep agent in detail
@@ -170,6 +234,18 @@ Execution loads the stored plan rather than re-deriving it from conversation
 context — this is the anti-hallucination guarantee. **Only the lead touches the
 plan store.** Specialists are stateless and receive their context from the lead.
 
+**The plan a human approves is provably the plan that executes.** Every stored
+plan carries a content hash (`plan_hash`, over its summary + steps) computed
+when it is first proposed. On the approving turn, the lead recomputes that hash
+from what is on disk and compares it against the stored value before doing
+anything else — a mismatch (tampering, or corruption between the two turns)
+halts the turn with an honest failure and the write gate never opens. The same
+check rejects re-running a plan whose status is already `"approved"` (e.g. a
+crash right after approval), so a write can never happen twice. This is the
+concrete mechanism behind Decision K's "the human approves, then the agent
+acts" guarantee — approval is not just a state flag, it is tied to the exact
+content the human saw.
+
 ### 6.2 Two planning modes
 
 - **Free-planned** — the lead invents the plan.
@@ -179,8 +255,11 @@ plan store.** Specialists are stateless and receive their context from the lead.
 
 Specialists never talk to each other. The lead holds the plan and the
 accumulated step results, and hands each specialist exactly the slice it needs
-(its task + the results of steps it depends on). All plain function calls in one
-process — no inter-agent protocol.
+(its task + the results of steps it depends on). Specialists are tool-capable
+mini-agents — each runs a scoped ReAct loop (reusing `react/loop.py`) to
+self-serve data from external systems. Their results come back as `LoopResult`
+objects; the lead assembles the accumulated refs into `AgentInvocation` records
+for the trace. All plain function calls in one process — no inter-agent protocol.
 
 ---
 
@@ -252,16 +331,21 @@ not a step failure.
 ## 9. Capabilities and the safety boundary
 
 ```
-read     observe external systems (Jira, Confluence, repo, files, APIs)
+read     observe external systems (Jira, GitHub, repo, files, APIs)
 execute  run code in a SEALED sandbox (isolated container, no network) to
          gather information — changes nothing real
 generate produce code / docs / fixes as proposals a human applies
-write    NOT in WS1 — changing real systems is WS2
+write    GATED — changing a real external system (e.g. opening a GitHub
+         issue), only for the deep agent, only under a plan the human has
+         already approved (Decision K)
 ```
 
 - The sandbox (`tools/sandbox.py`) is a real isolated container, not a subprocess. Information-only. For the POC: one known test repo, mounted in, non-sensitive.
 - A deep agent specialist may run a **capped fix-and-verify loop** (change → run tests → check → repeat) up to a hard, code-enforced limit; on hitting the cap it pauses for the user. The cap is what keeps WS1 advisory, not an autonomous debugger.
-- The trace proves the boundary: `execution_events` populated, `actions_taken` always empty.
+- **Write is gated, not open.** `AccessMode.WRITE` exists, but nothing can act on it without two things both being true: the trace builder's `write_gate_open` flag, and the tool itself declaring `access_mode="write"` and implementing `ActionTool`. Fast and react never see the gate open — it is only the deep agent, and only after the human has approved a plan that named the write, that a `WRITE` tool call is allowed through. Everywhere else, `record_tool_call` and `record_external_data_access` still raise on `access_mode=="write"` — the read-only invariant is not removed, only conditionally lifted for the one approved path.
+- The gate itself lives in the shared `react/loop.py` (`_run_tool`), not in any one tool — a WRITE tool call with the gate closed produces no `ToolCall`, no `ActionTaken`, and no external side effect. A successful write is linked to its audit record: the `ToolCall` it produced and the `ActionTaken` describing what changed are cross-referenced, and `validate_cross_refs()` checks that link resolves.
+- The trace proves the boundary either way: `execution_events` record every sandboxed run; `actions_taken` is empty for every fast/react request and for any deep-agent request whose plan was never approved — it is populated only when a real, approved write happened.
+- Two code-level guards narrow the write path further (flagship groundwork, PRD §13). First, `validation/plan.py`'s `validate_plan` rejects — before storage or execution — any plan where a `lead` (action) step does not depend, directly or transitively, on a REQUIRED `reviewer` step; an optional reviewer is no gate. Second, `tools/github_write_tool.py`'s `GitHubPushFilesTool` refuses in code to push directly to a protected branch (`main`/`master`) — the agent can only push to a new branch and open a PR, so a human merge stays the second gate on top of the plan-approval gate (Decision D12). Neither guard reconciles the plan text's *content* against the concrete write parameters chosen at execution time, or checks that a reviewer step's verdict was actually "approve" rather than merely having run — both are accepted POC-scope residual risks (see `PHASE_PLAN.md`'s decision log).
 
 ---
 
@@ -273,18 +357,66 @@ authored by the WS1 team and shipped with the code (org conventions are owned by
 the team for the POC). **User skills are externally sourced** — read at request
 time from an external store through a **source-agnostic interface**
 (`store.get_user_skills(user_id)`), so the contribution method can change later
-without touching WS1's read path. POC store = a Bitbucket test repo. (See PRD
-§11.1–§11.3.)
+without touching WS1's read path. POC store = a local store behind the same
+interface, with no Bitbucket dependency (Decision A). (See PRD §11.1–§11.3.)
 
 **Models** (`models/resolver.py`) — static, config-driven, three-level
 resolution: agent → strategy → system default. Only the strategy level is
 populated now; the resolver walks all three so per-agent is a later config edit.
 No runtime model selection.
 
-**Tools** (`tools/`) — one interface (`name`, `input_schema`, `call`,
-`access_mode`). The validation layer checks every call against its schema before
-execution. MCP tools self-register; `external_api` covers non-MCP HTTP systems;
-`file_reader` is a type-routed processor for attachments.
+**Tools** (`tools/`) — one base interface (`name`, `input_schema`, `call`,
+`access_mode`). Every tool declares its access mode; the trace builder enforces
+the write-guard (record_tool_call and record_external_data_access raise if
+access_mode=="write" *unless* the builder's write gate is open — see §9).
+Three specialised subtypes: `ExternalDataTool` adds `describe_access()` for the
+ExternalDataAccess trace record; `ExecutionTool` (added in block 4-loop) adds
+`describe_execution(call_raised: bool)` for the ExecutionEvent trace record —
+the boolean encodes whether the sandbox raised (could not run) vs returned
+normally (ran, results available); `ActionTool` (block 4b) adds
+`describe_action(...)` for the linked ActionTaken record, and is the only
+subtype `access_mode="write"` is legal on. POC tools: `JiraSearchIssuesStub`
+(read, returns canned issues), `SkillTool` (read, the on-demand user-skill
+accessor for react/deep), `DockerSandbox` (block 4c — implements
+`ExecutionTool`; Docker `--network none`, resource caps, PRD §8.2 outcome
+classification, `sandbox/Dockerfile` premade image), and the GitHub MCP tools
+— `GitHubReadTool` (`ExternalDataTool`, reads file contents; block 4b) and four
+`ActionTool`s gated per §9: `GitHubWriteTool` (opens an issue; block 4b), and
+the flagship-groundwork trio `GitHubCreateBranchTool`, `GitHubPushFilesTool`,
+and `GitHubCreatePullRequestTool` — the writes the D12 gating journey needs.
+`GitHubPushFilesTool` carries model-generated file paths (the writer
+specialist's `extract_files()` output, documented as UNVALIDATED), so it routes
+every path through `validation/paths.py`'s `check_relative_path` — a strict
+textual repo-relative-path guard (rejects absolute/traversal/backslash paths
+and the full Unicode control+format character space, which could otherwise
+hide an invisible character in a PR diff) — before any MCP call, and refuses a
+push straight to a protected branch (see §9).
+
+`core/live_tools.py` builds the two toolsets the flagship run wires onto a
+live pipeline: `build_live_read_tools` (the GitHub read tool) and
+`build_live_action_tools` (the Docker sandbox plus the three gated GitHub
+writes), both over one shared `McpClient`. `core/pipeline.py`'s
+`build_pipeline` gains a `live_external_tools: bool = False` switch — off by
+default, so units and the plain CLI stay fully offline; `True` is the
+flagship's deliberate opt-in, spawning the real GitHub MCP server and failing
+fast without the PAT.
+
+**MCP** (`tools/mcp_client.py`) — WS1 talks to MCP servers through its own
+synchronous stdio/JSON-RPC 2.0 client, not the Anthropic SDK's MCP connector
+(Decision K.1, option b): the SDK connector would execute tool calls inside
+the API and WS1 would lose ownership of what goes in the trace. `McpClient`
+spawns the server as a local subprocess, does the `initialize` →
+`notifications/initialized` → `tools/call` handshake, and matches responses to
+requests by id over an injected `McpTransport` (a fake for offline unit tests,
+`StdioTransport` for the real subprocess — line-delimited JSON with a
+read-timeout, a line-size cap, and stderr surfaced into error messages).
+`tools/github_mcp.py` builds the concrete GitHub client: PAT from the
+`GITHUB_PERSONAL_ACCESS_TOKEN` env var (never on argv or in the trace), server
+image pinned by digest (not `:latest`, to stop a swapped image exfiltrating
+the PAT). Secret management is otherwise waived for the POC (Decision K) — the
+PAT is visible via `docker inspect` while the server container runs, and the
+full host environment is forwarded to the `docker run` subprocess; both are
+recorded as accepted POC-scope gaps, not fixed.
 
 ---
 
@@ -296,7 +428,11 @@ authoritatively in `TRACE_SCHEMA.md`. What to know while working in the code:
 
 - Hashes throughout (input, prompt, plan, output, whole-trace) — tamper-evidence.
 - Full prompt/output/tool content goes in referenced **blobs**, not inline.
-- `actions_taken` is **always empty** in WS1 — there's an acceptance test for it.
+- `actions_taken` is **empty for fast and react, always** — there's an
+  acceptance test for it. For the deep agent it is empty too, *unless* a plan
+  the human approved authorised a real write (Decision K, §9) — in that case
+  it holds one linked `ActionTaken` per write, cross-referenced to the
+  `ToolCall` that performed it.
 - `execution_events` records every sandboxed run; separate from `actions_taken`.
 - The `environment` block (codebase SHA, tool/config/skill versions) is the lineage seam WS2 extends.
 
@@ -320,7 +456,9 @@ later (for concurrency) without restructuring.
 
 ## 13. What this system deliberately does NOT do
 
-- No writing to real systems (WS2).
+- No *unauthorised* writing to real systems — the only write path is the deep
+  agent, gated behind a plan the human has already approved (Decision K, §9);
+  everything else (fast, react, an unapproved deep-agent plan) stays read-only.
 - No autonomous debugging — code iteration is hard-capped (WS2 owns the unbounded version).
 - No concurrency — one conversation at a time.
 - No real/sensitive data — non-sensitive test data only.
@@ -335,10 +473,11 @@ These are conscious boundaries, recorded so they read as decisions, not gaps.
 
 For a new developer, in order:
 1. `core/pipeline.py` — the whole request flow in one place.
-2. `core/router.py` + `core/state.py` — how routing and state work.
+2. `core/router.py` + `core/classifier.py` + `core/state.py` — how routing and classification work.
 3. `strategies/base.py` then `strategies/fast/strategy.py` — the simplest strategy end to end.
-4. `tracing/schema.py` alongside `TRACE_SCHEMA.md` — what gets recorded.
-5. `strategies/deep_agent/` — the most complex part, once the rest makes sense.
+4. `strategies/react/strategy.py` + `strategies/react/loop.py` — the ReAct loop (adds tools and the step cap).
+5. `tracing/schema.py` alongside `TRACE_SCHEMA.md` — what gets recorded.
+6. `strategies/deep_agent/` — the most complex part, once the rest makes sense (Phase 4+).
 
 ---
 

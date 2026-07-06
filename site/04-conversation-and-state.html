@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Conversation &amp; State - WS1 Documentation</title>
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<nav class="sidebar">
+  <div class="sidebar-wordmark">Nordea<span>WS1 Engineering Docs</span></div>
+  <ul class="sidebar-nav">
+    <li class="sidebar-section">Home</li>
+    <li><a href="index.html">WS1 Documentation</a></li>
+    <li class="sidebar-section">Chapters</li>
+    <li><a href="01-overview.html"><span class="chapter-num">01</span> Overview &amp; Design Philosophy</a></li>
+    <li><a href="02-architecture.html"><span class="chapter-num">02</span> Architecture</a></li>
+    <li><a href="03-request-lifecycle.html"><span class="chapter-num">03</span> Request Lifecycle</a></li>
+    <li class="active"><a href="04-conversation-and-state.html"><span class="chapter-num">04</span> Conversation &amp; State</a></li>
+    <li><a href="05-routing.html"><span class="chapter-num">05</span> Routing &amp; Classification</a></li>
+    <li><a href="06-strategies.html"><span class="chapter-num">06</span> Strategies</a></li>
+    <li><a href="07-skills.html"><span class="chapter-num">07</span> Skills Subsystem</a></li>
+    <li><a href="08-tools.html"><span class="chapter-num">08</span> Tools</a></li>
+    <li><a href="09-models-and-cost.html"><span class="chapter-num">09</span> Models &amp; Cost</a></li>
+    <li><a href="10-tracing.html"><span class="chapter-num">10</span> Tracing &amp; Audit</a></li>
+    <li><a href="11-invariants-security-storage.html"><span class="chapter-num">11</span> Invariants &amp; Security</a></li>
+    <li><a href="12-roadmap-phase4.html"><span class="chapter-num">12</span> Roadmap: Phase 4</a></li>
+  </ul>
+</nav>
+<main class="content">
+  <div class="breadcrumb">
+    <a href="index.html">WS1 Documentation</a>
+    <span class="sep">/</span>
+    <span class="current">Conversation &amp; State</span>
+  </div>
+  <div class="content-inner">
+
+    <div class="page-header">
+      <div class="chapter-label">Chapter 04</div>
+      <h1>Conversation &amp; State</h1>
+      <p class="page-desc">The single-writer ConversationAgent, the immutable Conversation model, the three-state machine, and flat-JSON persistence.</p>
+    </div>
+
+    <div class="key-files">
+      <div class="key-files-label">Key files</div>
+      <table>
+        <tr><td>chatbot/core/conversation_agent.py</td><td>ConversationAgent &mdash; sole writer of conversation state</td></tr>
+        <tr><td>chatbot/core/conversation.py</td><td>Conversation and Message dataclasses (immutable)</td></tr>
+        <tr><td>chatbot/core/state.py</td><td>ConversationState enum; DeepAgentPhase (dormant)</td></tr>
+        <tr><td>chatbot/core/conversation_store.py</td><td>Flat-JSON persistence; one file per conversation</td></tr>
+      </table>
+    </div>
+
+    <h2 id="single-writer">Single Writer of State</h2>
+    <p><code>ConversationAgent</code> in <code>chatbot/core/conversation_agent.py</code> is the <strong>only</strong> component that transitions conversation state and persists conversations. The router reads the conversation to check state; it never writes. Strategies read history through <code>StrategyContext.conversation_history</code>; they never touch the store directly.</p>
+
+    <div class="callout callout-invariant">
+      <div class="callout-title">Invariant &mdash; single writer of conversation state</div>
+      All conversation state changes go through <code>ConversationAgent</code>. No other component calls <code>ConversationStore.save</code> directly. This makes state transitions explicit, traceable, and easy to audit. See <a href="11-invariants-security-storage.html">Chapter 11</a>.
+    </div>
+
+    <h2 id="agent-methods">ConversationAgent Methods</h2>
+    <p>Each method is pure except <code>save</code>. All state-returning methods return a <em>new</em> <code>Conversation</code>; nothing is mutated in place.</p>
+    <div class="table-wrap">
+      <table class="doc-table">
+        <thead>
+          <tr><th>Method</th><th>What it does</th><th>Called when</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>load(conversation_id)</code></td>
+            <td>Delegates to <code>ConversationStore.get_or_create</code>. Returns existing or fresh <code>Conversation</code>.</td>
+            <td>Pipeline step 1 &mdash; first thing in every request</td>
+          </tr>
+          <tr>
+            <td><code>record_user_message(conv, text)</code></td>
+            <td>Appends a <code>Message(role="user")</code> to the history tuple. Returns new <code>Conversation</code>.</td>
+            <td>Pipeline step 4 &mdash; after input validation passes</td>
+          </tr>
+          <tr>
+            <td><code>begin_strategy(conv, strategy_name)</code></td>
+            <td>Sets state to <code>BUSY</code>, sets <code>active_strategy</code>. Returns new <code>Conversation</code>. Does NOT call save &mdash; the pipeline calls save immediately after.</td>
+            <td>Pipeline step 8 &mdash; before dispatch</td>
+          </tr>
+          <tr>
+            <td><code>record_response(conv, text, *, state)</code></td>
+            <td>Appends <code>Message(role="assistant")</code>, sets state to <code>state</code>. If state is IDLE, clears <code>active_strategy</code>.</td>
+            <td>Pipeline step 11 &mdash; after strategy returns</td>
+          </tr>
+          <tr>
+            <td><code>to_idle(conv)</code></td>
+            <td>Sets state to IDLE, clears <code>active_strategy</code>. Returns new <code>Conversation</code>.</td>
+            <td><code>_reset_to_idle</code> in failure path</td>
+          </tr>
+          <tr>
+            <td><code>save(conv)</code></td>
+            <td>The sole side effect: writes the conversation to <code>ConversationStore</code>.</td>
+            <td>After step 8 (BUSY before dispatch), after step 11 (final state), in non-dispatch branches</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="data-model">Immutable Data Model</h2>
+    <p><code>Conversation</code> and <code>Message</code> are frozen dataclasses defined in <code>chatbot/core/conversation.py</code>.</p>
+    <div class="code-block">
+      <div class="code-caption">chatbot/core/conversation.py (key fields)</div>
+      <pre>@dataclass(frozen=True)
+class Message:
+    role: str      # "user" | "assistant"
+    content: str
+
+@dataclass(frozen=True)
+class Conversation:
+    conversation_id: str
+    state: ConversationState = ConversationState.IDLE
+    history: tuple[Message, ...] = ()
+    pending_plan_id: str | None = None   # dormant hook for deep agent
+    active_strategy: str | None = None
+
+    def add_message(self, message: Message) -&gt; Conversation: ...
+    def with_state(self, state: ConversationState) -&gt; Conversation: ...
+    def with_active_strategy(self, s: str | None) -&gt; Conversation: ...
+    def with_pending_plan_id(self, pid: str | None) -&gt; Conversation: ...</pre>
+    </div>
+    <p>Every "mutation" produces a new <code>Conversation</code> via <code>dataclasses.replace</code>. The history is a tuple (immutable), so appending always creates a new tuple. <code>next_turn_number</code> is computed as a property by counting user messages.</p>
+
+    <h2 id="state-machine">State Machine</h2>
+    <p>A conversation is always in exactly one of three states:</p>
+
+    <div class="diagram">
+      <div class="diagram-title">ConversationState transitions</div>
+      <div class="state-diag">
+        <div class="diag-col" style="align-items:center;gap:6px;">
+          <div class="state-node initial">IDLE</div>
+          <div style="font-size:11px;color:#6B7280;text-align:center;">ready for next request</div>
+        </div>
+        <div class="diag-col" style="gap:4px;align-items:center;">
+          <div style="font-size:11px;color:#0000A0;">begin_strategy &rarr;</div>
+          <div style="font-size:11px;color:#0000A0;text-align:center;">&larr; record_response(IDLE)</div>
+        </div>
+        <div class="diag-col" style="align-items:center;gap:6px;">
+          <div class="state-node">BUSY</div>
+          <div style="font-size:11px;color:#6B7280;text-align:center;">strategy executing</div>
+        </div>
+        <div class="diag-col" style="gap:4px;align-items:center;color:#92620A;">
+          <div style="font-size:11px;color:#D9A441;">deep: record_response(AWAITING_INPUT) &rarr;</div>
+          <div style="font-size:11px;color:#D9A441;text-align:center;">&larr; deep: next user message</div>
+        </div>
+        <div class="diag-col" style="align-items:center;gap:6px;">
+          <div class="state-node roadmap">AWAITING_INPUT</div>
+          <div style="font-size:11px;color:#92620A;text-align:center;">deep agent paused (roadmap)</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="table-wrap">
+      <table class="doc-table">
+        <thead>
+          <tr><th>State</th><th>Meaning</th><th>Who sets it</th><th>Built today?</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>IDLE</code></td>
+            <td>No work in progress; ready for the next user message.</td>
+            <td><code>record_response(state=IDLE)</code>, <code>to_idle</code></td>
+            <td><span class="tag tag-built">Yes</span></td>
+          </tr>
+          <tr>
+            <td><code>BUSY</code></td>
+            <td>A strategy is executing. New messages are rejected with "still working".</td>
+            <td><code>begin_strategy</code></td>
+            <td><span class="tag tag-built">Yes</span></td>
+          </tr>
+          <tr>
+            <td><code>AWAITING_INPUT</code></td>
+            <td>The deep agent has paused for user confirmation of a plan. The next message resumes the paused strategy.</td>
+            <td><code>record_response(state=AWAITING_INPUT)</code> from deep agent</td>
+            <td><span class="tag tag-roadmap">Roadmap (Phase 4)</span></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p>Fast and ReAct always complete in one turn and return <code>StrategyResult(next_state=IDLE)</code>. The <code>next_state</code> field on <code>StrategyResult</code> was introduced (Decision D1) so the pipeline does not hardcode IDLE but reads it from the result, leaving the door open for deep to return <code>AWAITING_INPUT</code> or <code>BUSY</code> in Phase 4.</p>
+
+    <h2 id="persistence">Persistence: ConversationStore</h2>
+    <p><code>ConversationStore</code> in <code>chatbot/core/conversation_store.py</code> stores one JSON file per conversation at <code>&lt;conversations_dir&gt;/&lt;id&gt;.json</code>. The conversation_id is validated against <code>validate_identifier</code> (alphanumeric + underscore + hyphen only) before it becomes a filename.</p>
+
+    <div class="code-block">
+      <div class="code-caption">data/conversations/&lt;id&gt;.json &mdash; persisted shape</div>
+      <pre>{
+  "conversation_id": "conv-abc123",
+  "state": "idle",
+  "history": [
+    {"role": "user",      "content": "..."},
+    {"role": "assistant", "content": "..."}
+  ],
+  "pending_plan_id": null,
+  "active_strategy": null
+}</pre>
+    </div>
+
+    <h2 id="dormant-hooks">Dormant Phase-4 Hooks</h2>
+    <div class="callout callout-roadmap">
+      <div class="callout-title">Roadmap &mdash; dormant wiring for the deep agent</div>
+      <p>The following is present in the code but never triggered today:</p>
+      <ul>
+        <li><code>DeepAgentPhase</code> enum and <code>conversation_state_for_phase</code> function in <code>state.py</code> (lines 25&ndash;58): project a deep-agent execution phase (PLANNING, AWAITING_CONFIRMATION, EXECUTING, SYNTHESISING, COMPLETE, FAILED) onto a <code>ConversationState</code>. No code calls this today.</li>
+        <li><code>Conversation.pending_plan_id</code>: stores a reference to an active plan when the deep agent has paused. Always <code>None</code> today.</li>
+        <li><code>Conversation.with_pending_plan_id</code>: sets the above. Never called today.</li>
+      </ul>
+      These pieces become meaningful in Phase 4 when the deep agent writes a plan, pauses, and the router's continuation branch resumes it. See <a href="12-roadmap-phase4.html">Chapter 12</a>.
+    </div>
+
+    <a href="#" class="back-top">Back to top</a>
+  </div>
+</main>
+</body>
+</html>

@@ -9,6 +9,8 @@ class StrategyRegistry:
         self._strategies: dict[str, Strategy] = {}
 
     def register(self, strategy: Strategy) -> None:
+        if strategy.name in self._strategies:
+            raise ValueError(f"strategy already registered: {strategy.name!r}")
         self._strategies[strategy.name] = strategy
 
     def get(self, name: str) -> Strategy | None:
@@ -23,6 +25,8 @@ class ToolRegistry:
         self._tools: dict[str, Tool] = {}
 
     def register(self, tool: Tool) -> None:
+        if tool.name in self._tools:
+            raise ValueError(f"tool already registered: {tool.name!r}")
         self._tools[tool.name] = tool
 
     def get(self, name: str) -> Tool | None:
@@ -30,7 +34,3 @@ class ToolRegistry:
 
     def list_names(self) -> list[str]:
         return list(self._tools.keys())
-
-
-strategy_registry = StrategyRegistry()
-tool_registry = ToolRegistry()

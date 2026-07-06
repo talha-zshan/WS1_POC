@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Roadmap: Deep Agent (Phase 4) - WS1 Documentation</title>
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<nav class="sidebar">
+  <div class="sidebar-wordmark">Nordea<span>WS1 Engineering Docs</span></div>
+  <ul class="sidebar-nav">
+    <li class="sidebar-section">Home</li>
+    <li><a href="index.html">WS1 Documentation</a></li>
+    <li class="sidebar-section">Chapters</li>
+    <li><a href="01-overview.html"><span class="chapter-num">01</span> Overview &amp; Design Philosophy</a></li>
+    <li><a href="02-architecture.html"><span class="chapter-num">02</span> Architecture</a></li>
+    <li><a href="03-request-lifecycle.html"><span class="chapter-num">03</span> Request Lifecycle</a></li>
+    <li><a href="04-conversation-and-state.html"><span class="chapter-num">04</span> Conversation &amp; State</a></li>
+    <li><a href="05-routing.html"><span class="chapter-num">05</span> Routing &amp; Classification</a></li>
+    <li><a href="06-strategies.html"><span class="chapter-num">06</span> Strategies</a></li>
+    <li><a href="07-skills.html"><span class="chapter-num">07</span> Skills Subsystem</a></li>
+    <li><a href="08-tools.html"><span class="chapter-num">08</span> Tools</a></li>
+    <li><a href="09-models-and-cost.html"><span class="chapter-num">09</span> Models &amp; Cost</a></li>
+    <li><a href="10-tracing.html"><span class="chapter-num">10</span> Tracing &amp; Audit</a></li>
+    <li><a href="11-invariants-security-storage.html"><span class="chapter-num">11</span> Invariants &amp; Security</a></li>
+    <li class="active"><a href="12-roadmap-phase4.html"><span class="chapter-num">12</span> Roadmap: Phase 4</a></li>
+  </ul>
+</nav>
+<main class="content">
+  <div class="breadcrumb">
+    <a href="index.html">WS1 Documentation</a>
+    <span class="sep">/</span>
+    <span class="current">Roadmap: Deep Agent (Phase 4)</span>
+  </div>
+  <div class="content-inner">
+
+    <div class="roadmap-chapter-banner">
+      <strong>ROADMAP &mdash; NOT BUILT</strong>
+      <p>This entire chapter describes planned design and dormant scaffold. Nothing in this chapter runs today. All behaviour described here is future work.</p>
+    </div>
+
+    <div class="page-header">
+      <div class="chapter-label">Chapter 12 &mdash; Roadmap</div>
+      <h1>Roadmap: Deep Agent (Phase 4)</h1>
+      <p class="page-desc">An honest inventory of what is dormant but wired, the intended design, the pricing gap that must be resolved before Phase 4 can run, and open decisions.</p>
+    </div>
+
+    <h2 id="status">Current Status</h2>
+    <p>Phase 4 is <strong>in progress but not built</strong>. The deep agent strategy is an empty scaffold:</p>
+    <ul>
+      <li><code>chatbot/strategies/deep_agent/__init__.py</code> &mdash; one line (empty package).</li>
+      <li><code>chatbot/strategies/deep_agent/agents/__init__.py</code> &mdash; one line (empty sub-package for specialist agents).</li>
+    </ul>
+    <p>No deep strategy class exists. The deep strategy is not registered in the <code>StrategyRegistry</code>. The router may classify a request as <strong>deep</strong>, and that decision is recorded honestly in the trace with <code>route_label="deep"</code>. However, the pipeline detects this branch and calls <code>_respond_without_strategy</code>, returning: <em>"Under construction: that request needs the deep agent, which isn't available yet. Try rephrasing it as something simpler for now."</em> No dispatch occurs. The conversation state stays IDLE.</p>
+
+    <h2 id="intended-design">Intended Design (Future)</h2>
+    <p>The deep agent is the plan-and-confirm strategy. Its intended shape, drawn from <code>docs/PRD.md &sect;5</code>:</p>
+    <ol>
+      <li><strong>Lead orchestrator</strong> receives the request and produces an initial plan (<code>Plan</code> + <code>PlanStep</code> list).</li>
+      <li>The plan is shown to the user for confirmation. The conversation transitions to <code>AWAITING_INPUT</code> (via <code>AWAITING_CONFIRMATION</code> deep-agent phase). <code>Conversation.pending_plan_id</code> records the active plan.</li>
+      <li>The user confirms (or revises). The conversation resumes via the router's continuation branch (router.py:80&ndash;91).</li>
+      <li><strong>Specialist agents</strong> execute each plan step, potentially in a fix-and-verify loop (cap: 5 iterations, from <code>fix_verify_cap</code> setting).</li>
+      <li>Execution may involve the <strong>execution sandbox</strong> (container image from <code>sandbox_image</code> setting). Execution events are recorded in the trace.</li>
+      <li>The lead synthesises results and returns the final response. Conversation transitions to IDLE.</li>
+      <li>If the plan needs to change mid-execution, a <code>PlanRevision</code> is recorded.</li>
+    </ol>
+    <p>User skills are pulled on demand by the lead and specialists via the <code>SkillTool</code>, same as ReAct (Decision D10). The skill tool and on-demand delivery mechanism are already built.</p>
+
+    <h2 id="dormant-wiring">Dormant But Wired</h2>
+    <p>The following components exist and are correct, but are never exercised today because no caller activates them.</p>
+
+    <div class="table-wrap">
+      <table class="doc-table">
+        <thead>
+          <tr><th>Component</th><th>Where</th><th>State today</th><th>Activates when</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>Plan</code>, <code>PlanStep</code>, <code>PlanRevision</code></td>
+            <td><code>chatbot/tracing/schema.py</code></td>
+            <td>Frozen dataclasses; <code>trace.plan = None</code> in every trace</td>
+            <td>Lead orchestrator calls <code>builder.set_plan(...)</code></td>
+          </tr>
+          <tr>
+            <td><code>AgentInvocation</code></td>
+            <td><code>chatbot/tracing/schema.py</code></td>
+            <td>Frozen dataclass; <code>execution.agent_invocations = ()</code></td>
+            <td>Lead calls <code>builder.record_agent_invocation(...)</code></td>
+          </tr>
+          <tr>
+            <td><code>ExecutionEvent</code>, <code>ResourceLimits</code></td>
+            <td><code>chatbot/tracing/schema.py</code></td>
+            <td>Frozen dataclasses; <code>execution_events = ()</code></td>
+            <td>Sandbox executor calls <code>builder.record_execution_event(...)</code></td>
+          </tr>
+          <tr>
+            <td><code>set_plan</code>, <code>record_agent_invocation</code>, <code>record_execution_event</code></td>
+            <td><code>chatbot/tracing/trace.py</code></td>
+            <td>Methods on TraceBuilder; never called</td>
+            <td>Deep agent execution</td>
+          </tr>
+          <tr>
+            <td><code>DeepAgentPhase</code>, <code>conversation_state_for_phase</code></td>
+            <td><code>chatbot/core/state.py:25&ndash;58</code></td>
+            <td>Enum + function; never called</td>
+            <td>Deep agent transitions conversation state via phase projection</td>
+          </tr>
+          <tr>
+            <td><code>Conversation.pending_plan_id</code></td>
+            <td><code>chatbot/core/conversation.py</code></td>
+            <td>Always <code>None</code> on disk and in memory</td>
+            <td>Deep agent sets it when pausing for plan confirmation</td>
+          </tr>
+          <tr>
+            <td>Router continuation branch (router.py:80&ndash;91)</td>
+            <td><code>chatbot/core/router.py</code></td>
+            <td>Code path is reachable only when <code>state == AWAITING_INPUT</code>; never reached today</td>
+            <td>When deep pauses and the next user message resumes it</td>
+          </tr>
+          <tr>
+            <td><code>data/plans/</code></td>
+            <td><code>data/</code> directory</td>
+            <td>Empty directory; plan files would live here</td>
+            <td>Lead writes a plan when Phase 4 executes</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="pricing-gap">The opus-4-8 Pricing Gap (Phase-4 Prerequisite)</h2>
+    <div class="callout callout-warning">
+      <div class="callout-title">Required before Phase 4 can run</div>
+      <p><code>config/models.yaml</code> assigns <code>claude-opus-4-8</code> as the deep agent's model. <code>config/pricing.yaml</code> (version <code>2026-06-23</code>) prices <code>claude-opus-4-6</code> and <code>claude-sonnet-4-6</code> and <code>claude-haiku-4-5-20251001</code> &mdash; but <strong>not <code>claude-opus-4-8</code></strong>.</p>
+      <p>Today this is harmless: no deep request ever dispatches, so <code>Pricing.cost_for("claude-opus-4-8", ...)</code> is never called. The moment a deep strategy is registered and a deep request runs, the pricing fail-fast invariant fires and the request fails with a <code>ValueError</code>.</p>
+      <p><strong>Resolution options before Phase 4 ships:</strong></p>
+      <ul>
+        <li>Add a <code>claude-opus-4-8</code> entry to <code>config/pricing.yaml</code> with current Anthropic rates, and bump the <code>version</code> field.</li>
+        <li>Or update the deep agent's model assignment in <code>config/models.yaml</code> to a model that is already priced.</li>
+      </ul>
+    </div>
+
+    <h2 id="open-decisions">Open Decisions Affecting Phase 4</h2>
+    <div class="table-wrap">
+      <table class="doc-table">
+        <thead>
+          <tr><th>Decision</th><th>Current default</th><th>What still needs deciding</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Which two MCPs to integrate</td>
+            <td>Jira and Confluence</td>
+            <td>Confirm with product; implement live MCP client in <code>chatbot/mcp/</code>.</td>
+          </tr>
+          <tr>
+            <td>Fix-and-verify cap</td>
+            <td>5 (<code>fix_verify_cap</code> setting)</td>
+            <td>Validate the cap against real execution data once Phase 4 runs.</td>
+          </tr>
+          <tr>
+            <td>Container runtime</td>
+            <td><code>ws1-sandbox:latest</code> (<code>sandbox_image</code> setting)</td>
+            <td>Confirm container runtime and image spec with platform team.</td>
+          </tr>
+          <tr>
+            <td>Cross-strategy escalation (D11)</td>
+            <td>Deferred; no escalation path built</td>
+            <td>Decide whether a mis-routed ReAct request can escalate to deep mid-run without starting a new conversation turn.</td>
+          </tr>
+          <tr>
+            <td>Trace invariant enforcement (D4)</td>
+            <td>Documented; not enforced in dataclasses</td>
+            <td>Add <code>__post_init__</code> guards for: access_mode never "write" in ToolCall/ExecutionEvent/ExternalDataAccess; ResourceLimits.network always "none" for execution events; cross-ref validity for llm_call_ref / tool_call_refs / execution_event_refs. May also need to revisit whether llm_call_ref should become llm_call_refs (plural).</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="prerequisites">Phase-4 Prerequisites Checklist</h2>
+    <ul>
+      <li>Resolve the <code>claude-opus-4-8</code> pricing gap in <code>config/pricing.yaml</code>.</li>
+      <li>Implement the lead orchestrator in <code>chatbot/strategies/deep_agent/</code> and register it in <code>build_pipeline</code>.</li>
+      <li>Implement the plan store (<code>data/plans/</code> reader/writer).</li>
+      <li>Implement at least one specialist agent in <code>chatbot/strategies/deep_agent/agents/</code>.</li>
+      <li>Wire plan-pause: lead returns <code>StrategyResult(next_state=AWAITING_INPUT)</code>; pipeline records AWAITING_INPUT; sets <code>pending_plan_id</code>.</li>
+      <li>Wire plan-resume: router's continuation branch (router.py:80&ndash;91) routes the next message back to the deep strategy, now with the pending plan context.</li>
+      <li>Wire sandbox execution if code execution is in scope.</li>
+      <li>Implement live MCP client in <code>chatbot/mcp/</code> for the two chosen MCPs.</li>
+      <li>Add <code>__post_init__</code> invariant guards for the trace dataclasses (D4), if decided.</li>
+      <li>Resolve the container runtime with the platform team.</li>
+    </ul>
+
+    <a href="#" class="back-top">Back to top</a>
+  </div>
+</main>
+</body>
+</html>
