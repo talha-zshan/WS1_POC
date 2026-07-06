@@ -661,6 +661,11 @@ D13 — skill discovery index via `description` frontmatter (+ fast user-skill b
     stays skill-blind; model-in-the-loop selection preferred wherever a round-trip exists).
   Revisit when: doing the next react/deep user-skill work (add the frontmatter then), or
     when fast system prompts measurably bloat from large user-skill libraries.
+  Grouped in session 2026-07-06 with a new Phase 5 scope item, MCP client
+    genericization (config/registry-driven MCP tool registration, replacing
+    per-integration edits to pipeline.py/strategy.py) — both are the same
+    underlying refinement (config-driven capability registration instead of
+    hardcoded wiring). See PHASE_PLAN.md's Phase 5 section and decision log.
 
 D14 — web UI: chat tab + JIRA board tab            DEFERRED 2026-07-05
   What it is: a thin web UI over the pipeline, two tabs.
