@@ -2,36 +2,28 @@
 
 The POC's first external-data tool. A real Jira MCP lands later; this stub lets
 the react loop exercise a tool end-to-end and prove the trace records a
-read-only external access, with no network dependency. It returns fixed sample
-issues regardless of the query (echoing the query back so the trace shows what
-was asked).
+read-only external access, with no network dependency. It reads from a shared
+:class:`~chatbot.tools.jira_source.JiraSource` (Decision D14: one source, two
+consumers — this tool and the web board), returning fixed sample issues
+regardless of the query (echoing the query back so the trace shows what was
+asked).
 """
 from __future__ import annotations
 
 from typing import Any
 
 from chatbot.tools.interface import AccessMode
+from chatbot.tools.jira_source import DEFAULT_JIRA_SOURCE, JiraSource
 from chatbot.tracing.schema import ExternalDataAccess
 
 _NAME = "jira_search_issues"
 _SYSTEM = "jira"
 
-# Fixed sample results — this is a stub, not a real backend.
-_CANNED_ISSUES: tuple[dict[str, str], ...] = (
-    {
-        "key": "FOO-101",
-        "summary": "Login page returns 500 on empty password",
-        "status": "Open",
-    },
-    {
-        "key": "FOO-102",
-        "summary": "Add rate limiting to the search endpoint",
-        "status": "In Progress",
-    },
-)
-
 
 class JiraSearchIssuesStub:
+    def __init__(self, *, source: JiraSource | None = None) -> None:
+        self._source = source or DEFAULT_JIRA_SOURCE
+
     @property
     def name(self) -> str:
         return _NAME
@@ -74,10 +66,11 @@ class JiraSearchIssuesStub:
         jql = params.get("jql")
         if not isinstance(jql, str) or not jql:
             return {"error": "jql is required and must be a non-empty string"}
+        issues = self._source.search_issues(jql)
         return {
             "jql": jql,
-            "issues": [dict(issue) for issue in _CANNED_ISSUES],
-            "total": len(_CANNED_ISSUES),
+            "issues": issues,
+            "total": len(issues),
             "stub": True,
         }
 

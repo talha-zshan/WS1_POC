@@ -122,6 +122,9 @@ chatbot/mcp/         MCP adapter + per-integration modules (read-only)
 chatbot/validation/  input, route, tool-schema, plan, paths, action checkpoints
 chatbot/models/      the three-level model resolver
 chatbot/tracing/     trace dataclasses, builder, store (+ blobs)
+chatbot/web/         FastAPI app (D14) — read-only Jira board now; chat +
+                     SSE progress to come (§10)
+frontend/            React + TypeScript + Vite UI over chatbot/web/ (D14)
 data/                conversations/, plans/, traces/ — runtime state
 config/              settings + models.yaml
 docs/                PRD, TRACE_SCHEMA, this file
@@ -417,6 +420,21 @@ the PAT). Secret management is otherwise waived for the POC (Decision K) — the
 PAT is visible via `docker inspect` while the server container runs, and the
 full host environment is forwarded to the `docker run` subprocess; both are
 recorded as accepted POC-scope gaps, not fixed.
+
+**Web UI** (`web/`, `frontend/`, D14) — a thin FastAPI app over the existing
+pipeline, built by the main session under normal TDD (not the deep agent).
+`web/jira_board.py`'s `GET /api/jira/board` is the only live endpoint so far:
+a plain read adapter over `tools/jira_source.py`'s `JiraSource` — it groups
+issues into fixed status columns and never touches the pipeline, an LLM, the
+router, or the trace. `JiraSource` is the D14 "one source, two consumers"
+split: the agent's `JiraSearchIssuesStub` read tool and the board endpoint
+both read the same canned issue set, so a future real Jira MCP would replace
+one source behind both. `web/app.py`'s `create_app` wires CORS for local Vite
+development and serves the built `frontend/` single-page app (React +
+TypeScript + Vite + Tailwind) at `/` when present. The chat tab (a frontend
+over `pipeline.process`, including the deep agent's plan-card/approve moment)
+and SSE live-progress streaming are not built yet — see PHASE_PLAN.md's
+Phase 4 status for what remains.
 
 ---
 

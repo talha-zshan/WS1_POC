@@ -21,8 +21,10 @@ full picture.
 Phase 4 (deep agent core) -- in progress; blocks 4a-4e built (plan → confirm →
 delegate → synthesise, with a gated external-write path). Flagship groundwork
 (code guards + the three GitHub write tools + live pipeline wiring) is also
-built; the gating e2e, the D14 web UI, the showcase run, and the full D4
-invariant sweep remain. See [Phase plan](docs/PHASE_PLAN.md).
+built, and the gating e2e has passed live against a real repo. The D14 web UI
+is underway: D14-a (a read-only Jira board tab, `chatbot/web/` + `frontend/`)
+is built; the chat tab, the showcase run, and the full D4 invariant sweep
+remain. See [Phase plan](docs/PHASE_PLAN.md).
 
 ## Run the demos locally
 

@@ -16,14 +16,17 @@ STATUS:         IN_PROGRESS (blocks 4a + 4-seam + 4-loop + 4c + 4b + 4d + 4e
                 BUILT + reviewed + green; gating e2e (D12) PASSED live,
                 twice; 460 unit+e2e tests + 5 integration tests + the live
                 flagship e2e, 95% coverage)
-WORKING ON:     block flagship — gating e2e (D12) DONE; now the D14 web UI
-                (chat tab + Jira board tab), built by the MAIN SESSION under
-                normal TDD, per the REVISED sequencing agreed 2026-07-05
-                (PHASE_PLAN.md decision log)
-NEXT STEP:      the gating e2e is DONE — see NOTE below. Remaining: (1) the
-                D14 web UI (chat tab + Jira board tab), pulled forward from
-                Phase 6, built by the MAIN SESSION under normal TDD -- not
-                the deep agent. (2) then the showcase run: the deep agent
+WORKING ON:     block flagship — gating e2e (D12) DONE; D14-a (read-only
+                Jira board tab) DONE, built by the MAIN SESSION under normal
+                TDD; now D14-b (chat tab + plan-card/approve), per the
+                REVISED sequencing agreed 2026-07-05 (PHASE_PLAN.md decision
+                log)
+NEXT STEP:      the gating e2e and D14-a are DONE — see NOTE below.
+                Remaining: (1) D14-b -- the chat tab (FastAPI POST /chat
+                over the pipeline, plan card + approve button), built by the
+                MAIN SESSION under normal TDD -- not the deep agent; then
+                D14-c -- live progress via SSE + the "discuss in chat"
+                ticket handoff. (2) then the showcase run: the deep agent
                 implements a small ticket picked from the UI's Jira board
                 tab (thin-reference handoff -> plan -> human approves on
                 the plan card -> execute -> PR on a new branch), validating

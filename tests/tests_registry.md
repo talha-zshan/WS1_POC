@@ -40,6 +40,24 @@
 > unchanged and still exactly the two files noted above and in the
 > block-4b-and-tests-registry-gap agent-memory note: `test_trace.py`'s
 > block-4a additions and `test_sandbox.py` (block 4c).
+>
+> **Coverage note (2026-07-06, block D14-a):** the verified current suite
+> total is 468 unit + 5 integration + 4 e2e (477 total; 472 when unit+e2e
+> are combined), confirmed via `.venv/bin/python -m pytest --collect-only -q`
+> per directory. Two new files from this block are fully catalogued below:
+> `tests/unit/tools/test_jira_source.py` (new, 5 tests — the shared
+> `JiraSource` extracted for Decision D14's "one source, two consumers") and
+> `tests/unit/web/test_jira_board.py` (new, 6 tests — the read-only
+> `GET /api/jira/board` endpoint). `tests/unit/tools/test_jira_stub.py` is
+> unchanged (still 4 tests, same intentions — the stub now reads from an
+> injected `JiraSource` instead of an inline tuple, an implementation detail,
+> not a behaviour change). **Newly observed gap while verifying this count:**
+> `tests/e2e/test_flagship_journey.py` (the D12 gating e2e, 1 test) is not yet
+> catalogued in this file — it was added at the "flagship gating e2e" block,
+> which did not include a tests_registry.md pass. Left un-backfilled here
+> (out of scope for this diff-scoped D14-a pass); the known gap is now three
+> files: `test_trace.py`'s block-4a additions, `test_sandbox.py` (block 4c),
+> and `test_flagship_journey.py` (flagship gating e2e).
 
 ---
 
@@ -687,6 +705,35 @@ behaviour (unsafe path, protected branch) is covered explicitly.
 
 ---
 
+## tests/unit/tools/test_jira_source.py
+
+5 tests. Module under test: `chatbot.tools.jira_source` (block D14-a — new file)
+
+| Test name | What it checks | Type | Notes |
+|-----------|---------------|------|-------|
+| `test_default_source_spans_multiple_statuses` | The default canned issue set spans at least two distinct statuses (a meaningful board needs more than one column populated). | unit | |
+| `test_board_issues_carry_key_summary_status_and_url` | `board_issues()` returns `JiraIssue` records with non-empty `key`/`summary`/`status`/`url`. | unit | |
+| `test_search_issues_returns_the_agent_tool_shape` | `search_issues(jql)` returns the historical agent-tool dict shape — exactly `key`/`summary`/`status` keys (no `url`). | unit | |
+| `test_stub_reads_from_the_injected_source` | `JiraSearchIssuesStub(source=...)` reads from an injected `JiraSource`, proving the "one source, two consumers" split (Decision D14). | unit | |
+| `test_stub_defaults_to_the_shared_source` | `JiraSearchIssuesStub()` with no injection falls back to the module-level `DEFAULT_JIRA_SOURCE`. | unit | |
+
+---
+
+## tests/unit/web/test_jira_board.py
+
+6 tests. Module under test: `chatbot.web.jira_board` + `chatbot.web.app` (block D14-a — new file)
+
+| Test name | What it checks | Type | Notes |
+|-----------|---------------|------|-------|
+| `test_board_groups_issues_into_status_columns` | `GET /api/jira/board` groups issues by status into the correct columns. | unit | |
+| `test_columns_follow_a_fixed_order_then_unknown_statuses` | Columns lead with the fixed order (Open, In Progress, Done); any unknown status is appended after. | unit | |
+| `test_issue_payload_shape_is_key_title_url_status` | Each issue in the response has exactly `key`/`title`/`url`/`status`. | unit | |
+| `test_empty_fixed_columns_are_still_present` | The three fixed columns are present (empty list) even when no issue has that status, so the UI renders a stable layout. | unit | |
+| `test_board_does_not_go_through_the_pipeline` | `create_app()` with no pipeline still serves the board — proves the board is a plain adapter (no LLM/routing/trace). | unit | |
+| `test_create_app_without_a_source_uses_the_default` | `create_app()` with no injected source falls back to `DEFAULT_JIRA_SOURCE` (the branch `demos/serve.py`'s module-level app actually exercises). | unit | |
+
+---
+
 ## tests/unit/skills/test_fragment.py
 
 6 tests. Module under test: `chatbot.skills.fragment`
@@ -951,6 +998,7 @@ journey against an approved target repo, D12). PASSED live at build time.
 | Strategies -- Deep agent plan store | test_plan_store.py | 8 | Flat-JSON round-trip incl. steps/hash/version (block 4e), frozen dataclass, path-traversal rejection, corrupt-file error, pre-4e forward-compat load |
 | Tools -- SkillTool | test_skill_tool.py | 10 | On-demand user-skill listing + body fetch, fresh read per call (Decision E), schema optional name, type validation |
 | Tools -- JiraStub | test_jira_stub.py | 4 | Canned read tool, schema requires jql, stable issue shape |
+| Tools -- JiraSource | test_jira_source.py | 5 | Shared canned Jira data (Decision D14 "one source, two consumers"); agent-tool shape vs board shape; injected-source read |
 | Tools -- MCP client | test_mcp_client.py | 18 | Decision K.1 stdio/JSON-RPC client: handshake, auto-init, id-matching, notification-skip cap, StdioTransport robustness (timeout, oversized line, invalid JSON, dead server, kill-on-teardown) |
 | Tools -- GitHub read | test_github_read_tool.py | 7 | READ ExternalDataTool over get_file_contents; schema, validation, MCP-error mapping, describe_access |
 | Tools -- GitHub write | test_github_write_tool.py | 7 | WRITE ActionTool over create_issue; schema, validation, MCP-error mapping, describe_action (Decision K) |
@@ -965,8 +1013,9 @@ journey against an approved target repo, D12). PASSED live at build time.
 | Validation -- Paths | test_paths.py | 31 cases (3 defs) | Repo-relative path guard for GitHub push_files: safe paths accepted, absolute/traversal/backslash/control+format-char paths rejected with a reason, overlong path capped (flagship groundwork, PRD §13) |
 | E2E -- Spine | test_spine.py | 2 | Full pipeline acceptance, WS1 boundary invariant, Phase 2 llm_call + cost + skills; Phase 3 two-model cost breakdown |
 | E2E -- React Journey | test_react_journey.py | 1 | Full react acceptance: classifier routes, loop runs tool, trace complete, D10 user_skills empty, D6 two-model cost, actions_taken == [] |
+| Web -- Jira board | test_jira_board.py | 6 | Read-only `GET /api/jira/board`: status-column grouping, fixed column order, issue payload shape, empty columns present, no pipeline/LLM/trace involvement, default-source fallback |
 | Integration -- GitHub MCP | test_github_mcp_integration.py | 1 | Live, read-only smoke test against the real github-mcp-server (Decision K.1); skipped unless Docker + PAT present |
-| **Total catalogued below** | **42 files** | **405+ rows** | See the coverage note at the top of this document — the verified actual suite total (via `pytest --collect-only`) is 452 unit + 5 integration + 3 e2e = 460 tests (455 when unit+e2e are combined); the remaining gap is `test_trace.py`'s block-4a additions (58 actual tests, only 40 catalogued) and `tests/unit/tools/test_sandbox.py` (block 4c — no section in this file at all yet), not yet backfilled into this registry. |
+| **Total catalogued below** | **44 files** | **416+ rows** | See the coverage note at the top of this document — the verified actual suite total (via `pytest --collect-only`) is 468 unit + 5 integration + 4 e2e = 477 tests (472 when unit+e2e are combined); the remaining gap is `test_trace.py`'s block-4a additions (58 actual tests, only 40 catalogued), `tests/unit/tools/test_sandbox.py` (block 4c — no section in this file at all yet), and `tests/e2e/test_flagship_journey.py` (flagship gating e2e — no section yet), not yet backfilled into this registry. |
 
 ---
 

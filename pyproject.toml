@@ -11,6 +11,8 @@ dependencies = [
     "httpx>=0.27",              # tools/external_api.py
     "docker>=7.0",              # tools/sandbox.py — container management
     "python-dotenv>=1.0",       # flagship e2e/driver read the PAT from .env
+    "fastapi>=0.139.0",         # chatbot/web — the D14 web UI API
+    "uvicorn[standard]>=0.50.1",  # ASGI server for the web UI
 ]
 
 [tool.uv]
