@@ -21,7 +21,17 @@ from typing import Any
 
 from chatbot.core.state import ConversationState
 from chatbot.models.client import LLMToolResult, ToolUseBlock
-from chatbot.strategies.base import StrategyContext
+from chatbot.strategies.base import (
+    PROGRESS_DONE,
+    PROGRESS_PLAN_APPROVED,
+    PROGRESS_PLAN_PROPOSED,
+    PROGRESS_STEP_FINISHED,
+    PROGRESS_STEP_STARTED,
+    PROGRESS_SYNTHESISING,
+    ProgressEvent,
+    ProgressSink,
+    StrategyContext,
+)
 from chatbot.strategies.deep_agent.plan_store import PlanStore
 from chatbot.strategies.deep_agent.strategy import DeepAgentStrategy
 from chatbot.tools.interface import AccessMode
@@ -56,6 +66,7 @@ def _context(
     *,
     pending_plan_id: str | None = None,
     trace: TraceBuilder | None = None,
+    on_progress: ProgressSink | None = None,
 ) -> StrategyContext:
     user_turn = {"role": "user", "content": "build me a dashboard UI"}
     return StrategyContext(
@@ -66,6 +77,7 @@ def _context(
         user_id="u-1",
         trace=trace or make_trace_builder(),
         pending_plan_id=pending_plan_id,
+        on_progress=on_progress,
     )
 
 
@@ -286,6 +298,64 @@ def test_continuation_approves_executes_and_synthesises(tmp_path: Path) -> None:
     assert len(action_checks) == 1
     assert action_checks[0].result == "not_applicable"
     assert action_checks[0].halted is False
+
+
+def test_turn_one_emits_a_plan_proposed_progress_event(tmp_path: Path) -> None:
+    plans_dir = tmp_path / "plans"
+    events: list[ProgressEvent] = []
+    strategy = build_deep_agent_strategy(plans_dir, FakeLLMClient(text=_ONE_STEP))
+
+    strategy.execute(_context(on_progress=events.append))
+
+    assert [e.kind for e in events] == [PROGRESS_PLAN_PROPOSED]
+    assert events[0].detail  # carries the plan summary
+
+
+def test_continuation_emits_the_full_milestone_sequence(tmp_path: Path) -> None:
+    plans_dir = tmp_path / "plans"
+    _, plan_id, _ = _propose(plans_dir, _TWO_STEPS)
+    events: list[ProgressEvent] = []
+    client = FakeLLMClient(
+        tool_turns=[_text_turn("facts found"), _text_turn("UI written")]
+    )
+    strategy = _resume_strategy(plans_dir, client)
+
+    strategy.execute(
+        _context(pending_plan_id=plan_id, on_progress=events.append)
+    )
+
+    assert [e.kind for e in events] == [
+        PROGRESS_PLAN_APPROVED,
+        PROGRESS_STEP_STARTED,
+        PROGRESS_STEP_FINISHED,
+        PROGRESS_STEP_STARTED,
+        PROGRESS_STEP_FINISHED,
+        PROGRESS_SYNTHESISING,
+        PROGRESS_DONE,
+    ]
+    # the step events carry which specialist ran which plan step
+    started = [e for e in events if e.kind == PROGRESS_STEP_STARTED]
+    assert [(e.step_id, e.agent) for e in started] == [(1, "researcher"), (2, "writer")]
+    assert events[-1].detail == "complete"
+
+
+def test_a_raising_progress_callback_never_breaks_the_run(tmp_path: Path) -> None:
+    plans_dir = tmp_path / "plans"
+    _, plan_id, _ = _propose(plans_dir, _TWO_STEPS)
+    client = FakeLLMClient(
+        tool_turns=[_text_turn("facts found"), _text_turn("UI written")]
+    )
+    strategy = _resume_strategy(plans_dir, client)
+
+    def _boom(_event: ProgressEvent) -> None:
+        raise RuntimeError("sink exploded")
+
+    # the run must complete normally despite every milestone callback raising.
+    result = strategy.execute(
+        _context(pending_plan_id=plan_id, on_progress=_boom)
+    )
+    assert result.response == CANNED_ANSWER
+    assert result.next_state is ConversationState.IDLE
 
 
 def test_dependent_step_receives_the_result_of_its_dependency(

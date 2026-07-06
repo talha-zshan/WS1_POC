@@ -35,6 +35,13 @@ from typing import Any, Final, Literal
 
 from chatbot.models.client import LLMClient, LLMToolResult, ToolUseBlock
 from chatbot.models.pricing import Pricing
+from chatbot.strategies.base import (
+    PROGRESS_THINKING,
+    PROGRESS_TOOL_CALL,
+    ProgressEvent,
+    ProgressSink,
+    emit_progress,
+)
 from chatbot.tools.interface import (
     AccessMode,
     ActionTool,
@@ -130,8 +137,15 @@ def run_react_loop(
     agent: str,
     step_limit: int,
     step_id: int | None = None,
+    on_progress: ProgressSink | None = None,
 ) -> LoopResult:
-    """Run the reason/act/observe loop and return a :class:`LoopResult`."""
+    """Run the reason/act/observe loop and return a :class:`LoopResult`.
+
+    ``on_progress`` (D14-c) is an optional fire-and-forget sink for live UI
+    milestones — a ``thinking`` event per reasoning step and a ``tool_call``
+    event per tool. Defaulted None (CLI/tests/specialist runs unchanged); the
+    top-level react strategy passes the request's sink through.
+    """
     tool_by_name = {tool.name: tool for tool in tools}
     tools_payload = [
         {
@@ -162,6 +176,7 @@ def run_react_loop(
     # must use the same 0-indexed convention so the field reads consistently
     # across react and deep-agent traces.
     for iteration in range(step_limit):
+        emit_progress(on_progress, ProgressEvent(kind=PROGRESS_THINKING))
         result = llm.complete_with_tools(
             model=model_id,
             messages=working,
@@ -212,6 +227,10 @@ def run_react_loop(
         working.append({"role": "assistant", "content": _assistant_content(result)})
         tool_results: list[dict[str, Any]] = []
         for tool_use in result.tool_uses:
+            emit_progress(
+                on_progress,
+                ProgressEvent(kind=PROGRESS_TOOL_CALL, detail=tool_use.name),
+            )
             dispatched = _dispatch_tool(
                 tool=tool_by_name.get(tool_use.name),
                 tool_use=tool_use,

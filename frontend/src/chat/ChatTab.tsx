@@ -1,12 +1,14 @@
-import { useState } from "react";
-import { sendChat, type PlanView } from "../api";
+import { useEffect, useState } from "react";
+import { streamChat, type PlanView, type ProgressFrame } from "../api";
 import { Message, type ChatMessage } from "./Message";
 import { PlanCard } from "./PlanCard";
+import { ProgressStream } from "./ProgressStream";
 
 interface Thread {
   id: string;
   messages: ChatMessage[];
   pendingPlan: PlanView | null;
+  progress: ProgressFrame[];
   error: string | null;
 }
 
@@ -15,17 +17,33 @@ function newThread(): Thread {
     id: `chat-${Date.now()}`,
     messages: [],
     pendingPlan: null,
+    progress: [],
     error: null,
   };
 }
 
-export function ChatTab() {
+export function ChatTab({
+  handoff,
+  onHandoffConsumed,
+}: {
+  handoff?: string | null;
+  onHandoffConsumed?: () => void;
+}) {
   const [threads, setThreads] = useState<Thread[]>(() => [newThread()]);
   const [activeId, setActiveId] = useState<string>(() => threads[0].id);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
 
   const active = threads.find((thread) => thread.id === activeId) ?? threads[0];
+
+  // A "Discuss in chat" handoff from the board prefills the composer (thin
+  // reference — key/title/url); the user states intent and sends.
+  useEffect(() => {
+    if (handoff) {
+      setInput(handoff);
+      onHandoffConsumed?.();
+    }
+  }, [handoff, onHandoffConsumed]);
 
   function patchActive(patch: (thread: Thread) => Thread): void {
     setThreads((current) =>
@@ -41,12 +59,19 @@ export function ChatTab() {
       ...thread,
       error: null,
       pendingPlan: null,
+      progress: [],
       messages: [...thread.messages, { role: "user", content: text }],
     }));
     try {
-      const reply = await sendChat(activeId, text);
+      const reply = await streamChat(activeId, text, (frame) =>
+        patchActive((thread) => ({
+          ...thread,
+          progress: [...thread.progress, frame],
+        })),
+      );
       patchActive((thread) => ({
         ...thread,
+        progress: [],
         pendingPlan: reply.awaiting_approval ? reply.plan : null,
         messages: [
           ...thread.messages,
@@ -54,7 +79,7 @@ export function ChatTab() {
         ],
       }));
     } catch (error: unknown) {
-      patchActive((thread) => ({ ...thread, error: String(error) }));
+      patchActive((thread) => ({ ...thread, progress: [], error: String(error) }));
     } finally {
       setBusy(false);
     }
@@ -108,6 +133,7 @@ export function ChatTab() {
           {active.messages.map((message, index) => (
             <Message key={index} message={message} />
           ))}
+          <ProgressStream frames={active.progress} />
           {active.pendingPlan && (
             <PlanCard
               plan={active.pendingPlan}

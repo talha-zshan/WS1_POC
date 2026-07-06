@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { fetchBoard, type Board } from "../api";
+import { fetchBoard, type Board, type BoardIssue } from "../api";
 import { BoardColumn } from "./BoardColumn";
 
 type LoadState =
@@ -7,7 +7,11 @@ type LoadState =
   | { status: "error"; message: string }
   | { status: "ready"; board: Board };
 
-export function BoardTab() {
+export function BoardTab({
+  onDiscuss,
+}: {
+  onDiscuss: (issue: BoardIssue) => void;
+}) {
   const [state, setState] = useState<LoadState>({ status: "loading" });
 
   useEffect(() => {
@@ -37,7 +41,7 @@ export function BoardTab() {
   return (
     <div className="flex gap-4 overflow-x-auto p-6">
       {state.board.columns.map((column) => (
-        <BoardColumn key={column.status} column={column} />
+        <BoardColumn key={column.status} column={column} onDiscuss={onDiscuss} />
       ))}
     </div>
   );

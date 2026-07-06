@@ -19,7 +19,13 @@ from chatbot.models.client import LLMClient
 from chatbot.models.pricing import Pricing
 from chatbot.models.resolver import ModelResolver
 from chatbot.skills.registry import SkillRegistry
-from chatbot.strategies.base import StrategyContext, StrategyResult
+from chatbot.strategies.base import (
+    PROGRESS_THINKING,
+    ProgressEvent,
+    StrategyContext,
+    StrategyResult,
+    emit_progress,
+)
 from chatbot.tracing.formatting import summarise
 from chatbot.tracing.hashing import hash_text
 from chatbot.tracing.schema import Tokens
@@ -53,6 +59,10 @@ class FastStrategy:
             self.name, context.user_id
         )
         context.trace.set_skills_resolved(skills_resolved)
+
+        # One reasoning milestone so a streaming UI shows activity even on the
+        # single-call fast path (D14-c); fire-and-forget, no-op without a sink.
+        emit_progress(context.on_progress, ProgressEvent(kind=PROGRESS_THINKING))
 
         # An empty composition (no skills at all) is sent as no system prompt,
         # not an empty string — the recorded hash is still hash_text("") via the

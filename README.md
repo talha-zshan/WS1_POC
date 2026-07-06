@@ -21,15 +21,18 @@ full picture.
 Phase 4 (deep agent core) -- in progress; blocks 4a-4e built (plan → confirm →
 delegate → synthesise, with a gated external-write path). Flagship groundwork
 (code guards + the three GitHub write tools + live pipeline wiring) is also
-built, and the gating e2e has passed live against a real repo. The D14 web UI
-is underway: D14-a (a read-only Jira board tab, `chatbot/web/` + `frontend/`)
-is built; the chat tab, the showcase run, and the full D4 invariant sweep
-remain. See [Phase plan](docs/PHASE_PLAN.md).
+built, and the gating e2e has passed live against a real repo. The whole D14
+web UI is now built too -- a read-only Jira board tab, a chat tab with the
+plan-card/approve moment, and live progress streamed over SSE (plus the
+"discuss in chat" ticket handoff) -- in `chatbot/web/` + `frontend/`. The
+showcase run and the full D4 invariant sweep remain. See
+[Phase plan](docs/PHASE_PLAN.md).
 
-## Run the demos locally
+## Setup
 
-**Prerequisites:** Python >= 3.12, [uv](https://docs.astral.sh/uv/), and
-(for Phase 2 demos that make real Claude calls) an Anthropic API key.
+**Prerequisites:** Python >= 3.12, [uv](https://docs.astral.sh/uv/), and an
+Anthropic API key (needed for any demo/test that makes a real Claude call --
+the CLI spine demo and the offline test suite do not).
 
 ```bash
 git clone https://github.com/talha-zshan/WS1_POC.git
@@ -38,7 +41,55 @@ uv sync                       # creates venv, installs deps from pyproject.toml
 cp .env.example .env          # then set ANTHROPIC_API_KEY in .env
 ```
 
-Run a demo with `uv run`:
+Two more prerequisites are only needed for specific paths, not for the core
+chatbot or the web UI:
+
+- **Docker**, for the deep agent's sandbox (`chatbot/tools/sandbox.py`) and
+  the writer specialist's self-verification step. Build the sandbox image
+  once:
+  ```bash
+  docker build -t ws1-sandbox:latest sandbox/
+  ```
+- A **GitHub personal access token**, for the live flagship journey and the
+  GitHub MCP integration tests (real repo reads/writes). Set
+  `GITHUB_PERSONAL_ACCESS_TOKEN` in `.env`; unit tests and the CLI/web UI
+  never need it (`build_pipeline`'s `live_external_tools` switch defaults to
+  off).
+
+### Frontend setup
+
+The web UI's frontend (`frontend/`) is a separate Node project. Install
+Node >= 20 (v24 recommended) via [nvm](https://github.com/nvm-sh/nvm), then:
+
+```bash
+cd frontend && npm install
+```
+
+## Run the web UI
+
+Build the frontend once, then serve everything from the FastAPI backend:
+
+```bash
+cd frontend && npm run build     # produces frontend/dist
+cd ..
+uv run python demos/serve.py     # serves the API + the built SPA at http://127.0.0.1:8000
+```
+
+For live frontend development (hot reload), run the backend and the Vite
+dev server in two terminals instead:
+
+```bash
+# terminal 1 -- backend only
+uv run python demos/serve.py     # (or: uv run uvicorn chatbot.web.server:app --reload)
+
+# terminal 2 -- frontend with hot reload, proxies /api to the backend
+cd frontend && npm run dev
+```
+
+No API key is required to browse the Jira board tab (canned data); the chat
+tab needs `ANTHROPIC_API_KEY` set for the pipeline to answer.
+
+## Run the CLI demos
 
 ```bash
 # Phase 1 spine -- no API key needed
@@ -58,7 +109,8 @@ uv run python demos/show_traces.py <conversation-id>
 - The `data/` directory (conversations, plans, traces) is created automatically
   on first run and is gitignored.
 - `run_spine.py` and `show_traces.py` need no API key; `run_fast.py` and
-  `chat.py` do.
+  `chat.py` do; `run_flagship.py` needs both the API key and Docker + a GitHub
+  PAT (it opens a real PR).
 - See [demos/README.md](demos/README.md) for the full demo list and options.
 
 ## Tests
@@ -69,8 +121,26 @@ uv run pytest tests/unit                # just unit tests
 uv run pytest tests/unit/strategies/test_fast.py   # single file
 ```
 
-The suite is fully offline -- the LLM client is faked via `tests/helpers.py`.
-Coverage prints automatically (configured in `pyproject.toml`).
+The suite is fully offline -- the LLM client is faked via `tests/helpers.py`,
+and the handful of tests marked `integration` (real Docker / a real GitHub
+MCP server) auto-skip when Docker or a GitHub PAT isn't available, so a plain
+`pytest` run needs neither. Coverage prints automatically (configured in
+`pyproject.toml`).
 
 Test layout: `tests/unit/`, `tests/integration/`, `tests/e2e/`.
 See [tests/tests_registry.md](tests/tests_registry.md) for the full per-test list.
+
+Frontend tests (Vitest):
+
+```bash
+cd frontend && npm run test
+```
+
+## Lint & type-check
+
+```bash
+uv run ruff check .        # Python lint
+uv run mypy chatbot        # Python type-check (strict; `mypy .` errors on the
+                           # config/ + demos/ top-level module-name collision)
+cd frontend && npm run typecheck && npm run lint   # frontend
+```

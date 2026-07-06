@@ -16,21 +16,18 @@ STATUS:         IN_PROGRESS (blocks 4a + 4-seam + 4-loop + 4c + 4b + 4d + 4e
                 BUILT + reviewed + green; gating e2e (D12) PASSED live,
                 twice; 460 unit+e2e tests + 5 integration tests + the live
                 flagship e2e, 95% coverage)
-WORKING ON:     block flagship — gating e2e (D12) DONE; D14-a (read-only
-                Jira board tab) DONE and D14-b (chat tab + plan-card/approve)
-                DONE, both built by the MAIN SESSION under normal TDD; now
-                D14-c (live progress via SSE + the "discuss in chat"
-                ticket handoff), per the REVISED sequencing agreed
-                2026-07-05 (PHASE_PLAN.md decision log)
-NEXT STEP:      the gating e2e, D14-a, and D14-b are DONE — see NOTE below.
-                Remaining: (1) D14-c -- live progress via SSE (the
-                on_progress callback) + the "discuss in chat" thin-reference
-                ticket handoff, built by the MAIN SESSION under normal TDD
-                -- not the deep agent. (2) then the showcase run: the deep
-                agent implements a small ticket picked from the UI's Jira
-                board tab (thin-reference handoff -> plan -> human approves
-                on the plan card -> execute -> PR on a new branch),
-                validating the Jira-ticket-to-PR flow end to end. (3) full
+WORKING ON:     block flagship — gating e2e (D12) DONE; the whole D14 web UI
+                is now DONE (D14-a read-only Jira board tab, D14-b chat tab +
+                plan-card/approve, D14-c live progress via SSE + the
+                "discuss in chat" ticket handoff), all built by the MAIN
+                SESSION under normal TDD, per the REVISED sequencing agreed
+                2026-07-05 (PHASE_PLAN.md decision log); now the showcase run
+NEXT STEP:      the gating e2e and the whole D14 web UI (D14-a/b/c) are
+                DONE — see NOTE below. Remaining: (1) the showcase run: the
+                deep agent implements a small ticket picked from the UI's
+                Jira board tab (thin-reference handoff -> plan -> human
+                approves on the plan card -> execute -> PR on a new branch),
+                validating the Jira-ticket-to-PR flow end to end. (2) full
                 D4 invariant sweep + security-reviewer -> human confirms
                 before phase close
 BLOCKED ON:     nothing

@@ -28,7 +28,7 @@ from chatbot.core.conversation_agent import ConversationAgent
 from chatbot.core.dispatcher import Dispatcher
 from chatbot.core.router import RouteDecision, Router
 from chatbot.core.state import ConversationState
-from chatbot.strategies.base import StrategyContext
+from chatbot.strategies.base import ProgressSink, StrategyContext
 from chatbot.tracing.formatting import summarise
 from chatbot.tracing.hashing import hash_text
 from chatbot.tracing.schema import (
@@ -104,6 +104,7 @@ class Pipeline:
         principal: Principal,
         attachments: Sequence[Mapping[str, Any]] = (),
         channel: str = "api",
+        on_progress: ProgressSink | None = None,
     ) -> PipelineResult:
         conversation = self._agent.load(conversation_id)
         builder = TraceBuilder.start(
@@ -119,7 +120,9 @@ class Pipeline:
 
         response = _ERROR_RESPONSE
         try:
-            response = self._run(builder, conversation, message, attachments, principal)
+            response = self._run(
+                builder, conversation, message, attachments, principal, on_progress
+            )
         except Exception as exc:  # top-level handler: a trace is still written
             response = _ERROR_RESPONSE
             builder.set_outcome(
@@ -151,6 +154,7 @@ class Pipeline:
         message: str,
         attachments: Sequence[Mapping[str, Any]],
         principal: Principal,
+        on_progress: ProgressSink | None = None,
     ) -> str:
         from chatbot.validation.input import validate_input
         from chatbot.validation.route import validate_route
@@ -244,6 +248,7 @@ class Pipeline:
             # carry the conversation's pending plan so a continuation turn resumes
             # it; None for a fresh request (begin_strategy does not touch it).
             pending_plan_id=conversation.pending_plan_id,
+            on_progress=on_progress,
         )
         result = self._dispatcher.dispatch(strategy_name, context)
 

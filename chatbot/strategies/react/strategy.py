@@ -80,6 +80,7 @@ class ReactStrategy:
             builder=context.trace,
             agent=_AGENT,
             step_limit=self._step_limit,
+            on_progress=context.on_progress,
         )
         # A non-"completed" outcome (step cap, capacity, incomplete) is invisible
         # to the user beyond the canned message; surface it for operators.

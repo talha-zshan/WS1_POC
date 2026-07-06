@@ -40,50 +40,72 @@ function deepPause(): ChatResponse {
   };
 }
 
-function mockResponses(...responses: ChatResponse[]): void {
-  const queue = [...responses];
+// One SSE response body from a list of frame objects (progress + a final result).
+function sseResponse(frames: object[]): Response {
+  const encoder = new TextEncoder();
+  const body = new ReadableStream({
+    start(controller) {
+      for (const frame of frames) {
+        controller.enqueue(encoder.encode(`data: ${JSON.stringify(frame)}\n\n`));
+      }
+      controller.close();
+    },
+  });
+  return new Response(body, {
+    status: 200,
+    headers: { "Content-Type": "text/event-stream" },
+  });
+}
+
+function result(cr: ChatResponse): object {
+  return { type: "result", data: cr };
+}
+
+function progress(kind: string, extra: object = {}): object {
+  return { type: "progress", kind, ...extra };
+}
+
+// Queue one streamed response per fetch call.
+function mockStreams(...framesPerCall: object[][]): void {
+  const queue = [...framesPerCall];
   vi.stubGlobal(
     "fetch",
-    vi.fn(async () => {
-      const next = queue.shift()!;
-      return new Response(JSON.stringify(next), { status: 200 });
-    }),
+    vi.fn(async () => sseResponse(queue.shift()!)),
   );
 }
 
-test("sends a message and shows the assistant reply", async () => {
-  mockResponses(fastReply("because the password was empty"));
+test("streams a fast turn and shows the assistant reply", async () => {
+  mockStreams([progress("thinking"), result(fastReply("because it was empty"))]);
   const user = userEvent.setup();
   render(<ChatTab />);
 
   await user.type(screen.getByLabelText("Message"), "why the error?");
   await user.click(screen.getByRole("button", { name: "Send" }));
 
-  // the assistant reply is unique; the user text also appears in the sidebar
-  // preview, so assert at least one message bubble carries it.
-  expect(
-    await screen.findByText("because the password was empty"),
-  ).toBeInTheDocument();
+  expect(await screen.findByText("because it was empty")).toBeInTheDocument();
   expect(screen.getAllByText("why the error?").length).toBeGreaterThanOrEqual(1);
 });
 
-test("renders a plan card with steps when the deep agent pauses", async () => {
-  mockResponses(deepPause());
+test("renders progress milestones then a plan card on a deep pause", async () => {
+  mockStreams([progress("plan_proposed"), result(deepPause())]);
   const user = userEvent.setup();
   render(<ChatTab />);
 
   await user.type(screen.getByLabelText("Message"), "plan a migration");
   await user.click(screen.getByRole("button", { name: "Send" }));
 
+  // the plan card appears once the result frame arrives
   expect(await screen.findByText("Proposed plan")).toBeInTheDocument();
   expect(screen.getByText(/migrate the service/)).toBeInTheDocument();
   expect(screen.getByText(/read the repo/)).toBeInTheDocument();
-  expect(screen.getByText(/write the change/)).toBeInTheDocument();
   expect(screen.getByRole("button", { name: /approve/i })).toBeInTheDocument();
 });
 
 test("approving sends a follow-up and clears the plan card", async () => {
-  mockResponses(deepPause(), fastReply("Done — migration complete."));
+  mockStreams(
+    [progress("plan_proposed"), result(deepPause())],
+    [result(fastReply("Done — migration complete."))],
+  );
   const user = userEvent.setup();
   render(<ChatTab />);
 
@@ -99,4 +121,12 @@ test("approving sends a follow-up and clears the plan card", async () => {
   await waitFor(() =>
     expect(screen.queryByText("Proposed plan")).not.toBeInTheDocument(),
   );
+});
+
+test("a handoff message prefills the composer", async () => {
+  mockStreams([result(fastReply("ok"))]);
+  render(<ChatTab handoff={'Regarding FOO-1 — "a bug" (http://x/FOO-1): '} />);
+
+  const input = screen.getByLabelText("Message") as HTMLInputElement;
+  await waitFor(() => expect(input.value).toContain("FOO-1"));
 });

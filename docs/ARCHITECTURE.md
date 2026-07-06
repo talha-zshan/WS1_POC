@@ -8,14 +8,15 @@
 > (decisions + reasoning). `TRACE_SCHEMA.md` defines the audit record. This
 > document explains the *built system* and is kept current as code lands.
 >
-> **Status:** Current through Phase 4 block D14-b (chat tab + plan-card/approve).
-> Built so far beyond flagship-groundwork: the gating e2e (a live two-turn
-> journey — plan, approve, create_branch → push_files → create_pull_request —
-> passed against a real GitHub repo, D12) and the D14 web UI's first two
-> sub-blocks (D14-a read-only Jira board, D14-b chat tab). D14-c (SSE live
-> progress + the "discuss in chat" thin-reference ticket handoff), the showcase
-> run, and the D4 invariant sweep are not built yet. Update when a component
-> differs from what is described, or when a pending section can be filled in.
+> **Status:** Current through Phase 4 block D14-c (live progress via SSE +
+> the "discuss in chat" thin-reference ticket handoff). Built so far beyond
+> flagship-groundwork: the gating e2e (a live two-turn journey — plan, approve,
+> create_branch → push_files → create_pull_request — passed against a real
+> GitHub repo, D12) and the whole D14 web UI (D14-a read-only Jira board,
+> D14-b chat tab + plan-card/approve, D14-c SSE progress + ticket handoff). The
+> showcase run and the D4 invariant sweep are not built yet. Update when a
+> component differs from what is described, or when a pending section can be
+> filled in.
 
 ---
 
@@ -123,8 +124,8 @@ chatbot/mcp/         MCP adapter + per-integration modules (read-only)
 chatbot/validation/  input, route, tool-schema, plan, paths, action checkpoints
 chatbot/models/      the three-level model resolver
 chatbot/tracing/     trace dataclasses, builder, store (+ blobs)
-chatbot/web/         FastAPI app (D14) — read-only Jira board + chat tab now;
-                     SSE progress to come (§10)
+chatbot/web/         FastAPI app (D14) — read-only Jira board, chat tab, and
+                     SSE live-progress streaming (§10)
 frontend/            React + TypeScript + Vite UI over chatbot/web/ (D14)
 data/                conversations/, plans/, traces/ — runtime state
 config/              settings + models.yaml
@@ -447,9 +448,34 @@ board + chat routers, serves the built `frontend/` single-page app at `/` when
 present) so unit tests can build an app without touching config or the
 filesystem; `web/server.py` is the separate production entrypoint
 (`chatbot.web.server:app`) that imports real settings, calls `build_pipeline`,
-and constructs the real `ChatService` for `uvicorn` to serve. SSE live-progress
-streaming and the "discuss in chat" thin-reference ticket handoff are not built
-yet — see PHASE_PLAN.md's Phase 4 status for what remains.
+and constructs the real `ChatService` for `uvicorn` to serve.
+
+**Live progress (D14-c)** — `strategies/base.py`'s `ProgressEvent` +
+`ProgressSink` + `emit_progress` are a strategy-agnostic, fire-and-forget
+callback seam: `StrategyContext.on_progress` defaults to `None` so every
+existing caller (CLI, tests) is unaffected, and `emit_progress` swallows any
+callback error so a misbehaving sink can never break or block a turn. The deep
+agent emits at the same milestones it already records into the trace (plan
+proposed/approved, step started/finished, synthesising, done) — the event
+vocabulary mirrors the trace's, it is not a second schema. The react loop and
+the fast strategy also emit (`thinking` per reasoning step, `tool_call` per
+tool for react; one `thinking` for fast) so no strategy path leaves the UI
+blank; deep-agent specialists do not pass `on_progress` into their own
+react-loop runs, so a specialist's sub-loop never double-emits against the
+lead's own step-level milestones. `web/progress.py`'s `event_to_dict` +
+`sse_frame` turn one event into a JSON SSE `data:` frame. `web/chat.py`'s
+`ChatService.stream()` bridges the two worlds: `pipeline.process` is
+synchronous and blocking, so the turn runs in a daemon worker thread whose
+`on_progress` sink pushes events onto a queue; the generator drains that queue
+and yields SSE progress frames followed by one final `result` frame (the same
+shape `POST /api/chat` returns). `POST /api/chat/stream` shares the chat
+route's conversation-id boundary validation. The board's "discuss in chat"
+handoff composes a thin reference (issue key/title/url — not an attachment,
+not the full ticket body, per Decision D14) into the chat composer and
+switches tabs, with both tabs kept mounted so the handoff doesn't lose chat
+state. See PHASE_PLAN.md's decision log for an accepted POC-scope residual
+risk on the streaming path (no cancellation on client disconnect, no
+concurrency cap).
 
 ---
 

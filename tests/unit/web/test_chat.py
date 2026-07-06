@@ -7,6 +7,7 @@ with DEFAULT_PLAN_JSON and executes the researcher + synthesis on canned text).
 """
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from pathlib import Path
 
@@ -106,6 +107,64 @@ def test_overlong_conversation_id_is_rejected(make_pipeline: MakePipeline) -> No
     client = _client(make_pipeline, route="fast")
     response = client.post(
         "/api/chat", json={"conversation_id": "a" * 200, "message": "hi"}
+    )
+    assert response.status_code == 422
+
+
+def _stream_frames(
+    client: TestClient, conversation_id: str, message: str
+) -> list[dict]:
+    """POST to the SSE stream and collect the parsed `data:` frames."""
+    frames: list[dict] = []
+    with client.stream(
+        "POST",
+        "/api/chat/stream",
+        json={"conversation_id": conversation_id, "message": message},
+    ) as response:
+        assert response.status_code == 200, response.read()
+        assert "text/event-stream" in response.headers["content-type"]
+        for line in response.iter_lines():
+            if line.startswith("data: "):
+                frames.append(json.loads(line[len("data: ") :]))
+    return frames
+
+
+def test_stream_of_a_fast_turn_shows_activity_then_a_result(
+    make_pipeline: MakePipeline,
+) -> None:
+    client = _client(make_pipeline, route="fast")
+    frames = _stream_frames(client, "c-1", "why the error?")
+    # even the single-call fast path emits a 'thinking' milestone so the UI
+    # isn't blank, then the final result frame
+    assert frames[0] == {"type": "progress", "kind": "thinking"}
+    assert frames[-1]["type"] == "result"
+    assert frames[-1]["data"]["state"] == "idle"
+    assert frames[-1]["data"]["plan"] is None
+
+
+def test_stream_of_a_deep_turn_emits_progress_then_result(
+    make_pipeline: MakePipeline,
+) -> None:
+    client = _client(make_pipeline, route="deep")
+    frames = _stream_frames(client, "c-1", "plan a migration")
+    types = [f["type"] for f in frames]
+    # the deep propose turn streams a plan_proposed milestone, then the result
+    assert "progress" in types
+    assert types[-1] == "result"
+    progress = [f for f in frames if f["type"] == "progress"]
+    assert progress[0]["kind"] == "plan_proposed"
+    result = frames[-1]["data"]
+    assert result["awaiting_approval"] is True
+    assert result["plan"]["steps"]
+
+
+def test_stream_rejects_an_unsafe_conversation_id(
+    make_pipeline: MakePipeline,
+) -> None:
+    client = _client(make_pipeline, route="fast")
+    response = client.post(
+        "/api/chat/stream",
+        json={"conversation_id": "../../etc/passwd", "message": "hi"},
     )
     assert response.status_code == 422
 

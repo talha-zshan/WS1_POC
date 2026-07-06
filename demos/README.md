@@ -20,7 +20,7 @@ automated test suite (that lives in `tests/`). They write real output under
 | `run_fast.py` | Sends one message through the real fast path (one LLM call) and prints the response, trace id, and on-disk paths. | 2 | Yes |
 | `chat.py` | Interactive terminal chatbot REPL over the real pipeline. Multi-turn with multiple independent conversations: switch between them via slash commands (`/new`, `/switch <number|id>`, `/list`). `/list` shows a numbered list with turn count and a preview (`*` marks the active one); `/switch` accepts the number from that list or a conversation id. Each conversation's history is persisted and threaded into each LLM call. Prints a per-turn audit footer (trace id, route, model, tokens, cost). | 2 | Yes |
 | `show_traces.py` | Scans `data/traces/` for a conversation and prints a per-turn audit summary (routing, validation, llm_call with model+source+tokens+latency, cost+pricing version, skills, outcome, the WS1 invariant `actions_taken==[]`, integrity hash) plus total cost. `--full N` dumps the complete JSON trace for turn N. | 2 | No (reads traces) |
-| `serve.py` | Runs the WS1 web UI (FastAPI): the read-only Jira board tab (`GET /api/jira/board`) is live now; the chat tab and SSE progress are coming in later D14 sub-blocks. Serves the built `frontend/` single-page app at `/` if present, otherwise just the API (pair with `npm run dev` in `frontend/` for live frontend development). | 4 (D14-a) | No (board is canned data) |
+| `serve.py` | Runs the WS1 web UI (FastAPI): the read-only Jira board tab (`GET /api/jira/board`), the chat tab (`POST /api/chat`) with the plan-card/approve moment, and live progress streamed over SSE (`POST /api/chat/stream`). Serves the built `frontend/` single-page app at `/` if present, otherwise just the API (pair with `npm run dev` in `frontend/` for live frontend development). | 4 (D14-a/b/c) | Only for the chat tab (Jira board is canned data) |
 
 ## Utilities
 
@@ -95,13 +95,14 @@ placeholder).
 .venv/bin/python demos/show_traces.py my-session --full 2
 ```
 
-### Phase 4 (D14-a) — web UI, Jira board tab (no API key needed)
+### Phase 4 (D14-a/b/c) — web UI: Jira board, chat tab, live progress
 
 ```bash
 .venv/bin/python demos/serve.py
 # serves on http://127.0.0.1:8000 — GET /api/jira/board returns the canned
-# board data now; visit the built frontend/dist SPA at "/" if you've run
-# `cd frontend && npm run build` first.
+# board data (no key needed); POST /api/chat and POST /api/chat/stream drive
+# the real pipeline (needs ANTHROPIC_API_KEY). Visit the built frontend/dist
+# SPA at "/" if you've run `cd frontend && npm run build` first.
 ```
 
 For live frontend development instead, run `serve.py` in one terminal and
@@ -115,5 +116,6 @@ For live frontend development instead, run `serve.py` in one terminal and
   environment or `.env` before running.
 - `show_traces.py` only reads trace files from `data/traces/`; no API key needed.
 - `serve.py`'s Jira board is canned sample data (`chatbot/tools/jira_source.py`)
-  — no API key or network access needed.
+  — no API key or network access needed; the chat tab drives the real
+  pipeline and needs `ANTHROPIC_API_KEY`.
 - Output under `data/` is runtime state and is gitignored; delete it freely.

@@ -15,8 +15,12 @@ message on a paused conversation resumes and approves the plan.
 from __future__ import annotations
 
 import logging
+import queue
+import threading
+from collections.abc import Iterator
 
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from chatbot.core.conversation import Conversation
@@ -24,8 +28,10 @@ from chatbot.core.conversation_store import ConversationStore
 from chatbot.core.pipeline import Pipeline
 from chatbot.core.state import ConversationState
 from chatbot.identifiers import validate_identifier
+from chatbot.strategies.base import ProgressEvent, ProgressSink
 from chatbot.strategies.deep_agent.plan_store import PlanStatus, PlanStore, StoredPlan
 from chatbot.tracing.schema import Principal
+from chatbot.web.progress import event_to_dict, sse_frame
 
 logger = logging.getLogger(__name__)
 
@@ -100,10 +106,22 @@ class ChatService:
         self._principal = principal
 
     def send(self, *, conversation_id: str, message: str) -> ChatResponse:
+        return self._run_turn(
+            conversation_id=conversation_id, message=message, on_progress=None
+        )
+
+    def _run_turn(
+        self,
+        *,
+        conversation_id: str,
+        message: str,
+        on_progress: ProgressSink | None,
+    ) -> ChatResponse:
         result = self._pipeline.process(
             conversation_id=conversation_id,
             message=message,
             principal=self._principal,
+            on_progress=on_progress,
         )
         # PipelineResult carries only response + trace_id; reload the conversation
         # to learn the state the strategy transitioned to and any pending plan.
@@ -142,21 +160,82 @@ class ChatService:
             logger.warning("could not load plan %s: %s", plan_id, exc)
             return None
 
+    def stream(self, *, conversation_id: str, message: str) -> Iterator[str]:
+        """Run one turn and stream its progress + final result as SSE frames.
+
+        ``pipeline.process`` is synchronous and blocking, so it runs in a worker
+        thread whose ``on_progress`` sink pushes milestones onto a queue; this
+        generator drains the queue, emitting a ``progress`` frame per milestone
+        and finally a ``result`` frame carrying the full ChatResponse. Fast/react
+        turns simply emit no progress and one immediate result.
+        """
+        events: queue.Queue[tuple[str, ProgressEvent | ChatResponse | None]] = (
+            queue.Queue()
+        )
+
+        def on_progress(event: ProgressEvent) -> None:
+            events.put(("progress", event))
+
+        def run() -> None:
+            try:
+                response = self._run_turn(
+                    conversation_id=conversation_id,
+                    message=message,
+                    on_progress=on_progress,
+                )
+                events.put(("result", response))
+            except Exception:  # pragma: no cover
+                # process() never raises; this also guards the conversation/plan
+                # reload and ChatResponse construction that follow it.
+                logger.exception("chat stream turn failed")
+                events.put(("error", None))
+            finally:
+                events.put(("end", None))
+
+        threading.Thread(target=run, daemon=True).start()
+
+        while True:
+            kind, payload = events.get()
+            if kind == "end":
+                return
+            if kind == "progress" and isinstance(payload, ProgressEvent):
+                yield sse_frame({"type": "progress", **event_to_dict(payload)})
+            elif kind == "result" and isinstance(payload, ChatResponse):
+                yield sse_frame({"type": "result", "data": payload.model_dump()})
+            elif kind == "error":
+                yield sse_frame({"type": "error", "detail": "internal error"})
+
 
 def build_router(service: ChatService) -> APIRouter:
     router = APIRouter()
 
     @router.post("/chat", response_model=ChatResponse)
     def post_chat(request: ChatRequest) -> ChatResponse:
-        # The conversation id becomes a filename in the stores; validate it at the
-        # boundary so a traversal value returns 422, not a 500 from deep in the
-        # pipeline (the store would raise before the trace try/except).
-        try:
-            validate_identifier(request.conversation_id, kind="conversation_id")
-        except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        _validate(request.conversation_id)
         return service.send(
             conversation_id=request.conversation_id, message=request.message
         )
 
+    @router.post("/chat/stream")
+    def post_chat_stream(request: ChatRequest) -> StreamingResponse:
+        # Same turn as POST /chat, streamed: milestones arrive as they happen,
+        # then a final result frame. Used by the UI for the slow deep path.
+        _validate(request.conversation_id)
+        return StreamingResponse(
+            service.stream(
+                conversation_id=request.conversation_id, message=request.message
+            ),
+            media_type="text/event-stream",
+        )
+
     return router
+
+
+def _validate(conversation_id: str) -> None:
+    # The conversation id becomes a filename in the stores; validate it at the
+    # boundary so a traversal value returns 422, not a 500 from deep in the
+    # pipeline (the store would raise before the trace try/except).
+    try:
+        validate_identifier(conversation_id, kind="conversation_id")
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc

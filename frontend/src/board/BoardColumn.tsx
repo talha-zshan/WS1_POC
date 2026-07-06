@@ -1,4 +1,4 @@
-import type { BoardColumn as Column } from "../api";
+import type { BoardIssue, BoardColumn as Column } from "../api";
 import { IssueCard } from "./IssueCard";
 
 // Accent bar color per known status; unknown statuses fall back to slate.
@@ -8,7 +8,13 @@ const STATUS_ACCENT: Record<string, string> = {
   Done: "bg-status-done",
 };
 
-export function BoardColumn({ column }: { column: Column }) {
+export function BoardColumn({
+  column,
+  onDiscuss,
+}: {
+  column: Column;
+  onDiscuss: (issue: BoardIssue) => void;
+}) {
   const accent = STATUS_ACCENT[column.status] ?? "bg-slate-400";
   return (
     <section className="flex w-72 shrink-0 flex-col rounded-xl bg-slate-100 p-3 dark:bg-slate-900/60">
@@ -25,7 +31,9 @@ export function BoardColumn({ column }: { column: Column }) {
         {column.issues.length === 0 ? (
           <p className="px-1 py-6 text-center text-xs text-slate-400">No issues</p>
         ) : (
-          column.issues.map((issue) => <IssueCard key={issue.key} issue={issue} />)
+          column.issues.map((issue) => (
+            <IssueCard key={issue.key} issue={issue} onDiscuss={onDiscuss} />
+          ))
         )}
       </div>
     </section>
