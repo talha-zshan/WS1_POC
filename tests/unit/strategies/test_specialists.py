@@ -9,8 +9,10 @@ delegation trail is correct by construction, never hand-assembled by the lead.
 
 Scoping is structural: the researcher and reviewer builders refuse any tool
 that is not READ-access (a specialist can never smuggle a write or an
-execution past the lead), and the writer has no tools at all — Decision K.1:
-``code_generator`` IS the writer's LLM output, parsed by ``extract_files``.
+execution past the lead), and the writer refuses any tool that is not
+EXECUTE-access — it may run its own code in the sandbox to verify and debug
+it (the K.1 revision), but its FINAL reply is still the deliverable, parsed
+by ``extract_files``.
 """
 from __future__ import annotations
 
@@ -275,14 +277,26 @@ def test_build_researcher_rejects_a_non_read_tool() -> None:
 # --- writer ------------------------------------------------------------------
 
 
-def test_build_writer_is_toolless_and_single_shot() -> None:
-    # Decision K.1: code_generator IS the writer's LLM output — the writer
-    # never gets tools, and one generation call is the whole loop.
+def test_build_writer_defaults_to_no_tools_with_a_real_loop() -> None:
+    # K.1 revision: the writer is a real loop (write -> run -> fix), no longer
+    # single-shot; its FINAL reply is still the deliverable (extract_files).
     specialist = build_writer()
     assert specialist.name == "writer"
     assert specialist.tools == ()
-    assert specialist.step_limit == 1
+    assert specialist.step_limit > 1
     assert "file=" in specialist.system_prompt  # instructs the output format
+    assert "sandbox" in specialist.system_prompt  # instructs self-verification
+
+
+def test_build_writer_is_execute_scoped() -> None:
+    # The writer may hold ONLY execute tools: the sandbox lets it verify and
+    # debug its own code, but a read or write tool in its set is a wiring bug.
+    tool = _ExecuteTool()
+    assert build_writer(tools=[tool]).tools == (tool,)
+    with pytest.raises(ValueError, match="writer.*lookup"):
+        build_writer(tools=[_ReadTool()])
+    with pytest.raises(ValueError, match="writer.*create_issue"):
+        build_writer(tools=[_WriteTool()])
 
 
 def test_extract_files_parses_file_fenced_blocks() -> None:
@@ -323,6 +337,16 @@ def test_extract_files_last_block_wins_for_a_repeated_path() -> None:
 
 
 # --- reviewer ------------------------------------------------------------------
+
+
+def test_reviewer_prompt_pins_the_rubric_to_the_task() -> None:
+    # A live flagship run failed on an INVENTED requirement: the reviewer
+    # 404-checked the repo for a file a LATER plan step would publish and
+    # blocked on its absence. The rubric is the task's stated criteria, and
+    # not-yet-published is never a finding.
+    prompt = build_reviewer().system_prompt
+    assert "Do not add requirements" in prompt
+    assert "not yet" in prompt  # mid-plan work is unpublished by design
 
 
 def test_build_reviewer_is_read_scoped_and_defaults_to_no_tools() -> None:

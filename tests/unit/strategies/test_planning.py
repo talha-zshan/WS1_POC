@@ -98,6 +98,19 @@ def test_plan_hash_is_stable_and_content_sensitive() -> None:
     assert plan_hash_for("Build and review a dashboard", tampered) != first
 
 
+def test_planning_prompt_advertises_the_writers_sandbox() -> None:
+    # K.1 revision: the planner must know the writer verifies runnable code in
+    # the sandbox itself — otherwise it plans "run it" steps onto agents that
+    # cannot execute (the exact misplan the first live flagship run hit).
+    from chatbot.strategies.deep_agent.planning import PLANNING_SYSTEM_PROMPT
+
+    start = PLANNING_SYSTEM_PROMPT.index('- "writer"')
+    end = PLANNING_SYSTEM_PROMPT.index('- "reviewer"')
+    writer_entry = PLANNING_SYSTEM_PROMPT[start:end]
+    assert "sandbox" in writer_entry
+    assert "no other agent can execute" in writer_entry
+
+
 def test_present_plan_lists_steps_and_asks_for_confirmation() -> None:
     plan = parse_plan_text(_VALID)
     text = present_plan(plan.summary, plan.steps)

@@ -13,9 +13,10 @@ things make the delegation trail trustworthy:
   don't exist (correct by construction; ``validate_cross_refs`` stays clean).
 
 Scoping is structural, not prompt-level: a specialist's tools are fixed at
-construction, and :func:`require_read_only` lets a builder refuse any tool
-whose ``access_mode`` is not READ — a researcher physically cannot write or
-execute, whatever its model asks for.
+construction, and the :func:`require_read_only` / :func:`require_execute_only`
+guards let a builder refuse any tool outside its scope — a researcher
+physically cannot write or execute, and a writer physically cannot read
+external systems or write to them, whatever their models ask for.
 """
 from __future__ import annotations
 
@@ -77,10 +78,29 @@ def require_read_only(name: str, tools: Sequence[Tool]) -> tuple[Tool, ...]:
     wiring bug worth failing loudly at construction, long before a model
     could ask for it.
     """
+    return _require_scoped(name, tools, allowed=AccessMode.READ, scope="read")
+
+
+def require_execute_only(name: str, tools: Sequence[Tool]) -> tuple[Tool, ...]:
+    """Refuse any tool that is not sandbox execution.
+
+    The writer's scope (K.1 revision): it may run its own code in the
+    isolated sandbox to verify and debug it, but a READ or WRITE tool in its
+    set would let generated-then-executed code reach real systems — the same
+    fail-loudly-at-construction posture as :func:`require_read_only`.
+    """
+    return _require_scoped(
+        name, tools, allowed=AccessMode.EXECUTE, scope="execute"
+    )
+
+
+def _require_scoped(
+    name: str, tools: Sequence[Tool], *, allowed: AccessMode, scope: str
+) -> tuple[Tool, ...]:
     for tool in tools:
-        if tool.access_mode is not AccessMode.READ:
+        if tool.access_mode is not allowed:
             raise ValueError(
-                f"{name} is read-scoped; tool {tool.name!r} has "
+                f"{name} is {scope}-scoped; tool {tool.name!r} has "
                 f"access_mode {tool.access_mode.value!r}"
             )
     return tuple(tools)

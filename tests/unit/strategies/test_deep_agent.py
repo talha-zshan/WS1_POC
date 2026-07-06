@@ -24,6 +24,9 @@ from chatbot.models.client import LLMToolResult, ToolUseBlock
 from chatbot.strategies.base import StrategyContext
 from chatbot.strategies.deep_agent.plan_store import PlanStore
 from chatbot.strategies.deep_agent.strategy import DeepAgentStrategy
+from chatbot.tools.interface import AccessMode
+from chatbot.tracing.hashing import hash_text
+from chatbot.tracing.schema import ExecutionEvent, ResourceLimits
 from chatbot.tracing.trace import TraceBuilder
 from tests.helpers import (
     CANNED_ANSWER,
@@ -304,6 +307,104 @@ def test_dependent_step_receives_the_result_of_its_dependency(
     assert "Write it up" in task_text
     assert "Result of step 1" in task_text
     assert "THE-FACTS-42" in task_text
+
+
+class _FakeSandbox:
+    """A fake ExecutionTool: what the writer self-verifies its code with."""
+
+    name = "run_code"
+    description = "runs code in a sandbox"
+    tool_type = "builtin"
+    source = "sandbox"
+    access_mode = AccessMode.EXECUTE
+    input_schema = {
+        "type": "object",
+        "properties": {"command": {"type": "string"}},
+        "required": ["command"],
+    }
+
+    def call(self, params: dict[str, Any]) -> dict[str, Any]:
+        return {"stdout": "ran ok", "stderr": "", "exit_code": 0}
+
+    def describe_execution(
+        self,
+        *,
+        params: dict[str, Any],
+        result: dict[str, Any],
+        at: str,
+        ref: str,
+        output_ref: str | None,
+        invoked_by_agent: str,
+        step_id: int | None,
+        iteration: int,
+        call_raised: bool,
+    ) -> ExecutionEvent:
+        return ExecutionEvent(
+            ref=ref,
+            invoked_by_agent=invoked_by_agent,
+            step_id=step_id,
+            iteration=iteration,
+            sandbox_id="sbx-test",
+            sandbox_image="test-image",
+            resource_limits=ResourceLimits(
+                cpu="1", memory_mb=512, timeout_ms=30000, network="none"
+            ),
+            command=str(params.get("command", "")),
+            exit_code=0,
+            outcome="completed",
+            stdout_hash=hash_text("ran ok"),
+            stderr_hash=hash_text(""),
+            output_ref=output_ref,
+            duration_ms=5,
+            access_mode="execute",
+            at=at,
+        )
+
+
+def test_writer_step_self_verifies_in_the_sandbox(tmp_path: Path) -> None:
+    # K.1 revision: the writer carries the strategy's execution tools and can
+    # run its code before delivering — the run lands as an ExecutionEvent
+    # attributed to the writer's plan step, grouped under its invocation.
+    plans_dir = tmp_path / "plans"
+    _, plan_id, _ = _propose(plans_dir, _TWO_STEPS)
+
+    run_code = LLMToolResult(
+        text="verifying...",
+        tool_uses=(
+            ToolUseBlock(id="tu-1", name="run_code", input={"command": "python x"}),
+        ),
+        model="claude-sonnet-4-6",
+        input_tokens=10,
+        output_tokens=5,
+        stop_reason="tool_use",
+        latency_ms=1,
+    )
+    client = FakeLLMClient(
+        tool_turns=[
+            _text_turn("facts found"),  # researcher (step 1)
+            run_code,  # writer (step 2) runs its code first...
+            _text_turn("```python file=app.py\nprint('hi')\n```"),  # ...then delivers
+        ]
+    )
+    strategy = _resume_strategy(
+        plans_dir, client, execution_tools=(_FakeSandbox(),)
+    )
+    builder = make_trace_builder()
+
+    result = strategy.execute(_context(pending_plan_id=plan_id, trace=builder))
+
+    assert result.next_state is ConversationState.IDLE
+    trace = builder.finalise()
+    events = trace.execution_events
+    assert len(events) == 1
+    assert events[0].invoked_by_agent == "writer"
+    assert events[0].step_id == 2
+    writer_invocation = next(
+        inv for inv in trace.execution.agent_invocations if inv.agent == "writer"
+    )
+    assert writer_invocation.execution_event_refs == (events[0].ref,)
+    # execute is not write: the sandbox run records no ActionTaken
+    assert trace.actions_taken == ()
 
 
 def test_a_failed_required_step_stops_execution_and_reports(
