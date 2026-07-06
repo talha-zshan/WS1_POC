@@ -126,6 +126,7 @@ class DeepAgentStrategy:
         skill_registry: SkillRegistry,
         tool_registry: ToolRegistry,
         action_tools: Sequence[Tool] = (),
+        execution_tools: Sequence[Tool] = (),
         specialist_step_limit: int = _DEFAULT_SPECIALIST_STEP_LIMIT,
     ) -> None:
         self._plans = plan_store
@@ -137,6 +138,10 @@ class DeepAgentStrategy:
         # WRITE-capable tools for "lead" steps only; the loop's write gate (and
         # plan approval) still governs whether they may actually run.
         self._action_tools = tuple(action_tools)
+        # EXECUTE tools (the sandbox) for the writer's self-verify loop (K.1
+        # revision) — kept apart from action_tools so the lead never runs code
+        # and the writer never writes.
+        self._execution_tools = tuple(execution_tools)
         self._step_limit = specialist_step_limit
 
     @property
@@ -465,7 +470,9 @@ class DeepAgentStrategy:
                 tools=self._read_tools(user_id), step_limit=self._step_limit
             )
         elif agent == "writer":
-            specialist = build_writer()
+            specialist = build_writer(
+                tools=self._execution_tools, step_limit=self._step_limit
+            )
         elif agent == "reviewer":
             specialist = build_reviewer(
                 tools=self._read_tools(user_id), step_limit=self._step_limit

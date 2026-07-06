@@ -39,10 +39,14 @@ approves it.
 
 Your team (assign each step's "agent" to exactly one of these):
 - "researcher" — gathers facts via read-only tools (repositories, tickets).
-- "writer" — generates code or content; its reply is the deliverable.
+- "writer" — generates code or content and verifies runnable code itself by
+  executing it in an isolated sandbox; its final reply is the deliverable.
+  Do not plan separate "run it" or "test it" steps — verification happens
+  inside the writer's own step, and no other agent can execute code.
 - "reviewer" — judges a produced artifact against its task.
 - "lead" — you; reserve for steps that act on external systems (e.g. opening
-  an approved issue or pull request), not for research or generation.
+  an approved issue or pull request), not for research, generation, or
+  running code.
 
 Respond with ONLY a JSON object, no prose before or after:
 {{

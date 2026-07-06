@@ -13,24 +13,21 @@
 PHASE:          4 — Deep agent core
 STATUS:         IN_PROGRESS (blocks 4a + 4-seam + 4-loop + 4c + 4b + 4d + 4e
                 BUILT + reviewed + green; flagship-groundwork sub-block ALSO
-                BUILT + reviewed + green; 455 unit+e2e tests [452 unit + 3
-                e2e] + 5 integration tests, 95% coverage)
-WORKING ON:     block flagship (E2E journey + D4 sweep) — groundwork done;
-                REVISED sequencing agreed 2026-07-05 (PHASE_PLAN.md decision
-                log)
-NEXT STEP:      groundwork (the two code guards + the three GitHub write
-                tools + live pipeline wiring) is DONE — see NOTE below.
-                Remaining: (1) the gating e2e, CLI-driven, before any UI
-                work: real repo -> generate a small script/doc ->
-                sandbox-check -> open a real PR on a new branch of this
-                repo (D12; human merge is the second gate). (2) then the
+                BUILT + reviewed + green; gating e2e (D12) PASSED live,
+                twice; 460 unit+e2e tests + 5 integration tests + the live
+                flagship e2e, 95% coverage)
+WORKING ON:     block flagship — gating e2e (D12) DONE; now the D14 web UI
+                (chat tab + Jira board tab), built by the MAIN SESSION under
+                normal TDD, per the REVISED sequencing agreed 2026-07-05
+                (PHASE_PLAN.md decision log)
+NEXT STEP:      the gating e2e is DONE — see NOTE below. Remaining: (1) the
                 D14 web UI (chat tab + Jira board tab), pulled forward from
                 Phase 6, built by the MAIN SESSION under normal TDD -- not
-                the deep agent. (3) then the showcase run: the deep agent
+                the deep agent. (2) then the showcase run: the deep agent
                 implements a small ticket picked from the UI's Jira board
                 tab (thin-reference handoff -> plan -> human approves on
                 the plan card -> execute -> PR on a new branch), validating
-                the Jira-ticket-to-PR flow end to end. (4) full D4
+                the Jira-ticket-to-PR flow end to end. (3) full D4
                 invariant sweep + security-reviewer -> human confirms
                 before phase close
 BLOCKED ON:     nothing
@@ -108,6 +105,18 @@ NOTE:           TRACE_SCHEMA.md frozen amendment (Decisions P4-B + K) APPLIED
                 (2) the review-gate is an ordering/audit guarantee (a
                 required reviewer ran) not a content gate (its verdict
                 isn't checked). No TRACE_SCHEMA.md change.
+                GATING E2E (D12) PASSED live, twice (2026-07-06) — with a
+                K.1 REVISION along the way: the writer specialist is now
+                execute-scoped and self-verifying (require_execute_only +
+                a real react loop holding ONLY the Docker sandbox, was
+                toolless single-shot); the lead's action_tools now hold
+                ONLY the three gated GitHub write tools. Execute and write
+                live in different agents, so lead_steps_review_gated stays
+                sound. Human-approved structural fix, not a prompt patch —
+                full story + why in PHASE_PLAN.md's Phase 4 decision log
+                (K.1 revision entry, 2026-07-06). tests/e2e/
+                test_flagship_journey.py opened real PRs on a new branch of
+                this repo; human PR merge is D12's second gate.
                 4b BUILT + reviewed + green: WS1's own stdio/JSON-RPC MCP
                 client (mcp_client.py, Decision K.1 option-b) spawns a
                 digest-pinned github-mcp-server container; GitHubReadTool
@@ -137,8 +146,8 @@ NOTE:           TRACE_SCHEMA.md frozen amendment (Decisions P4-B + K) APPLIED
                 absolute paths). No TRACE_SCHEMA.md change; write gate
                 untouched (nothing in 4d calls open_write_gate).
                 Build order: 4a, 4-seam, 4-loop, 4c, 4b, 4d, 4e, flagship
-                groundwork done; the gating e2e, D14 UI, showcase run, and
-                D4 sweep remain.
+                groundwork, gating e2e all done; the D14 UI, showcase run,
+                and D4 sweep remain.
 PHASE DETAIL:   → read PHASE_PLAN.md § "Phase 4 — Deep agent core"
 ```
 
@@ -209,11 +218,15 @@ actions_taken = []       always empty for fast/react — there is an acceptance
                          flagship-groundwork sub-block added three more
                          gated write tools (branch/push/PR) plus a
                          build_pipeline(live_external_tools=True) switch to
-                         wire them onto the lead's action_tools, but that
-                         switch defaults to False, so actions_taken still
-                         stays [] in practice for units/CLI/plain
-                         build_pipeline() until the flagship e2e actually
-                         runs live)
+                         wire them onto the lead's action_tools (that switch
+                         still defaults to False, so units/CLI/plain
+                         build_pipeline() still keep actions_taken == []);
+                         the flagship gating e2e (D12) now HAS run live,
+                         twice, and has exercised the write path end to end
+                         (create_branch -> push_files -> create_pull_request,
+                         all recorded in actions_taken) — fast/react and
+                         plain build_pipeline() remain unaffected and still
+                         always []
 access_mode read-only    fast/react strategies never write; deep agent writes are
                          gated by plan-confirm (Decision K); the
                          access_mode=="write" guard is not removed — it was
@@ -494,6 +507,11 @@ K.1 — GitHub MCP implementation + planner defaults  RESOLVED 2026-06-29
            tier-scoped (fast/react) checks; the real churn is ~1 structural
            test + 4 write-guards reframed + new gate/action/exec-event/
            cross-ref/plan-hash invariant tests.
+  2026-07-06 revision: "code_generator = the writer specialist's LLM output"
+           still holds, but the writer is no longer single-shot/toolless —
+           it is now execute-scoped (holds only the Docker sandbox) and
+           self-verifies by running its own generated code. See PHASE_PLAN.md
+           Phase 4 decision log, "K.1 revision — self-verifying writer".
 
 D12 — flagship write target                    RESOLVED 2026-07-05
   Issue:   the deep-agent e2e journey ("build a UI + open a GitHub PR") needed

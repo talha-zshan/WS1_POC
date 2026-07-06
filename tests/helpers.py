@@ -24,6 +24,7 @@ from chatbot.strategies.deep_agent.planning import PLANNING_SYSTEM_PREFIX
 from chatbot.strategies.deep_agent.strategy import DeepAgentStrategy
 from chatbot.strategies.fast.strategy import FastStrategy
 from chatbot.strategies.react.strategy import ReactStrategy
+from chatbot.tools.interface import Tool
 from chatbot.tools.jira_stub import JiraSearchIssuesStub
 from chatbot.tracing.schema import Principal
 from chatbot.tracing.trace import TraceBuilder
@@ -215,6 +216,7 @@ def build_deep_agent_strategy(
     llm_client: LLMClient | None = None,
     *,
     specialist_step_limit: int = 10,
+    execution_tools: Sequence[Tool] = (),
 ) -> DeepAgentStrategy:
     """The real deep-agent lead wired to fakes + config-driven deps (block 4e).
 
@@ -231,6 +233,7 @@ def build_deep_agent_strategy(
         pricing=Pricing.from_file(),
         skill_registry=build_skill_registry(),
         tool_registry=tools,
+        execution_tools=execution_tools,
         specialist_step_limit=specialist_step_limit,
     )
 

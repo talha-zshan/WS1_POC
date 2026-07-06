@@ -3,7 +3,11 @@ from __future__ import annotations
 
 from typing import Any
 
-from chatbot.core.live_tools import build_live_action_tools, build_live_read_tools
+from chatbot.core.live_tools import (
+    build_live_action_tools,
+    build_live_execution_tools,
+    build_live_read_tools,
+)
 from chatbot.tools.interface import AccessMode, ActionTool, ExecutionTool
 from chatbot.tools.mcp_client import McpClient
 from chatbot.tools.sandbox import DockerSandbox
@@ -30,24 +34,29 @@ def test_live_read_tools_are_read_only() -> None:
     assert all(tool.access_mode is AccessMode.READ for tool in tools)
 
 
-def test_live_action_tools_are_sandbox_plus_gated_writes() -> None:
-    sandbox = DockerSandbox()
-    tools = build_live_action_tools(_client(), sandbox=sandbox)
-    assert tools[0] is sandbox
-    write_tools = tools[1:]
-    assert [tool.name for tool in write_tools] == [
+def test_live_action_tools_are_exactly_the_gated_writes() -> None:
+    # K.1 revision: the sandbox moved to the writer's execution toolset — the
+    # lead's action bundle is writes ONLY (least privilege on the write seam).
+    tools = build_live_action_tools(_client())
+    assert [tool.name for tool in tools] == [
         "github_create_branch",
         "github_push_files",
         "github_create_pull_request",
     ]
-    assert all(tool.access_mode is AccessMode.WRITE for tool in write_tools)
+    assert all(tool.access_mode is AccessMode.WRITE for tool in tools)
     # every write is an ActionTool (records a linked ActionTaken) and none is
     # an ExecutionTool (the shape the loop refuses outright — gate bypass)
-    assert all(isinstance(tool, ActionTool) for tool in write_tools)
-    assert not any(isinstance(tool, ExecutionTool) for tool in write_tools)
+    assert all(isinstance(tool, ActionTool) for tool in tools)
+    assert not any(isinstance(tool, ExecutionTool) for tool in tools)
+
+
+def test_live_execution_tools_are_the_sandbox() -> None:
+    sandbox = DockerSandbox()
+    assert build_live_execution_tools(sandbox=sandbox) == (sandbox,)
 
 
 def test_default_sandbox_is_constructed_offline() -> None:
     # no docker daemon in unit tests: construction must not touch it
-    tools = build_live_action_tools(_client())
+    tools = build_live_execution_tools()
+    assert len(tools) == 1
     assert isinstance(tools[0], DockerSandbox)
