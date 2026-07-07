@@ -1,18 +1,22 @@
-"""JiraSource — the POC's single canned Jira data source (D14-a).
+"""The Jira source seam (D14-a): ``JiraSource`` (the shape) + the canned stub.
 
 One source, two consumers (Decision D14): the agent's ``JiraSearchIssuesStub``
 READ tool searches it; the web board endpoint (``chatbot/web/jira_board.py``)
-groups it into columns. A real Jira MCP would replace the canned tuple behind the
-same two methods, leaving both consumers untouched.
+groups it into columns. Both depend only on the ``JiraSource`` **Protocol**, so
+the concrete implementation swaps freely — :class:`CannedJiraSource` here (offline
+default) or ``chatbot/tools/jira_real.py``'s ``RealJiraSource`` (live REST).
 
-This is deliberately not a network client — it returns fixed sample issues so the
-POC runs fully offline. ``search_issues`` ignores the JQL (a stub), returning the
-historical agent-tool shape (``key``/``summary``/``status``); ``board_issues``
-returns the full records the board renders.
+``JiraSource`` is a structural Protocol (like the ``Tool`` family in
+``interface.py``), NOT a base class to subclass — an implementation just needs the
+four members. ``search_issues`` returns the agent-tool shape
+(``key``/``summary``/``status`` dicts); ``board_issues`` returns the full records
+(incl. url) the board renders; ``live`` reports data provenance; ``close`` releases
+any resources.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Protocol
 
 
 class JiraError(RuntimeError):
@@ -30,6 +34,27 @@ class JiraIssue:
     summary: str
     status: str
     url: str
+
+
+class JiraSource(Protocol):
+    """The read shape both the board and the agent tool depend on."""
+
+    @property
+    def live(self) -> bool:
+        """Whether this reads a real backend (False for the canned stub)."""
+        ...
+
+    def search_issues(self, jql: str) -> list[dict[str, str]]:
+        """The agent-tool view: ``key``/``summary``/``status`` dicts."""
+        ...
+
+    def board_issues(self) -> list[JiraIssue]:
+        """The board view: full records (incl. url)."""
+        ...
+
+    def close(self) -> None:
+        """Release any resources held (a no-op for the canned stub)."""
+        ...
 
 
 # Fixed sample issues spanning several statuses so the board has real columns.
@@ -78,39 +103,30 @@ _CANNED_ISSUES: tuple[JiraIssue, ...] = (
 )
 
 
-class JiraSource:
-    """A canned, source-agnostic Jira read source (POC stub)."""
+class CannedJiraSource:
+    """The offline default: fixed sample issues, no network (POC stub)."""
 
     def __init__(self, *, issues: tuple[JiraIssue, ...] = _CANNED_ISSUES) -> None:
         self._issues = issues
 
     @property
     def live(self) -> bool:
-        """Whether this reads a real backend (False for the canned stub).
-
-        Lets a consumer report data provenance accurately — e.g. the agent tool's
-        ``stub`` flag — without importing the concrete real-source class.
-        """
         return False
 
     def close(self) -> None:
-        """Release any resources. The canned source holds none — a no-op."""
+        """The canned source holds no resources — a no-op."""
 
     def search_issues(self, jql: str) -> list[dict[str, str]]:
-        """The agent-tool view: the historical ``key``/``summary``/``status`` shape.
-
-        The JQL is accepted for signature parity with a real client but ignored —
-        this is a canned stub that returns the same sample regardless of query.
-        """
+        # The JQL is accepted for signature parity with a real client but ignored:
+        # this is a canned stub that returns the same sample regardless of query.
         return [
             {"key": issue.key, "summary": issue.summary, "status": issue.status}
             for issue in self._issues
         ]
 
     def board_issues(self) -> list[JiraIssue]:
-        """The board view: the full records (incl. url) the UI renders."""
         return list(self._issues)
 
 
 # Module-level default so both consumers share one instance unless one is injected.
-DEFAULT_JIRA_SOURCE = JiraSource()
+DEFAULT_JIRA_SOURCE: JiraSource = CannedJiraSource()

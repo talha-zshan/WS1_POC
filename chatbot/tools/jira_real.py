@@ -38,12 +38,11 @@ _DEFAULT_MAX_RESULTS = 50
 _TIMEOUT_SECONDS = 15.0
 
 
-class RealJiraSource(JiraSource):
-    """A ``JiraSource`` backed by a real Jira Cloud site over REST.
+class RealJiraSource:
+    """A ``JiraSource`` implementation backed by a real Jira Cloud site over REST.
 
-    Subclasses the canned source purely so the ``JiraSource`` type flows through
-    both consumers unchanged; it uses none of the parent's canned data (it passes
-    an empty tuple up) and overrides both read methods with live calls.
+    Implements the ``JiraSource`` Protocol structurally (no inheritance) — it holds
+    its own HTTP state and shares nothing with the canned stub.
     """
 
     def __init__(
@@ -56,7 +55,6 @@ class RealJiraSource(JiraSource):
         max_results: int = _DEFAULT_MAX_RESULTS,
         client: httpx.Client | None = None,
     ) -> None:
-        super().__init__(issues=())
         self._base = base_url.rstrip("/")
         self._project = project_key
         self._max = max_results

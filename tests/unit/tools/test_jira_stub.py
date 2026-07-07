@@ -7,11 +7,11 @@ without a network dependency.
 from __future__ import annotations
 
 from chatbot.tools.interface import AccessMode
-from chatbot.tools.jira_source import JiraError, JiraSource
+from chatbot.tools.jira_source import CannedJiraSource, JiraError
 from chatbot.tools.jira_stub import JiraSearchIssuesStub
 
 
-class _RaisingSource(JiraSource):
+class _RaisingSource(CannedJiraSource):
     """A source whose reads fail — stands in for an unreachable real Jira."""
 
     @property
@@ -22,7 +22,7 @@ class _RaisingSource(JiraSource):
         raise JiraError("Jira returned HTTP 401")
 
 
-class _LiveSource(JiraSource):
+class _LiveSource(CannedJiraSource):
     """A reachable live source — reports live=True and returns one issue."""
 
     @property

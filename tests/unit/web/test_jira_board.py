@@ -8,7 +8,12 @@ from __future__ import annotations
 
 from fastapi.testclient import TestClient
 
-from chatbot.tools.jira_source import JiraError, JiraIssue, JiraSource
+from chatbot.tools.jira_source import (
+    CannedJiraSource,
+    JiraError,
+    JiraIssue,
+    JiraSource,
+)
 from chatbot.web.app import create_app
 
 
@@ -17,7 +22,7 @@ def _client(source: JiraSource) -> TestClient:
 
 
 def test_board_groups_issues_into_status_columns() -> None:
-    source = JiraSource(
+    source = CannedJiraSource(
         issues=(
             JiraIssue(key="A-1", summary="open one", status="Open", url="http://x/A-1"),
             JiraIssue(key="A-2", summary="wip one", status="In Progress", url="http://x/A-2"),
@@ -33,7 +38,7 @@ def test_board_groups_issues_into_status_columns() -> None:
 
 
 def test_columns_follow_a_fixed_order_then_unknown_statuses() -> None:
-    source = JiraSource(
+    source = CannedJiraSource(
         issues=(
             JiraIssue(key="A-3", summary="d", status="Done", url="http://x/A-3"),
             JiraIssue(key="A-9", summary="b", status="Blocked", url="http://x/A-9"),
@@ -47,7 +52,7 @@ def test_columns_follow_a_fixed_order_then_unknown_statuses() -> None:
 
 
 def test_issue_payload_shape_is_key_title_url_status() -> None:
-    source = JiraSource(
+    source = CannedJiraSource(
         issues=(
             JiraIssue(key="A-1", summary="the title", status="Open", url="http://x/A-1"),
         )
@@ -64,7 +69,7 @@ def test_issue_payload_shape_is_key_title_url_status() -> None:
 def test_empty_fixed_columns_are_still_present() -> None:
     # a board with only Open issues still shows the In Progress / Done columns
     # (empty), so the UI renders a stable three-column layout.
-    source = JiraSource(
+    source = CannedJiraSource(
         issues=(JiraIssue(key="A-1", summary="o", status="Open", url="http://x/A-1"),)
     )
     body = _client(source).get("/api/jira/board").json()
@@ -76,11 +81,11 @@ def test_empty_fixed_columns_are_still_present() -> None:
 def test_board_does_not_go_through_the_pipeline() -> None:
     # the board is a plain adapter: creating the app with no pipeline still serves
     # the board (proves it never touches routing/trace/LLM).
-    body = _client(JiraSource()).get("/api/jira/board").json()
+    body = _client(CannedJiraSource()).get("/api/jira/board").json()
     assert "columns" in body
 
 
-class _UnavailableSource(JiraSource):
+class _UnavailableSource(CannedJiraSource):
     """A source whose board read fails — stands in for real Jira being down."""
 
     def board_issues(self) -> list[JiraIssue]:
