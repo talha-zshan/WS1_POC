@@ -46,6 +46,7 @@ if TYPE_CHECKING:
     from chatbot.models.resolver import ModelResolver
     from chatbot.skills.registry import SkillRegistry
     from chatbot.tools.interface import Tool
+    from chatbot.tools.jira_source import JiraSource
 
 logger = logging.getLogger(__name__)
 
@@ -328,6 +329,7 @@ def build_pipeline(
     pricing: Pricing | None = None,
     skill_registry: SkillRegistry | None = None,
     live_external_tools: bool = False,
+    jira_source: JiraSource | None = None,
 ) -> Pipeline:
     """Wire the production pipeline from settings, registering spine strategies.
 
@@ -373,7 +375,10 @@ def build_pipeline(
     )
 
     tools = ToolRegistry()
-    tools.register(JiraSearchIssuesStub())
+    # The Jira read tool and the web board share ONE source (Decision D14).
+    # jira_source is the configured source (real when set up, else the stub);
+    # None -> the tool's own default (the canned stub), keeping units/CLI offline.
+    tools.register(JiraSearchIssuesStub(source=jira_source))
 
     action_tools: tuple[Tool, ...] = ()
     execution_tools: tuple[Tool, ...] = ()

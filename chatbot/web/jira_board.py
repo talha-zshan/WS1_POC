@@ -8,9 +8,9 @@ has no issues; any unknown status is appended in first-seen order.
 """
 from __future__ import annotations
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 
-from chatbot.tools.jira_source import JiraSource
+from chatbot.tools.jira_source import JiraError, JiraSource
 
 # The stable leading columns; unknown statuses are appended after these.
 _FIXED_COLUMN_ORDER: tuple[str, ...] = ("Open", "In Progress", "Done")
@@ -53,6 +53,11 @@ def build_router(source: JiraSource) -> APIRouter:
 
     @router.get("/jira/board")
     def get_board() -> dict[str, object]:
-        return build_board(source)
+        try:
+            return build_board(source)
+        except JiraError as exc:
+            # a real Jira backend was unreachable / rejected auth; the frontend
+            # renders a friendly "could not load the board" from this.
+            raise HTTPException(status_code=502, detail="Jira is unavailable") from exc
 
     return router

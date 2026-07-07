@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from fastapi.testclient import TestClient
 
-from chatbot.tools.jira_source import JiraIssue, JiraSource
+from chatbot.tools.jira_source import JiraError, JiraIssue, JiraSource
 from chatbot.web.app import create_app
 
 
@@ -78,6 +78,21 @@ def test_board_does_not_go_through_the_pipeline() -> None:
     # the board (proves it never touches routing/trace/LLM).
     body = _client(JiraSource()).get("/api/jira/board").json()
     assert "columns" in body
+
+
+class _UnavailableSource(JiraSource):
+    """A source whose board read fails — stands in for real Jira being down."""
+
+    def board_issues(self) -> list[JiraIssue]:
+        raise JiraError("Jira returned HTTP 502")
+
+
+def test_board_returns_502_when_the_real_backend_fails() -> None:
+    # a JiraError from a real source becomes a friendly 502, not an unhandled 500.
+    response = TestClient(create_app(jira_source=_UnavailableSource())).get(
+        "/api/jira/board"
+    )
+    assert response.status_code == 502
 
 
 def test_create_app_without_a_source_uses_the_default() -> None:

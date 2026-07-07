@@ -13,7 +13,7 @@ from __future__ import annotations
 from typing import Any
 
 from chatbot.tools.interface import AccessMode
-from chatbot.tools.jira_source import DEFAULT_JIRA_SOURCE, JiraSource
+from chatbot.tools.jira_source import DEFAULT_JIRA_SOURCE, JiraError, JiraSource
 from chatbot.tracing.schema import ExternalDataAccess
 
 _NAME = "jira_search_issues"
@@ -66,12 +66,17 @@ class JiraSearchIssuesStub:
         jql = params.get("jql")
         if not isinstance(jql, str) or not jql:
             return {"error": "jql is required and must be a non-empty string"}
-        issues = self._source.search_issues(jql)
+        try:
+            issues = self._source.search_issues(jql)
+        except JiraError as exc:
+            # a real backend was unreachable / rejected auth — a correctable
+            # observation for the model, not a loop-killing exception.
+            return {"error": f"Jira search failed: {exc}"}
         return {
             "jql": jql,
             "issues": issues,
             "total": len(issues),
-            "stub": True,
+            "stub": not self._source.live,
         }
 
     def describe_access(

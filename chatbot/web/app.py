@@ -16,6 +16,8 @@ settings and builds no pipeline — the production wiring lives in
 """
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI
@@ -42,7 +44,16 @@ def create_app(
     jira_source: JiraSource | None = None,
     chat_service: ChatService | None = None,
 ) -> FastAPI:
-    app = FastAPI(title="WS1 Web UI")
+    source = jira_source or DEFAULT_JIRA_SOURCE
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        # Release the Jira source's resources on shutdown — the httpx pool for a
+        # real source, a no-op for the canned stub.
+        yield
+        source.close()
+
+    app = FastAPI(title="WS1 Web UI", lifespan=lifespan)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=list(_DEV_ORIGINS),
@@ -50,7 +61,7 @@ def create_app(
         allow_headers=["*"],
     )
     app.include_router(
-        jira_board.build_router(jira_source or DEFAULT_JIRA_SOURCE),
+        jira_board.build_router(source),
         prefix=_API_PREFIX,
     )
     if chat_service is not None:

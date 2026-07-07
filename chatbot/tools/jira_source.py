@@ -15,6 +15,15 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 
+class JiraError(RuntimeError):
+    """A Jira read failed (e.g. a real backend was unreachable or rejected auth).
+
+    Lives here, on the source contract, so both consumers (the agent tool and the
+    board) can handle it without depending on the concrete real-source module.
+    Its message never carries credentials.
+    """
+
+
 @dataclass(frozen=True)
 class JiraIssue:
     key: str
@@ -74,6 +83,18 @@ class JiraSource:
 
     def __init__(self, *, issues: tuple[JiraIssue, ...] = _CANNED_ISSUES) -> None:
         self._issues = issues
+
+    @property
+    def live(self) -> bool:
+        """Whether this reads a real backend (False for the canned stub).
+
+        Lets a consumer report data provenance accurately — e.g. the agent tool's
+        ``stub`` flag — without importing the concrete real-source class.
+        """
+        return False
+
+    def close(self) -> None:
+        """Release any resources. The canned source holds none — a no-op."""
 
     def search_issues(self, jql: str) -> list[dict[str, str]]:
         """The agent-tool view: the historical ``key``/``summary``/``status`` shape.

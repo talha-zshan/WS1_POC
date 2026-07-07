@@ -17,6 +17,7 @@ from chatbot.core.pipeline import build_pipeline
 from chatbot.skills.registry import SkillRegistry
 from chatbot.skills.store_interface import LocalSkillStore
 from chatbot.strategies.deep_agent.plan_store import PlanStore
+from chatbot.tools.jira_real import build_jira_source
 from chatbot.tracing.schema import Principal
 from chatbot.web.app import create_app
 from chatbot.web.chat import ChatService
@@ -44,10 +45,20 @@ def build_web_app() -> FastAPI:
         from chatbot.tools.github_mcp import load_pat_from_dotenv
 
         load_pat_from_dotenv(ROOT_DIR)
+    # One Jira source, both consumers (Decision D14): real when configured, else
+    # the canned stub. Passed to the pipeline (agent tool) AND create_app (board).
+    jira_source = build_jira_source(
+        use_real=settings.use_real_jira,
+        base_url=settings.jira_base_url,
+        email=settings.jira_email,
+        api_token=settings.jira_api_token,
+        project_key=settings.jira_project_key,
+    )
     pipeline = build_pipeline(
         settings,
         skill_registry=skills,
         live_external_tools=settings.live_external_tools,
+        jira_source=jira_source,
     )
     chat_service = ChatService(
         pipeline=pipeline,
@@ -55,7 +66,7 @@ def build_web_app() -> FastAPI:
         plan_store=PlanStore(settings.plans_dir),
         principal=_DEMO_PRINCIPAL,
     )
-    return create_app(chat_service=chat_service)
+    return create_app(chat_service=chat_service, jira_source=jira_source)
 
 
 app = build_web_app()
