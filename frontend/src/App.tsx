@@ -10,10 +10,22 @@ const TABS: { id: Tab; label: string }[] = [
   { id: "board", label: "Jira Board" },
 ];
 
-// A thin reference (key/title/url) — NOT the full ticket body — so the router
-// classifies the intent the user adds, and it never trips the attachment rule.
+// The repo the deep agent implements against (POC: hardcoded to the WS1 repo;
+// the showcase opens a real PR here). Change if targeting a different repo.
+const TARGET_REPO = "talha-zshan/WS1_POC";
+
+// A thin reference (key/title/url), NOT the full body — so it never trips the
+// attachment rule. Phrased as a full piece of work that REQUIRES external action
+// (read the repo + open a PR) so the router routes it to the deep agent; a bare
+// "write a script" ask would route to fast and just be answered inline.
 function handoffMessage(issue: BoardIssue): string {
-  return `Regarding ${issue.key} — "${issue.title}" (${issue.url}): `;
+  return (
+    `Please take this on as a full piece of work in the GitHub repo ${TARGET_REPO}: ` +
+    `read the repo to understand the project, then implement ${issue.key} — ` +
+    `"${issue.title}". Check your change runs in the sandbox, then create a new ` +
+    `branch and open a pull request into main with your change (never push to ` +
+    `main directly). Ticket: ${issue.url}`
+  );
 }
 
 export function App() {

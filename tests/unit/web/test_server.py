@@ -36,8 +36,18 @@ def test_offline_by_default_does_not_go_live(
     monkeypatch: pytest.MonkeyPatch, spy_build_pipeline: dict[str, Any]
 ) -> None:
     monkeypatch.setattr(server.settings, "live_external_tools", False)
+    loaded: list[object] = []
+    monkeypatch.setattr(
+        "chatbot.tools.github_mcp.load_pat_from_dotenv",
+        lambda root: loaded.append(root),
+    )
+
     server.build_web_app()
+
     assert spy_build_pipeline["live_external_tools"] is False
+    # the offline path must NOT touch .env for the PAT — guards against a future
+    # refactor moving the loader outside the live-tools guard.
+    assert loaded == []
 
 
 def test_live_flag_is_passed_through_and_loads_the_pat(
