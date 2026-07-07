@@ -1,9 +1,20 @@
+import { TypewriterText } from "./TypewriterText";
+
 export interface ChatMessage {
+  id: number;
   role: "user" | "assistant";
   content: string;
 }
 
-export function Message({ message }: { message: ChatMessage }) {
+export function Message({
+  message,
+  animate = false,
+  onAnimated,
+}: {
+  message: ChatMessage;
+  animate?: boolean;
+  onAnimated?: () => void;
+}) {
   const isUser = message.role === "user";
   return (
     <div className={`flex ${isUser ? "justify-end" : "justify-start"}`}>
@@ -14,7 +25,11 @@ export function Message({ message }: { message: ChatMessage }) {
             : "bg-white text-slate-800 shadow-sm dark:bg-slate-800 dark:text-slate-100"
         }`}
       >
-        {message.content}
+        {animate && !isUser ? (
+          <TypewriterText text={message.content} onDone={onAnimated ?? (() => {})} />
+        ) : (
+          message.content
+        )}
       </div>
     </div>
   );

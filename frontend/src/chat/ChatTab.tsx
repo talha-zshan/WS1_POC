@@ -12,6 +12,9 @@ interface Thread {
   error: string | null;
 }
 
+let messageSeq = 0;
+const nextMessageId = (): number => (messageSeq += 1);
+
 function newThread(): Thread {
   return {
     id: `chat-${Date.now()}`,
@@ -33,6 +36,8 @@ export function ChatTab({
   const [activeId, setActiveId] = useState<string>(() => threads[0].id);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
+  // the assistant message currently typing in (cosmetic reveal); null = none.
+  const [animatingId, setAnimatingId] = useState<number | null>(null);
 
   const active = threads.find((thread) => thread.id === activeId) ?? threads[0];
 
@@ -60,7 +65,10 @@ export function ChatTab({
       error: null,
       pendingPlan: null,
       progress: [],
-      messages: [...thread.messages, { role: "user", content: text }],
+      messages: [
+        ...thread.messages,
+        { id: nextMessageId(), role: "user", content: text },
+      ],
     }));
     try {
       const reply = await streamChat(activeId, text, (frame) =>
@@ -69,15 +77,17 @@ export function ChatTab({
           progress: [...thread.progress, frame],
         })),
       );
+      const assistantId = nextMessageId();
       patchActive((thread) => ({
         ...thread,
         progress: [],
         pendingPlan: reply.awaiting_approval ? reply.plan : null,
         messages: [
           ...thread.messages,
-          { role: "assistant", content: reply.response },
+          { id: assistantId, role: "assistant", content: reply.response },
         ],
       }));
+      setAnimatingId(assistantId); // reveal the reply with a typewriter effect
     } catch (error: unknown) {
       patchActive((thread) => ({ ...thread, progress: [], error: String(error) }));
     } finally {
@@ -130,8 +140,13 @@ export function ChatTab({
               Ask a question, or hand off a Jira ticket to plan work.
             </p>
           )}
-          {active.messages.map((message, index) => (
-            <Message key={index} message={message} />
+          {active.messages.map((message) => (
+            <Message
+              key={message.id}
+              message={message}
+              animate={message.id === animatingId}
+              onAnimated={() => setAnimatingId(null)}
+            />
           ))}
           <ProgressStream frames={active.progress} />
           {active.pendingPlan && (
