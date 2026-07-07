@@ -88,6 +88,25 @@
 > known gap is unchanged: `test_trace.py`'s block-4a additions,
 > `test_sandbox.py` (block 4c), and `test_flagship_journey.py` (flagship
 > gating e2e) — none of them were touched by this diff-scoped pass.
+>
+> **Coverage note (2026-07-07, showcase preparation):** the verified current
+> suite total is 501 unit + 5 integration + 4 e2e (510 total; 505 when
+> unit+e2e are combined; 504 offline, excluding the single live-gated
+> `test_flagship_journey.py` case), confirmed via
+> `.venv/bin/python -m pytest --collect-only -q` per directory. One new file
+> is fully catalogued below: `tests/unit/web/test_server.py` (new, 2 tests —
+> the `live_external_tools` server-wiring toggle). Two existing files gained
+> tests: `tests/unit/tools/test_jira_stub.py` (+2, 6 total — a `JiraError`
+> from an injected source becomes a correctable observation, and the `stub`
+> flag reflects source provenance) and `tests/unit/web/test_jira_board.py`
+> (+1, 7 total — a `JiraError` from a real source becomes a 502). One brand
+> new file: `tests/unit/tools/test_jira_real.py` (new, 14 tests — the real
+> `RealJiraSource`/`build_jira_source` behind the `JiraSource` seam, driven
+> over `httpx.MockTransport` so no network is used). `test_jira_source.py`
+> is unchanged (still 5 tests). The three-file known gap is unchanged:
+> `test_trace.py`'s block-4a additions, `test_sandbox.py` (block 4c), and
+> `test_flagship_journey.py` (flagship gating e2e) — none of them were
+> touched by this diff-scoped pass.
 
 ---
 
@@ -734,7 +753,8 @@ behaviour (unsafe path, protected branch) is covered explicitly.
 
 ## tests/unit/tools/test_jira_stub.py
 
-4 tests. Module under test: `chatbot.tools.jira_stub` (Phase 3 — new file)
+6 tests. Module under test: `chatbot.tools.jira_stub` (Phase 3 — new file;
+showcase preparation added the two provenance/error-handling rows)
 
 | Test name | What it checks | Type | Notes |
 |-----------|---------------|------|-------|
@@ -742,6 +762,8 @@ behaviour (unsafe path, protected branch) is covered explicitly.
 | `test_input_schema_requires_jql` | The JSON schema requires the `jql` field. | unit | |
 | `test_call_echoes_the_query_and_returns_canned_issues` | `call` returns the `jql` query, a non-empty `issues` list, and `stub=True`. | unit | |
 | `test_canned_issues_have_a_stable_shape` | Every canned issue has at least `key`, `summary`, and `status` keys. | unit | |
+| `test_a_jira_error_becomes_a_correctable_observation_not_a_raise` | A `JiraError` from an injected (e.g. real, unreachable) source becomes a `{"error": ...}` observation the model can react to, not a raise. | unit | |
+| `test_stub_flag_reflects_source_provenance` | `call`'s `stub` field is `True` for the canned source and `False` for an injected live source. | unit | |
 
 ---
 
@@ -759,9 +781,35 @@ behaviour (unsafe path, protected branch) is covered explicitly.
 
 ---
 
+## tests/unit/tools/test_jira_real.py
+
+14 tests. Module under test: `chatbot.tools.jira_real` (showcase preparation
+— new file). Drives a real `httpx.Client` over `httpx.MockTransport` — no
+network — so request-building and Jira-JSON parsing are exercised together.
+
+| Test name | What it checks | Type | Notes |
+|-----------|---------------|------|-------|
+| `test_board_issues_parse_into_jira_issues_with_urls` | `board_issues()` parses a Jira search response into `JiraIssue` records with a browse URL per issue. | unit | |
+| `test_board_query_scopes_to_the_project` | The board query's JQL scopes to the configured `project_key`. | unit | |
+| `test_search_issues_returns_the_agent_tool_shape_and_passes_the_jql` | `search_issues(jql)` passes the given JQL through verbatim and returns the historical agent-tool `key`/`summary`/`status` shape (no `url`). | unit | |
+| `test_missing_fields_fall_back_to_safe_defaults` | An issue with no `fields` still parses, with `summary=""` and `status="Unknown"`. | unit | |
+| `test_an_http_error_becomes_a_jira_error_without_leaking` | A non-2xx response becomes a `JiraError` whose message never contains the API token. | unit | |
+| `test_a_transport_error_becomes_a_jira_error` | An `httpx` transport-level error (e.g. connection failure) becomes a `JiraError`, not an uncaught exception. | unit | |
+| `test_a_200_with_an_unexpected_shape_becomes_a_jira_error` | A 200 response with a non-dict JSON body (e.g. a wrong-endpoint proxy page) becomes a `JiraError`, not an `AttributeError`. | unit | |
+| `test_odd_issue_entries_are_skipped_not_crashed` | A malformed (non-dict) issue entry in the response is skipped rather than crashing the whole parse. | unit | |
+| `test_close_closes_the_underlying_client` | `close()` closes the injected `httpx.Client`. | unit | |
+| `test_build_jira_source_rejects_non_https` | `build_jira_source` falls back to the stub for a non-`https` base URL (cleartext Basic auth would expose the token). | unit | |
+| `test_real_source_reports_live_true` | `RealJiraSource.live` is `True`. | unit | |
+| `test_build_jira_source_returns_real_when_fully_configured` | `build_jira_source` returns a `RealJiraSource` when `use_real=True` and all four fields are present and valid. | unit | |
+| `test_build_jira_source_falls_back_to_stub_when_flag_off` | `build_jira_source` returns the canned stub when `use_real=False`, regardless of the other fields. | unit | |
+| `test_build_jira_source_falls_back_when_a_field_is_missing` | A half-configured set of credentials (e.g. an empty token) falls back to the stub rather than going live. | unit | |
+
+---
+
 ## tests/unit/web/test_jira_board.py
 
-6 tests. Module under test: `chatbot.web.jira_board` + `chatbot.web.app` (block D14-a — new file)
+7 tests. Module under test: `chatbot.web.jira_board` + `chatbot.web.app`
+(block D14-a — new file; showcase preparation added the 502 row)
 
 | Test name | What it checks | Type | Notes |
 |-----------|---------------|------|-------|
@@ -770,6 +818,7 @@ behaviour (unsafe path, protected branch) is covered explicitly.
 | `test_issue_payload_shape_is_key_title_url_status` | Each issue in the response has exactly `key`/`title`/`url`/`status`. | unit | |
 | `test_empty_fixed_columns_are_still_present` | The three fixed columns are present (empty list) even when no issue has that status, so the UI renders a stable layout. | unit | |
 | `test_board_does_not_go_through_the_pipeline` | `create_app()` with no pipeline still serves the board — proves the board is a plain adapter (no LLM/routing/trace). | unit | |
+| `test_board_returns_502_when_the_real_backend_fails` | A `JiraError` raised by a real source becomes a friendly 502, not an unhandled 500. | unit | |
 | `test_create_app_without_a_source_uses_the_default` | `create_app()` with no injected source falls back to `DEFAULT_JIRA_SOURCE` (the branch `demos/serve.py`'s module-level app actually exercises). | unit | |
 
 ---
@@ -791,6 +840,19 @@ D14-b — new file; block D14-c added the `POST /api/chat/stream` SSE tests)
 | `test_stream_of_a_deep_turn_emits_progress_then_result` | A deep-routed stream yields at least one `progress` frame (starting with `plan_proposed`) followed by a final `result` frame with `awaiting_approval` True and a populated plan. | unit | D14-c |
 | `test_stream_rejects_an_unsafe_conversation_id` | `POST /api/chat/stream` with a path-traversal `conversation_id` is rejected 422 at the same boundary as the non-streaming endpoint, before the turn runs. | unit | D14-c |
 | `test_a_failed_plan_reload_degrades_instead_of_500` | A plan-store read failure after a successful deep-agent turn degrades to 200 with no plan card (not `awaiting_approval`) instead of a 500 — the turn already ran and must not be lost. | unit | |
+
+---
+
+## tests/unit/web/test_server.py
+
+2 tests. Module under test: `chatbot.web.server` (showcase preparation — new
+file). `build_web_app` is the production uvicorn entrypoint; these tests
+monkeypatch `build_pipeline` so nothing real is spawned.
+
+| Test name | What it checks | Type | Notes |
+|-----------|---------------|------|-------|
+| `test_offline_by_default_does_not_go_live` | With `live_external_tools=False`, `build_pipeline` is called with `live_external_tools=False` and the PAT loader (`load_pat_from_dotenv`) is never called. | unit | |
+| `test_live_flag_is_passed_through_and_loads_the_pat` | With `live_external_tools=True`, `build_pipeline` is called with `live_external_tools=True` and the PAT loader runs before it. | unit | |
 
 ---
 
@@ -1057,8 +1119,9 @@ journey against an approved target repo, D12). PASSED live at build time.
 | Strategies -- Deep agent lead | test_deep_agent.py | 15 | Real lead (block 4e): one-call planning + pause, D10 always-on tiers on lead+specialist prompts, honest failure on unparseable/invalid plans, approve→execute→synthesise, dependency result threading, failed-required-step stop, missing/tampered/already-approved resume handling (Decision K, K.1); writer self-verifies in the sandbox (K.1 revision); full progress-milestone sequence + swallowed-callback-error safety (D14-c) |
 | Strategies -- Deep agent plan store | test_plan_store.py | 8 | Flat-JSON round-trip incl. steps/hash/version (block 4e), frozen dataclass, path-traversal rejection, corrupt-file error, pre-4e forward-compat load |
 | Tools -- SkillTool | test_skill_tool.py | 10 | On-demand user-skill listing + body fetch, fresh read per call (Decision E), schema optional name, type validation |
-| Tools -- JiraStub | test_jira_stub.py | 4 | Canned read tool, schema requires jql, stable issue shape |
+| Tools -- JiraStub | test_jira_stub.py | 6 | Canned read tool, schema requires jql, stable issue shape, JiraError from an injected source becomes a correctable observation, stub flag reflects source provenance |
 | Tools -- JiraSource | test_jira_source.py | 5 | Shared canned Jira data (Decision D14 "one source, two consumers"); agent-tool shape vs board shape; injected-source read |
+| Tools -- Real Jira | test_jira_real.py | 14 | RealJiraSource (Jira Cloud REST via httpx, offline via MockTransport): board/search parsing, missing-field defaults, error normalisation (HTTP/transport/bad-shape) to JiraError without leaking the token, malformed-entry skipping, build_jira_source's https-only + fully-configured-only real/stub selection (showcase preparation) |
 | Tools -- MCP client | test_mcp_client.py | 18 | Decision K.1 stdio/JSON-RPC client: handshake, auto-init, id-matching, notification-skip cap, StdioTransport robustness (timeout, oversized line, invalid JSON, dead server, kill-on-teardown) |
 | Tools -- GitHub read | test_github_read_tool.py | 7 | READ ExternalDataTool over get_file_contents; schema, validation, MCP-error mapping, describe_access |
 | Tools -- GitHub write | test_github_write_tool.py | 7 | WRITE ActionTool over create_issue; schema, validation, MCP-error mapping, describe_action (Decision K) |
@@ -1073,10 +1136,11 @@ journey against an approved target repo, D12). PASSED live at build time.
 | Validation -- Paths | test_paths.py | 31 cases (3 defs) | Repo-relative path guard for GitHub push_files: safe paths accepted, absolute/traversal/backslash/control+format-char paths rejected with a reason, overlong path capped (flagship groundwork, PRD §13) |
 | E2E -- Spine | test_spine.py | 2 | Full pipeline acceptance, WS1 boundary invariant, Phase 2 llm_call + cost + skills; Phase 3 two-model cost breakdown |
 | E2E -- React Journey | test_react_journey.py | 1 | Full react acceptance: classifier routes, loop runs tool, trace complete, D10 user_skills empty, D6 two-model cost, actions_taken == [] |
-| Web -- Jira board | test_jira_board.py | 6 | Read-only `GET /api/jira/board`: status-column grouping, fixed column order, issue payload shape, empty columns present, no pipeline/LLM/trace involvement, default-source fallback |
+| Web -- Jira board | test_jira_board.py | 7 | Read-only `GET /api/jira/board`: status-column grouping, fixed column order, issue payload shape, empty columns present, no pipeline/LLM/trace involvement, a JiraError from a real source becomes a 502, default-source fallback |
 | Web -- Chat | test_chat.py | 10 | `POST /api/chat` over the pipeline: fast turn (idle, no plan), deep turn (awaiting_input + plan card), plan-step field shape, continuation-is-approval resuming to idle (Decision K.1), conversation-id boundary validation (traversal + length cap → 422), corrupt-plan-reload degrades instead of 500; `POST /api/chat/stream` SSE: fast-turn progress-then-result, deep-turn progress-then-result, unsafe-id rejection (D14-c) |
+| Web -- Server | test_server.py | 2 | Production uvicorn entrypoint (`build_web_app`): `live_external_tools` passes through to `build_pipeline`; the PAT loader runs only on the live-tools path, never on the offline default (showcase preparation) |
 | Integration -- GitHub MCP | test_github_mcp_integration.py | 1 | Live, read-only smoke test against the real github-mcp-server (Decision K.1); skipped unless Docker + PAT present |
-| **Total catalogued below** | **45 files** | **431+ rows** | See the coverage note at the top of this document — the verified actual suite total (via `pytest --collect-only`) is 482 unit + 5 integration + 4 e2e = 491 tests (486 when unit+e2e are combined; 485 offline, excluding the single live-gated `test_flagship_journey.py` case); the remaining gap is `test_trace.py`'s block-4a additions (58 actual tests, only 40 catalogued), `tests/unit/tools/test_sandbox.py` (block 4c — no section in this file at all yet), and `tests/e2e/test_flagship_journey.py` (flagship gating e2e — no section yet), not yet backfilled into this registry. |
+| **Total catalogued below** | **47 files** | **450+ rows** | See the coverage note at the top of this document — the verified actual suite total (via `pytest --collect-only`) is 501 unit + 5 integration + 4 e2e = 510 tests (505 when unit+e2e are combined; 504 offline, excluding the single live-gated `test_flagship_journey.py` case); the remaining gap is `test_trace.py`'s block-4a additions (58 actual tests, only 40 catalogued), `tests/unit/tools/test_sandbox.py` (block 4c — no section in this file at all yet), and `tests/e2e/test_flagship_journey.py` (flagship gating e2e — no section yet), not yet backfilled into this registry. |
 
 ---
 

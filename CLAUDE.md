@@ -17,19 +17,27 @@ STATUS:         IN_PROGRESS (blocks 4a + 4-seam + 4-loop + 4c + 4b + 4d + 4e
                 twice; 460 unit+e2e tests + 5 integration tests + the live
                 flagship e2e, 95% coverage)
 WORKING ON:     block flagship — gating e2e (D12) DONE; the whole D14 web UI
-                is now DONE (D14-a read-only Jira board tab, D14-b chat tab +
+                is DONE (D14-a read-only Jira board tab, D14-b chat tab +
                 plan-card/approve, D14-c live progress via SSE + the
                 "discuss in chat" ticket handoff), all built by the MAIN
                 SESSION under normal TDD, per the REVISED sequencing agreed
-                2026-07-05 (PHASE_PLAN.md decision log); now the showcase run
-NEXT STEP:      the gating e2e and the whole D14 web UI (D14-a/b/c) are
-                DONE — see NOTE below. Remaining: (1) the showcase run: the
-                deep agent implements a small ticket picked from the UI's
-                Jira board tab (thin-reference handoff -> plan -> human
-                approves on the plan card -> execute -> PR on a new branch),
-                validating the Jira-ticket-to-PR flow end to end. (2) full
-                D4 invariant sweep + security-reviewer -> human confirms
-                before phase close
+                2026-07-05 (PHASE_PLAN.md decision log); showcase
+                preparation is ALSO DONE (2026-07-07: a server-side
+                live_external_tools toggle so the showcase can be driven
+                through the web UI, a real Jira source option behind the
+                JiraSource seam, and a board->chat handoff fix so the
+                ticket prefill routes to the deep agent); now the showcase
+                run itself
+NEXT STEP:      the gating e2e, the whole D14 web UI (D14-a/b/c), and
+                showcase preparation (live-tools toggle, real Jira source,
+                handoff fix) are all DONE — see NOTE below. Remaining: (1)
+                the showcase run itself: the deep agent implements a small
+                ticket picked from the UI's Jira board tab (thin-reference
+                handoff -> plan -> human approves on the plan card ->
+                execute -> PR on a new branch), validating the
+                Jira-ticket-to-PR flow end to end. (2) full D4 invariant
+                sweep + security-reviewer -> human confirms before phase
+                close
 BLOCKED ON:     nothing
 NOTE:           TRACE_SCHEMA.md frozen amendment (Decisions P4-B + K) APPLIED
                 atomically at block 4a. Schema file is now up to date.

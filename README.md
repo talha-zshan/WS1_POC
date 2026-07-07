@@ -24,9 +24,11 @@ delegate → synthesise, with a gated external-write path). Flagship groundwork
 built, and the gating e2e has passed live against a real repo. The whole D14
 web UI is now built too -- a read-only Jira board tab, a chat tab with the
 plan-card/approve moment, and live progress streamed over SSE (plus the
-"discuss in chat" ticket handoff) -- in `chatbot/web/` + `frontend/`. The
-showcase run and the full D4 invariant sweep remain. See
-[Phase plan](docs/PHASE_PLAN.md).
+"discuss in chat" ticket handoff) -- in `chatbot/web/` + `frontend/`. Showcase
+preparation is also done: a server-side toggle to drive the flagship journey
+through the web UI, and an optional real Jira source behind the same
+`JiraSource` seam the board and agent both read from. The showcase run itself
+and the full D4 invariant sweep remain. See [Phase plan](docs/PHASE_PLAN.md).
 
 ## Setup
 
@@ -88,6 +90,45 @@ cd frontend && npm run dev
 
 No API key is required to browse the Jira board tab (canned data); the chat
 tab needs `ANTHROPIC_API_KEY` set for the pipeline to answer.
+
+### Enable real Jira (optional)
+
+By default the Jira board tab and the agent's Jira tool both read a small
+canned issue set -- no Jira account needed. To point both at a real Jira
+Cloud site instead:
+
+1. Create an API token at
+   [id.atlassian.com/manage-profile/security/api-tokens](https://id.atlassian.com/manage-profile/security/api-tokens).
+2. Set these in `.env`:
+   ```
+   USE_REAL_JIRA=true
+   JIRA_BASE_URL=https://yoursite.atlassian.net   # must be https
+   JIRA_EMAIL=you@example.com                     # your Atlassian account email
+   JIRA_API_TOKEN=...                             # the token from step 1
+   JIRA_PROJECT_KEY=FOO                           # the project whose issues fill the board
+   ```
+
+When all four fields are set (and the URL is `https`), both the board tab
+and the agent's `jira_search_issues` tool read the real site -- one source,
+two consumers. If `USE_REAL_JIRA` is unset, any field is missing, or the URL
+isn't `https`, WS1 safely falls back to the canned offline stub instead of
+failing to start.
+
+### Run the deep-agent showcase
+
+The showcase drives the full flagship journey (plan -> approve -> execute ->
+real PR) from a Jira board ticket, through the web UI:
+
+```bash
+LIVE_EXTERNAL_TOOLS=true uv run python demos/serve.py
+```
+
+Then, in the browser: open the Jira Board tab, pick a ticket, click
+"Discuss in chat" -- the prefilled request routes to the deep agent -- and
+approve the plan card when it appears. On approval the agent executes and
+opens a real pull request. `LIVE_EXTERNAL_TOOLS=true` also needs Docker (the
+sandbox) and a `GITHUB_PERSONAL_ACCESS_TOKEN` in `.env` (see Setup above);
+leaving it unset keeps the server fully offline.
 
 ## Run the CLI demos
 

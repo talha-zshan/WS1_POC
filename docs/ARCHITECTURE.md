@@ -8,13 +8,16 @@
 > (decisions + reasoning). `TRACE_SCHEMA.md` defines the audit record. This
 > document explains the *built system* and is kept current as code lands.
 >
-> **Status:** Current through Phase 4 block D14-c (live progress via SSE +
-> the "discuss in chat" thin-reference ticket handoff). Built so far beyond
-> flagship-groundwork: the gating e2e (a live two-turn journey — plan, approve,
-> create_branch → push_files → create_pull_request — passed against a real
-> GitHub repo, D12) and the whole D14 web UI (D14-a read-only Jira board,
-> D14-b chat tab + plan-card/approve, D14-c SSE progress + ticket handoff). The
-> showcase run and the D4 invariant sweep are not built yet. Update when a
+> **Status:** Current through the showcase-preparation work that follows
+> D14-c (live progress via SSE + the "discuss in chat" thin-reference ticket
+> handoff). Built so far beyond flagship-groundwork: the gating e2e (a live
+> two-turn journey — plan, approve, create_branch → push_files →
+> create_pull_request — passed against a real GitHub repo, D12), the whole
+> D14 web UI (D14-a read-only Jira board, D14-b chat tab + plan-card/approve,
+> D14-c SSE progress + ticket handoff), a server-side `live_external_tools`
+> toggle so a human can drive the showcase through the web UI, and a real
+> Jira source option behind the existing `JiraSource` seam. The showcase run
+> itself and the D4 invariant sweep are not built yet. Update when a
 > component differs from what is described, or when a pending section can be
 > filled in.
 
@@ -406,6 +409,16 @@ default, so units and the plain CLI stay fully offline; `True` is the
 flagship's deliberate opt-in, spawning the real GitHub MCP server and failing
 fast without the PAT.
 
+`config/settings.py` exposes that same switch to the web server as
+`live_external_tools: bool = False` (env `LIVE_EXTERNAL_TOOLS`). `web/server.py`'s
+`build_web_app` reads it and passes it straight through to `build_pipeline`,
+so a human can drive the whole flagship journey (pick a Jira ticket → plan →
+approve on the plan card → execute → real PR) through the web UI instead of
+only the CLI driver. `tools/github_mcp.py`'s `load_pat_from_dotenv` is the
+shared helper that lifts the PAT from `.env` into `os.environ` (never
+printed) so the MCP subprocess receives it; it only runs when the live-tools
+path is actually taken — the offline default never touches `.env` for it.
+
 **MCP** (`tools/mcp_client.py`) — WS1 talks to MCP servers through its own
 synchronous stdio/JSON-RPC 2.0 client, not the Anthropic SDK's MCP connector
 (Decision K.1, option b): the SDK connector would execute tool calls inside
@@ -430,8 +443,18 @@ pipeline, built by the main session under normal TDD (not the deep agent).
 columns and never touches the pipeline, an LLM, the router, or the trace.
 `JiraSource` is the D14 "one source, two consumers" split: the agent's
 `JiraSearchIssuesStub` read tool and the board endpoint both read the same
-canned issue set, so a future real Jira MCP would replace one source behind
-both. `web/chat.py`'s `POST /api/chat` is the chat surface: `ChatService.send()`
+canned issue set. That seam now has a real implementation:
+`tools/jira_real.py`'s `RealJiraSource` (Jira Cloud REST via `httpx`) is
+selected by `build_jira_source` from config — when `use_real_jira` is set
+and all four of `jira_base_url` (must be `https`), `jira_email`,
+`jira_api_token`, and `jira_project_key` are present, both consumers read
+the real site; otherwise (default, or any field missing, or a non-`https`
+URL) both fall back to the canned stub. `core/pipeline.py`'s
+`build_pipeline(jira_source=...)` and `web/server.py` wire whichever source
+`build_jira_source` returns to both the board and the agent tool. The board
+surfaces a `JiraError` from a real source as a 502; the agent's
+`jira_search_issues` tool turns the same error into a correctable
+observation instead of raising. `web/chat.py`'s `POST /api/chat` is the chat surface: `ChatService.send()`
 drives `pipeline.process(...)` and then **reloads** the conversation from the
 store, because `PipelineResult` only carries the response text and trace id,
 not the resulting state or `pending_plan_id` — the reload is how the web layer
