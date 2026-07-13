@@ -15,6 +15,16 @@ dependencies = [
     "uvicorn[standard]>=0.50.1",  # ASGI server for the web UI
 ]
 
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+# Install the flat-layout packages editable so `chatbot`/`config` import from
+# anywhere (e.g. `python demos/serve.py`, whose script dir — not the repo root —
+# lands on sys.path). Without this the app only imports when the cwd is the root.
+[tool.hatch.build.targets.wheel]
+packages = ["chatbot", "config"]
+
 [tool.uv]
 dev-dependencies = [
     "pytest>=8",
