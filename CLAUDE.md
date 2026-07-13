@@ -520,6 +520,26 @@ K.1 — GitHub MCP implementation + planner defaults  RESOLVED 2026-06-29
            it is now execute-scoped (holds only the Docker sandbox) and
            self-verifies by running its own generated code. See PHASE_PLAN.md
            Phase 4 decision log, "K.1 revision — self-verifying writer".
+  2026-07-13 — human-tested and CONFIRMED BROKEN, ELEVATED to a required
+           Phase 5 item (was a passive deferral until now): "turn-2
+           continuation = treated as plan approval" means the turn-2
+           message TEXT is never read at all — an edit typed into the chat
+           box while a plan is AWAITING_INPUT is silently treated as
+           approval, and the UNCHANGED plan executes, including any gated
+           GitHub writes (verified in strategy.py's _resume(), web/chat.py's
+           "approval is implicit" docstring, and PlanCard.tsx's approval-
+           only button). The required shape is not a single "edit the plan"
+           action but a full multi-turn PLAN-REFINEMENT DIALOGUE at the
+           AWAITING_INPUT pause — like plan-mode conversation with Claude
+           Code: the plan persists across turns, each turn can approve /
+           refine (re-plan, stay paused) / cancel, refinement can iterate
+           any number of times, and only an explicit final go-ahead
+           executes — while preserving this decision's hash-verified-
+           approval-opens-the-write-gate guarantee (a revised plan is
+           always re-approved, never auto-run). Full gap detail, concrete
+           file references, and the Phase 5 requirement: PHASE_PLAN.md
+           Phase 4 decision log, 2026-07-13 entry; Phase 5 section "plan
+           negotiation" scope item.
 
 D12 — flagship write target                    RESOLVED 2026-07-05
   Issue:   the deep-agent e2e journey ("build a UI + open a GitHub PR") needed
@@ -706,6 +726,17 @@ D14 — web UI: chat tab + JIRA board tab            DEFERRED 2026-07-05
   Revisit when: Phase 6 (journeys & polish). NOTE for block 4e: when building
     the real lead, keep user-visible milestones flowing through the trace-
     record seam so the on_progress retrofit is one line per record point.
+
+D15 — plan-approval needs a refine dialogue, not one-shot approve
+                                        DEFERRED 2026-07-13 (tested-broken; required Phase 5 item)
+  What it is: the deep-agent plan-approval moment needs a multi-turn
+    plan-refinement DIALOGUE (approve / refine / cancel each turn; the plan
+    persists and can iterate before a final go-ahead) — today ANY turn-2
+    continuation is unconditional approval regardless of message text,
+    confirmed broken by human testing 2026-07-13. Full detail: Decision
+    K.1's 2026-07-13 revision (§6 above) and PHASE_PLAN.md's Phase 5
+    section + its 2026-07-13 decision-log entry.
+  Revisit when: Phase 5 (deep agent depth).
 ```
 
 ---
