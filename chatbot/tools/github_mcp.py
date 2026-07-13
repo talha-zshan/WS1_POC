@@ -10,10 +10,29 @@ the no-hardcode rule still holds).
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
 from chatbot.tools.mcp_client import McpClient, StdioTransport
 
 GITHUB_PAT_ENV = "GITHUB_PERSONAL_ACCESS_TOKEN"
+
+
+def load_pat_from_dotenv(root: Path) -> None:
+    """Lift the PAT from ``<root>/.env`` into ``os.environ`` if absent.
+
+    Pydantic settings read ``.env`` into the Settings object but NOT into the
+    process env, and the MCP subprocess receives the PAT via ``docker run -e`` —
+    which forwards the value the CLI sees in ``os.environ``. This lifts it there
+    (only if not already set) so a live run started from the web server or a demo
+    reaches the container. The value is never printed or logged.
+    """
+    if os.environ.get(GITHUB_PAT_ENV):
+        return
+    from dotenv import dotenv_values
+
+    value = dotenv_values(root / ".env").get(GITHUB_PAT_ENV)
+    if value:
+        os.environ[GITHUB_PAT_ENV] = value
 # Pinned by digest (security review, block 4b): this container receives the PAT,
 # so an unpinned tag would let a repointed :latest exfiltrate it silently. To
 # update: `docker pull ghcr.io/github/github-mcp-server:latest` then

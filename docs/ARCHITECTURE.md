@@ -8,13 +8,18 @@
 > (decisions + reasoning). `TRACE_SCHEMA.md` defines the audit record. This
 > document explains the *built system* and is kept current as code lands.
 >
-> **Status:** Current through the Phase 4 flagship-groundwork sub-block (two
-> code guards — a repo-relative path guard and a plan-shape review-gate rule —
-> plus the three GitHub write tools (branch/push/PR) and the `build_pipeline`
-> live-wiring switch that the flagship e2e will use). The gating e2e itself,
-> the D14 web UI, the showcase run, and the D4 invariant sweep are not built
-> yet. Update when a component differs from what is described, or when a
-> pending section can be filled in.
+> **Status:** Current through the showcase-preparation work that follows
+> D14-c (live progress via SSE + the "discuss in chat" thin-reference ticket
+> handoff). Built so far beyond flagship-groundwork: the gating e2e (a live
+> two-turn journey — plan, approve, create_branch → push_files →
+> create_pull_request — passed against a real GitHub repo, D12), the whole
+> D14 web UI (D14-a read-only Jira board, D14-b chat tab + plan-card/approve,
+> D14-c SSE progress + ticket handoff), a server-side `live_external_tools`
+> toggle so a human can drive the showcase through the web UI, and a real
+> Jira source option behind the existing `JiraSource` seam. The showcase run
+> itself and the D4 invariant sweep are not built yet. Update when a
+> component differs from what is described, or when a pending section can be
+> filled in.
 
 ---
 
@@ -122,6 +127,9 @@ chatbot/mcp/         MCP adapter + per-integration modules (read-only)
 chatbot/validation/  input, route, tool-schema, plan, paths, action checkpoints
 chatbot/models/      the three-level model resolver
 chatbot/tracing/     trace dataclasses, builder, store (+ blobs)
+chatbot/web/         FastAPI app (D14) — read-only Jira board, chat tab, and
+                     SSE live-progress streaming (§10)
+frontend/            React + TypeScript + Vite UI over chatbot/web/ (D14)
 data/                conversations/, plans/, traces/ — runtime state
 config/              settings + models.yaml
 docs/                PRD, TRACE_SCHEMA, this file
@@ -401,6 +409,16 @@ default, so units and the plain CLI stay fully offline; `True` is the
 flagship's deliberate opt-in, spawning the real GitHub MCP server and failing
 fast without the PAT.
 
+`config/settings.py` exposes that same switch to the web server as
+`live_external_tools: bool = False` (env `LIVE_EXTERNAL_TOOLS`). `web/server.py`'s
+`build_web_app` reads it and passes it straight through to `build_pipeline`,
+so a human can drive the whole flagship journey (pick a Jira ticket → plan →
+approve on the plan card → execute → real PR) through the web UI instead of
+only the CLI driver. `tools/github_mcp.py`'s `load_pat_from_dotenv` is the
+shared helper that lifts the PAT from `.env` into `os.environ` (never
+printed) so the MCP subprocess receives it; it only runs when the live-tools
+path is actually taken — the offline default never touches `.env` for it.
+
 **MCP** (`tools/mcp_client.py`) — WS1 talks to MCP servers through its own
 synchronous stdio/JSON-RPC 2.0 client, not the Anthropic SDK's MCP connector
 (Decision K.1, option b): the SDK connector would execute tool calls inside
@@ -417,6 +435,70 @@ the PAT). Secret management is otherwise waived for the POC (Decision K) — the
 PAT is visible via `docker inspect` while the server container runs, and the
 full host environment is forwarded to the `docker run` subprocess; both are
 recorded as accepted POC-scope gaps, not fixed.
+
+**Web UI** (`web/`, `frontend/`, D14) — a thin FastAPI app over the existing
+pipeline, built by the main session under normal TDD (not the deep agent).
+`web/jira_board.py`'s `GET /api/jira/board` is a plain read adapter over
+`tools/jira_source.py`'s `JiraSource` — it groups issues into fixed status
+columns and never touches the pipeline, an LLM, the router, or the trace.
+`JiraSource` is the D14 "one source, two consumers" split: the agent's
+`JiraSearchIssuesStub` read tool and the board endpoint both read the same
+canned issue set. That seam now has a real implementation:
+`tools/jira_real.py`'s `RealJiraSource` (Jira Cloud REST via `httpx`) is
+selected by `build_jira_source` from config — when `use_real_jira` is set
+and all four of `jira_base_url` (must be `https`), `jira_email`,
+`jira_api_token`, and `jira_project_key` are present, both consumers read
+the real site; otherwise (default, or any field missing, or a non-`https`
+URL) both fall back to the canned stub. `core/pipeline.py`'s
+`build_pipeline(jira_source=...)` and `web/server.py` wire whichever source
+`build_jira_source` returns to both the board and the agent tool. The board
+surfaces a `JiraError` from a real source as a 502; the agent's
+`jira_search_issues` tool turns the same error into a correctable
+observation instead of raising. `web/chat.py`'s `POST /api/chat` is the chat surface: `ChatService.send()`
+drives `pipeline.process(...)` and then **reloads** the conversation from the
+store, because `PipelineResult` only carries the response text and trace id,
+not the resulting state or `pending_plan_id` — the reload is how the web layer
+learns the turn paused at `AWAITING_INPUT`. When it did, `ChatService` also
+loads the `StoredPlan` from the plan store and projects it (frozen dataclass
+in, DTO out — no `.save()` call either way) into a plan card the frontend
+renders with an Approve button; the "approval" is just the next chat message
+on that conversation, which resumes the deep agent and IS the approval
+(Decision K.1). Like the board endpoint, the chat endpoint is a pure reader of
+state — it never constructs a trace or opens the write gate itself; all of
+that still happens inside `pipeline.process`. `web/app.py`'s `create_app` is a
+pure, settings-free factory (wires CORS for local Vite development, mounts the
+board + chat routers, serves the built `frontend/` single-page app at `/` when
+present) so unit tests can build an app without touching config or the
+filesystem; `web/server.py` is the separate production entrypoint
+(`chatbot.web.server:app`) that imports real settings, calls `build_pipeline`,
+and constructs the real `ChatService` for `uvicorn` to serve.
+
+**Live progress (D14-c)** — `strategies/base.py`'s `ProgressEvent` +
+`ProgressSink` + `emit_progress` are a strategy-agnostic, fire-and-forget
+callback seam: `StrategyContext.on_progress` defaults to `None` so every
+existing caller (CLI, tests) is unaffected, and `emit_progress` swallows any
+callback error so a misbehaving sink can never break or block a turn. The deep
+agent emits at the same milestones it already records into the trace (plan
+proposed/approved, step started/finished, synthesising, done) — the event
+vocabulary mirrors the trace's, it is not a second schema. The react loop and
+the fast strategy also emit (`thinking` per reasoning step, `tool_call` per
+tool for react; one `thinking` for fast) so no strategy path leaves the UI
+blank; deep-agent specialists do not pass `on_progress` into their own
+react-loop runs, so a specialist's sub-loop never double-emits against the
+lead's own step-level milestones. `web/progress.py`'s `event_to_dict` +
+`sse_frame` turn one event into a JSON SSE `data:` frame. `web/chat.py`'s
+`ChatService.stream()` bridges the two worlds: `pipeline.process` is
+synchronous and blocking, so the turn runs in a daemon worker thread whose
+`on_progress` sink pushes events onto a queue; the generator drains that queue
+and yields SSE progress frames followed by one final `result` frame (the same
+shape `POST /api/chat` returns). `POST /api/chat/stream` shares the chat
+route's conversation-id boundary validation. The board's "discuss in chat"
+handoff composes a thin reference (issue key/title/url — not an attachment,
+not the full ticket body, per Decision D14) into the chat composer and
+switches tabs, with both tabs kept mounted so the handoff doesn't lose chat
+state. See PHASE_PLAN.md's decision log for an accepted POC-scope residual
+risk on the streaming path (no cancellation on client disconnect, no
+concurrency cap).
 
 ---
 

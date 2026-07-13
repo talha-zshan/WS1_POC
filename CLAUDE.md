@@ -16,20 +16,28 @@ STATUS:         IN_PROGRESS (blocks 4a + 4-seam + 4-loop + 4c + 4b + 4d + 4e
                 BUILT + reviewed + green; gating e2e (D12) PASSED live,
                 twice; 460 unit+e2e tests + 5 integration tests + the live
                 flagship e2e, 95% coverage)
-WORKING ON:     block flagship — gating e2e (D12) DONE; now the D14 web UI
-                (chat tab + Jira board tab), built by the MAIN SESSION under
-                normal TDD, per the REVISED sequencing agreed 2026-07-05
-                (PHASE_PLAN.md decision log)
-NEXT STEP:      the gating e2e is DONE — see NOTE below. Remaining: (1) the
-                D14 web UI (chat tab + Jira board tab), pulled forward from
-                Phase 6, built by the MAIN SESSION under normal TDD -- not
-                the deep agent. (2) then the showcase run: the deep agent
-                implements a small ticket picked from the UI's Jira board
-                tab (thin-reference handoff -> plan -> human approves on
-                the plan card -> execute -> PR on a new branch), validating
-                the Jira-ticket-to-PR flow end to end. (3) full D4
-                invariant sweep + security-reviewer -> human confirms
-                before phase close
+WORKING ON:     block flagship — gating e2e (D12) DONE; the whole D14 web UI
+                is DONE (D14-a read-only Jira board tab, D14-b chat tab +
+                plan-card/approve, D14-c live progress via SSE + the
+                "discuss in chat" ticket handoff), all built by the MAIN
+                SESSION under normal TDD, per the REVISED sequencing agreed
+                2026-07-05 (PHASE_PLAN.md decision log); showcase
+                preparation is ALSO DONE (2026-07-07: a server-side
+                live_external_tools toggle so the showcase can be driven
+                through the web UI, a real Jira source option behind the
+                JiraSource seam, and a board->chat handoff fix so the
+                ticket prefill routes to the deep agent); now the showcase
+                run itself
+NEXT STEP:      the gating e2e, the whole D14 web UI (D14-a/b/c), and
+                showcase preparation (live-tools toggle, real Jira source,
+                handoff fix) are all DONE — see NOTE below. Remaining: (1)
+                the showcase run itself: the deep agent implements a small
+                ticket picked from the UI's Jira board tab (thin-reference
+                handoff -> plan -> human approves on the plan card ->
+                execute -> PR on a new branch), validating the
+                Jira-ticket-to-PR flow end to end. (2) full D4 invariant
+                sweep + security-reviewer -> human confirms before phase
+                close
 BLOCKED ON:     nothing
 NOTE:           TRACE_SCHEMA.md frozen amendment (Decisions P4-B + K) APPLIED
                 atomically at block 4a. Schema file is now up to date.
@@ -512,6 +520,26 @@ K.1 — GitHub MCP implementation + planner defaults  RESOLVED 2026-06-29
            it is now execute-scoped (holds only the Docker sandbox) and
            self-verifies by running its own generated code. See PHASE_PLAN.md
            Phase 4 decision log, "K.1 revision — self-verifying writer".
+  2026-07-13 — human-tested and CONFIRMED BROKEN, ELEVATED to a required
+           Phase 5 item (was a passive deferral until now): "turn-2
+           continuation = treated as plan approval" means the turn-2
+           message TEXT is never read at all — an edit typed into the chat
+           box while a plan is AWAITING_INPUT is silently treated as
+           approval, and the UNCHANGED plan executes, including any gated
+           GitHub writes (verified in strategy.py's _resume(), web/chat.py's
+           "approval is implicit" docstring, and PlanCard.tsx's approval-
+           only button). The required shape is not a single "edit the plan"
+           action but a full multi-turn PLAN-REFINEMENT DIALOGUE at the
+           AWAITING_INPUT pause — like plan-mode conversation with Claude
+           Code: the plan persists across turns, each turn can approve /
+           refine (re-plan, stay paused) / cancel, refinement can iterate
+           any number of times, and only an explicit final go-ahead
+           executes — while preserving this decision's hash-verified-
+           approval-opens-the-write-gate guarantee (a revised plan is
+           always re-approved, never auto-run). Full gap detail, concrete
+           file references, and the Phase 5 requirement: PHASE_PLAN.md
+           Phase 4 decision log, 2026-07-13 entry; Phase 5 section "plan
+           negotiation" scope item.
 
 D12 — flagship write target                    RESOLVED 2026-07-05
   Issue:   the deep-agent e2e journey ("build a UI + open a GitHub PR") needed
@@ -661,6 +689,11 @@ D13 — skill discovery index via `description` frontmatter (+ fast user-skill b
     stays skill-blind; model-in-the-loop selection preferred wherever a round-trip exists).
   Revisit when: doing the next react/deep user-skill work (add the frontmatter then), or
     when fast system prompts measurably bloat from large user-skill libraries.
+  Grouped in session 2026-07-06 with a new Phase 5 scope item, MCP client
+    genericization (config/registry-driven MCP tool registration, replacing
+    per-integration edits to pipeline.py/strategy.py) — both are the same
+    underlying refinement (config-driven capability registration instead of
+    hardcoded wiring). See PHASE_PLAN.md's Phase 5 section and decision log.
 
 D14 — web UI: chat tab + JIRA board tab            DEFERRED 2026-07-05
   What it is: a thin web UI over the pipeline, two tabs.
@@ -693,6 +726,17 @@ D14 — web UI: chat tab + JIRA board tab            DEFERRED 2026-07-05
   Revisit when: Phase 6 (journeys & polish). NOTE for block 4e: when building
     the real lead, keep user-visible milestones flowing through the trace-
     record seam so the on_progress retrofit is one line per record point.
+
+D15 — plan-approval needs a refine dialogue, not one-shot approve
+                                        DEFERRED 2026-07-13 (tested-broken; required Phase 5 item)
+  What it is: the deep-agent plan-approval moment needs a multi-turn
+    plan-refinement DIALOGUE (approve / refine / cancel each turn; the plan
+    persists and can iterate before a final go-ahead) — today ANY turn-2
+    continuation is unconditional approval regardless of message text,
+    confirmed broken by human testing 2026-07-13. Full detail: Decision
+    K.1's 2026-07-13 revision (§6 above) and PHASE_PLAN.md's Phase 5
+    section + its 2026-07-13 decision-log entry.
+  Revisit when: Phase 5 (deep agent depth).
 ```
 
 ---

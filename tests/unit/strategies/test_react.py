@@ -12,7 +12,7 @@ from typing import Any
 
 from chatbot.core.registries import ToolRegistry
 from chatbot.models.client import LLMToolResult, ToolUseBlock
-from chatbot.strategies.base import StrategyContext
+from chatbot.strategies.base import ProgressEvent, ProgressSink, StrategyContext
 from chatbot.tools.interface import AccessMode
 from chatbot.tracing.trace import TraceBuilder
 from tests.helpers import (
@@ -44,6 +44,7 @@ def _context(
     *,
     attachments: tuple[dict[str, Any], ...] = (),
     user_id: str = "u-1",
+    on_progress: ProgressSink | None = None,
 ) -> StrategyContext:
     return StrategyContext(
         conversation_id="c-1",
@@ -52,6 +53,7 @@ def _context(
         attachments=attachments,
         user_id=user_id,
         trace=builder,
+        on_progress=on_progress,
     )
 
 
@@ -130,6 +132,30 @@ def test_runs_a_tool_then_answers_recording_the_tool_call_and_costs() -> None:
     # cost accumulated across BOTH llm calls (D6)
     assert trace.cost is not None
     assert trace.cost.total_input_tokens == 20
+
+
+def test_react_emits_thinking_and_tool_call_progress() -> None:
+    # D14-c: the react loop streams live milestones so the UI isn't blank while
+    # it reasons and calls tools — a 'thinking' per reasoning step, a 'tool_call'
+    # per tool (detail = tool name).
+    turns = [
+        _turn(
+            tool_uses=(
+                ToolUseBlock(id="t1", name="jira_search_issues", input={"jql": "x"}),
+            ),
+            stop_reason="tool_use",
+        ),
+        _turn(text="Found 2 issues."),
+    ]
+    events: list[ProgressEvent] = []
+    strategy = build_react_strategy(FakeLLMClient(tool_turns=turns))
+
+    strategy.execute(_context(make_trace_builder(), on_progress=events.append))
+
+    kinds = [e.kind for e in events]
+    assert kinds == ["thinking", "tool_call", "thinking"]
+    tool_call = next(e for e in events if e.kind == "tool_call")
+    assert tool_call.detail == "jira_search_issues"
 
 
 def test_external_data_tool_records_an_external_data_access() -> None:

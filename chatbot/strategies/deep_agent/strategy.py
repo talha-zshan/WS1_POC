@@ -39,7 +39,18 @@ from chatbot.models.client import LLMClient, LLMResult
 from chatbot.models.pricing import Pricing
 from chatbot.models.resolver import ModelResolver
 from chatbot.skills.registry import SkillRegistry
-from chatbot.strategies.base import StrategyContext, StrategyResult
+from chatbot.strategies.base import (
+    PROGRESS_DONE,
+    PROGRESS_PLAN_APPROVED,
+    PROGRESS_PLAN_PROPOSED,
+    PROGRESS_STEP_FINISHED,
+    PROGRESS_STEP_STARTED,
+    PROGRESS_SYNTHESISING,
+    ProgressEvent,
+    StrategyContext,
+    StrategyResult,
+    emit_progress,
+)
 from chatbot.strategies.deep_agent.agents.base import Specialist, run_specialist
 from chatbot.strategies.deep_agent.agents.researcher import build_researcher
 from chatbot.strategies.deep_agent.agents.reviewer import build_reviewer
@@ -214,6 +225,7 @@ class DeepAgentStrategy:
                 approved_version=None,
             )
         )
+        self._emit(context, PROGRESS_PLAN_PROPOSED, detail=plan.summary)
         self._audit_cross_refs(context)
         return StrategyResult(
             response=present_plan(plan.summary, plan.steps),
@@ -273,6 +285,7 @@ class DeepAgentStrategy:
         # gate opens here and only here, after the hash-verified plan flips to
         # approved, and lasts for this request's builder only.
         context.trace.open_write_gate()
+        self._emit(context, PROGRESS_PLAN_APPROVED, detail=approved.summary)
 
         state = self._execute_steps(context, approved, always_on)
 
@@ -287,6 +300,7 @@ class DeepAgentStrategy:
                     state=state,
                 )
             )
+            self._emit(context, PROGRESS_SYNTHESISING)
             # NOTE: if the synthesis call raises (an LLM failure, allowed to
             # propagate), the final set_plan/cross-ref audit below are skipped —
             # accepted: the SYNTHESISING-phase plan snapshot is already recorded
@@ -315,6 +329,7 @@ class DeepAgentStrategy:
         )
         self._audit_actions(context, approved)
         self._audit_cross_refs(context)
+        self._emit(context, PROGRESS_DONE, detail=final_status)
         return StrategyResult(
             response=response,
             next_state=conversation_state_for_phase(phase),
@@ -342,6 +357,9 @@ class DeepAgentStrategy:
             specialist = self._specialist_for(
                 step.agent, context.user_id, always_on
             )
+            self._emit(
+                context, PROGRESS_STEP_STARTED, step_id=step.id, agent=step.agent
+            )
             result = run_specialist(
                 specialist,
                 task=_task_with_context(step, state.results),
@@ -355,6 +373,13 @@ class DeepAgentStrategy:
             state.result_refs[step.id] = context.trace.add_blob(
                 f"step-{step.id}-result",
                 {"agent": step.agent, "outcome": result.outcome, "text": result.text},
+            )
+            self._emit(
+                context,
+                PROGRESS_STEP_FINISHED,
+                step_id=step.id,
+                agent=step.agent,
+                detail=result.outcome,
             )
             if result.outcome == "completed":
                 state.statuses[step.id] = "complete"
@@ -587,6 +612,26 @@ class DeepAgentStrategy:
                 note=note,
                 at=now_iso(),
             )
+        )
+
+    def _emit(
+        self,
+        context: StrategyContext,
+        kind: str,
+        *,
+        step_id: int | None = None,
+        agent: str | None = None,
+        detail: str | None = None,
+    ) -> None:
+        """Fire a progress milestone, if a sink is attached (D14-c).
+
+        Fire-and-forget: a missing sink is the common case (CLI/tests), and a
+        raising or misbehaving callback must never break or block the run — the
+        milestone is a courtesy for the UI, never part of the agent's logic.
+        """
+        emit_progress(
+            context.on_progress,
+            ProgressEvent(kind=kind, step_id=step_id, agent=agent, detail=detail),
         )
 
     def _audit_cross_refs(self, context: StrategyContext) -> None:

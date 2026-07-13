@@ -39,6 +39,24 @@ class Settings(BaseSettings):
     # Sandbox
     sandbox_image: str = "ws1-sandbox:latest"
 
+    # Showcase / flagship: build the pipeline with the REAL external tools (WS1's
+    # own GitHub MCP server + Docker sandbox + the three gated GitHub writes).
+    # OFF by default so the default server, units, and CLI stay fully offline and
+    # the read-only invariant holds (actions_taken == []). Set
+    # LIVE_EXTERNAL_TOOLS=true (env/.env) to run the deep-agent showcase.
+    live_external_tools: bool = False
+
+    # Real Jira (optional). When use_real_jira is True AND all four fields below
+    # are set, the board tab and the agent's jira_search_issues tool read a real
+    # Jira Cloud site instead of the canned stub — one RealJiraSource, both
+    # consumers. Off by default so the POC runs offline with no Jira account.
+    # An API token is created at id.atlassian.com/manage-profile/security/api-tokens.
+    use_real_jira: bool = False
+    jira_base_url: str = ""       # e.g. https://yoursite.atlassian.net
+    jira_email: str = ""          # the Atlassian account email (Basic-auth user)
+    jira_api_token: str = ""      # the API token (Basic-auth password) — never logged
+    jira_project_key: str = ""    # the project whose issues fill the board, e.g. FOO
+
     class Config:
         env_file = ".env"
         env_file_encoding = "utf-8"
