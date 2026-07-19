@@ -25,18 +25,23 @@ from chatbot.tracing.hashing import hash_text
 # e.g. an approved GitHub write) run on the lead's own model.
 PLAN_AGENT_ROSTER = frozenset({"researcher", "writer", "reviewer", "lead"})
 
-# Exported so the offline FakeLLMClient can recognise a planning call the same
-# way it recognises the router rubric (prefix match on the system prompt). Must
-# stay distinct from the synthesis / lead-step prompts' openings.
+# Exported so the offline FakeLLMClient can recognise each lead call the same
+# way it recognises the router rubric (prefix match on the system prompt). Each
+# MUST stay distinct from the others and from the synthesis / lead-step openings.
 PLANNING_SYSTEM_PREFIX = (
     "You are the lead agent of a deep-work team, planning work"
 )
+REVISE_SYSTEM_PREFIX = (
+    "You are the lead agent of a deep-work team, revising a plan"
+)
+DISCUSS_SYSTEM_PREFIX = (
+    "You are the lead agent of a deep-work team, answering a question"
+)
 
-PLANNING_SYSTEM_PROMPT = f"""\
-{PLANNING_SYSTEM_PREFIX} for the user's approval. The user has made a
-substantial request. Produce a plan for your team to execute AFTER the user
-approves it.
-
+# The team roster + strict-JSON output contract, shared verbatim by the planning
+# and revision prompts so a revised plan obeys exactly the same shape rules as a
+# fresh one (validate_plan / parse_plan_text are reused unchanged for both).
+_TEAM_AND_JSON_CONTRACT = """\
 Your team (assign each step's "agent" to exactly one of these):
 - "researcher" — gathers facts via read-only tools (repositories, tickets).
 - "writer" — generates code or content and verifies runnable code itself by
@@ -49,18 +54,18 @@ Your team (assign each step's "agent" to exactly one of these):
   running code.
 
 Respond with ONLY a JSON object, no prose before or after:
-{{
+{
   "summary": "<one-sentence description of the whole plan>",
   "steps": [
-    {{
+    {
       "id": 1,
       "agent": "researcher",
       "task": "<self-contained instruction for that agent>",
       "required": true,
       "depends_on": []
-    }}
+    }
   ]
-}}
+}
 
 Rules:
 - ids are unique positive integers; "depends_on" lists ids of earlier steps
@@ -72,6 +77,31 @@ Rules:
   dependency chain (directly or through earlier steps): an external action is
   never taken unreviewed.
 - Plan only what the request needs — fewer, sharper steps beat many vague ones.
+"""
+
+PLANNING_SYSTEM_PROMPT = f"""\
+{PLANNING_SYSTEM_PREFIX} for the user's approval. The user has made a
+substantial request. Produce a plan for your team to execute AFTER the user
+approves it.
+
+{_TEAM_AND_JSON_CONTRACT}"""
+
+REVISE_SYSTEM_PROMPT = f"""\
+{REVISE_SYSTEM_PREFIX} you already proposed to the user, who has NOT approved it
+yet and has asked for a change. You are given the current plan and their
+requested change. Apply ONLY that change — revise the existing plan, do not
+regenerate it from scratch and do not make changes the user did not ask for.
+Return the FULL revised plan as JSON in the same format (all steps, not just the
+changed ones); the user will review and approve the revised plan next.
+
+{_TEAM_AND_JSON_CONTRACT}"""
+
+DISCUSS_SYSTEM_PROMPT = f"""\
+{DISCUSS_SYSTEM_PREFIX} about a plan you proposed and are waiting for them to
+approve. Answer their question about the plan clearly and directly. Do NOT
+change the plan and do NOT output JSON — this is a discussion, not a revision.
+The plan stays exactly as proposed; afterwards the user can still approve it,
+ask more, request changes, or cancel.
 """
 
 

@@ -7,11 +7,12 @@ Like the conversation/trace stores, the directory is injected and no application
 config is imported, so the store is a pure, independently testable seam.
 
 ``StoredPlan`` is the deep agent's own domain object, distinct from the trace's
-:class:`~chatbot.tracing.schema.Plan` (the audit projection). Block 4e extends
-the 4-seam minimal shape with the LLM-planned steps, a ``plan_hash`` over the
-plan's content (recomputed at approval — the plan executed must be the plan the
-human saw), and a revision ``version`` (always 1 in Phase 4; plan modify/revise
-lands in Phase 5). The new fields are defaulted so pre-4e plan files still load.
+:class:`~chatbot.tracing.schema.Plan` (the audit projection). It carries the
+LLM-planned steps, a ``plan_hash`` over the plan's content, and a ``version``.
+Lean model (D15): a proposed/refined plan is a working draft with NO stored hash
+(``plan_hash == ""``); the hash is computed and stored once, at approval, as the
+fingerprint of exactly what executed. ``version`` stays 1 (refinement mutates the
+plan in place). The fields are defaulted so pre-4e plan files still load.
 """
 from __future__ import annotations
 
@@ -22,7 +23,7 @@ from typing import Any, Literal
 
 from chatbot.identifiers import validate_identifier
 
-PlanStatus = Literal["proposed", "approved"]
+PlanStatus = Literal["proposed", "approved", "cancelled"]
 
 
 @dataclass(frozen=True)
@@ -45,8 +46,9 @@ class StoredPlan:
     created_at_turn: int
     approved_at_turn: int | None = None
     steps: tuple[StoredStep, ...] = ()
-    # hash of the plan CONTENT (summary + steps); recomputed and compared on
-    # resume so an on-disk edit between proposal and approval is detected.
+    # hash of the plan CONTENT (summary + steps). Lean model (D15): empty ("")
+    # while the plan is a proposed/refined draft; set once, at approval, as the
+    # fingerprint of what executed. Nothing compares it on resume.
     plan_hash: str = ""
     version: int = 1
 

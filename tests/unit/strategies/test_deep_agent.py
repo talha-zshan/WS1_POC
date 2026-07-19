@@ -24,10 +24,13 @@ from chatbot.models.client import LLMToolResult, ToolUseBlock
 from chatbot.strategies.base import (
     PROGRESS_DONE,
     PROGRESS_PLAN_APPROVED,
+    PROGRESS_PLAN_CANCELLED,
     PROGRESS_PLAN_PROPOSED,
+    PROGRESS_PLAN_REVISED,
     PROGRESS_STEP_FINISHED,
     PROGRESS_STEP_STARTED,
     PROGRESS_SYNTHESISING,
+    ApprovalIntent,
     ProgressEvent,
     ProgressSink,
     StrategyContext,
@@ -44,6 +47,10 @@ from tests.helpers import (
     build_deep_agent_strategy,
     make_trace_builder,
 )
+
+# The explicit user actions that drive a paused plan (D15). APPROVE is the only
+# one that may open the write gate; the rest keep it closed.
+_APPROVE = ApprovalIntent.APPROVE
 
 
 def _plan_json(*steps: dict[str, Any], summary: str = "Do the work") -> str:
@@ -65,18 +72,21 @@ _TWO_STEPS = _plan_json(
 def _context(
     *,
     pending_plan_id: str | None = None,
+    approval_intent: ApprovalIntent | None = None,
+    message: str = "build me a dashboard UI",
     trace: TraceBuilder | None = None,
     on_progress: ProgressSink | None = None,
 ) -> StrategyContext:
-    user_turn = {"role": "user", "content": "build me a dashboard UI"}
+    user_turn = {"role": "user", "content": message}
     return StrategyContext(
         conversation_id="c-1",
-        user_message="build me a dashboard UI",
+        user_message=message,
         conversation_history=(user_turn,),
         attachments=(),
         user_id="u-1",
         trace=trace or make_trace_builder(),
         pending_plan_id=pending_plan_id,
+        approval_intent=approval_intent,
         on_progress=on_progress,
     )
 
@@ -146,12 +156,13 @@ def test_turn_one_plans_with_one_llm_call_and_pauses(tmp_path: Path) -> None:
     # the plan is shown for approval, step by step
     assert "1. [researcher]" in result.response
     assert "Reply to confirm" in result.response
-    # persisted with steps + content hash for the turn-2 integrity check
+    # persisted as a proposed draft; lean model (D15): NO content hash is stored
+    # until approval — a proposed plan is just words being negotiated.
     stored = PlanStore(plans_dir).get(result.pending_plan_id)
     assert stored is not None
     assert stored.status == "proposed"
     assert len(stored.steps) == 2
-    assert stored.plan_hash != ""
+    assert stored.plan_hash == ""
     # ONE lead LLM call, recorded with its invocation; the gate stays closed
     assert builder.write_gate_open is False
     trace = builder.finalise()
@@ -201,7 +212,9 @@ def test_deep_path_composes_always_on_tiers_and_records_skills_resolved(
     client2 = FakeLLMClient(tool_turns=[_text_turn("done")])
     resumed = _resume_strategy(plans_dir, client2)
     assert result.pending_plan_id is not None
-    resumed.execute(_context(pending_plan_id=result.pending_plan_id))
+    resumed.execute(
+        _context(pending_plan_id=result.pending_plan_id, approval_intent=_APPROVE)
+    )
     specialist_system = client2.tool_calls[0]["system"]
     assert "credentials" in specialist_system
     assert specialist_system.startswith("You are the researcher")
@@ -260,7 +273,9 @@ def test_continuation_approves_executes_and_synthesises(tmp_path: Path) -> None:
     strategy = _resume_strategy(plans_dir, client)
     builder = make_trace_builder()
 
-    result = strategy.execute(_context(pending_plan_id=plan_id, trace=builder))
+    result = strategy.execute(
+        _context(pending_plan_id=plan_id, approval_intent=_APPROVE, trace=builder)
+    )
 
     assert result.next_state is ConversationState.IDLE
     assert result.pending_plan_id is None
@@ -321,7 +336,11 @@ def test_continuation_emits_the_full_milestone_sequence(tmp_path: Path) -> None:
     strategy = _resume_strategy(plans_dir, client)
 
     strategy.execute(
-        _context(pending_plan_id=plan_id, on_progress=events.append)
+        _context(
+            pending_plan_id=plan_id,
+            approval_intent=_APPROVE,
+            on_progress=events.append,
+        )
     )
 
     assert [e.kind for e in events] == [
@@ -352,7 +371,9 @@ def test_a_raising_progress_callback_never_breaks_the_run(tmp_path: Path) -> Non
 
     # the run must complete normally despite every milestone callback raising.
     result = strategy.execute(
-        _context(pending_plan_id=plan_id, on_progress=_boom)
+        _context(
+            pending_plan_id=plan_id, approval_intent=_APPROVE, on_progress=_boom
+        )
     )
     assert result.response == CANNED_ANSWER
     assert result.next_state is ConversationState.IDLE
@@ -369,7 +390,9 @@ def test_dependent_step_receives_the_result_of_its_dependency(
     )
     strategy = _resume_strategy(plans_dir, client)
 
-    strategy.execute(_context(pending_plan_id=plan_id))
+    strategy.execute(
+        _context(pending_plan_id=plan_id, approval_intent=_APPROVE)
+    )
 
     # the writer's task message carries the researcher's result forward
     writer_call = client.tool_calls[1]
@@ -461,7 +484,9 @@ def test_writer_step_self_verifies_in_the_sandbox(tmp_path: Path) -> None:
     )
     builder = make_trace_builder()
 
-    result = strategy.execute(_context(pending_plan_id=plan_id, trace=builder))
+    result = strategy.execute(
+        _context(pending_plan_id=plan_id, approval_intent=_APPROVE, trace=builder)
+    )
 
     assert result.next_state is ConversationState.IDLE
     trace = builder.finalise()
@@ -490,7 +515,9 @@ def test_a_failed_required_step_stops_execution_and_reports(
     strategy = _resume_strategy(plans_dir, client, specialist_step_limit=1)
     builder = make_trace_builder()
 
-    result = strategy.execute(_context(pending_plan_id=plan_id, trace=builder))
+    result = strategy.execute(
+        _context(pending_plan_id=plan_id, approval_intent=_APPROVE, trace=builder)
+    )
 
     assert result.next_state is ConversationState.IDLE
     assert "step 1 (researcher) failed" in result.response
@@ -515,29 +542,224 @@ def test_continuation_with_a_missing_plan_fails_gracefully_to_idle(
     assert result.pending_plan_id is None
 
 
-def test_continuation_with_a_tampered_plan_never_executes(tmp_path: Path) -> None:
+def test_approving_a_stepless_plan_halts_without_opening_the_gate(
+    tmp_path: Path,
+) -> None:
+    # Lean model (D15): a proposed plan carries no stored hash, so there is no
+    # between-turns tamper check; the remaining APPROVE-path guard is that a
+    # step-less plan (a hand-edited/pre-4e file) never opens the gate.
     plans_dir = tmp_path / "plans"
     _, plan_id, _ = _propose(plans_dir, _ONE_STEP)
-    # tamper with the stored plan content after the human saw it
     store = PlanStore(plans_dir)
     stored = store.get(plan_id)
     assert stored is not None
-    store.save(replace(stored, summary="do something else entirely"))
+    store.save(replace(stored, steps=()))
 
     client = FakeLLMClient()
     strategy = _resume_strategy(plans_dir, client)
     builder = make_trace_builder()
 
-    result = strategy.execute(_context(pending_plan_id=plan_id, trace=builder))
+    result = strategy.execute(
+        _context(pending_plan_id=plan_id, approval_intent=_APPROVE, trace=builder)
+    )
 
     assert result.next_state is ConversationState.IDLE
-    assert "no longer matches" in result.response
+    assert "no steps" in result.response
     # the gate never opened and no specialist ran
     assert builder.write_gate_open is False
     assert client.tool_calls == []
     trace = builder.finalise()
     plan_checks = [v for v in trace.validation if v.stage == "plan"]
     assert plan_checks and plan_checks[0].halted is True
+    assert plan_checks[0].checks == ("plan_has_steps",)
+    # the refused plan is still recorded in the turn's trace
+    assert trace.plan is not None and trace.plan.plan_id == plan_id
+
+
+# --- turn 2+: the plan-refinement dialogue (D15) -----------------------------
+
+
+def test_a_missing_intent_defaults_to_refine_never_approve(tmp_path: Path) -> None:
+    # THE FOOTGUN REGRESSION TEST: a continuation with NO explicit intent must
+    # NOT be read as approval — the old bug executed the plan on any message.
+    plans_dir = tmp_path / "plans"
+    _, plan_id, _ = _propose(plans_dir, _ONE_STEP)
+    client = FakeLLMClient()
+    strategy = _resume_strategy(plans_dir, client)
+    builder = make_trace_builder()
+
+    result = strategy.execute(
+        _context(pending_plan_id=plan_id, approval_intent=None, trace=builder)
+    )
+
+    # stays paused, gate closed, plan not approved — no silent execution
+    assert result.next_state is ConversationState.AWAITING_INPUT
+    assert result.pending_plan_id == plan_id
+    assert builder.write_gate_open is False
+    assert client.tool_calls == []  # no specialist ran
+    stored = PlanStore(plans_dir).get(plan_id)
+    assert stored is not None and stored.status == "proposed"
+
+
+def test_suggest_changes_revises_the_plan_in_place_and_repauses(
+    tmp_path: Path,
+) -> None:
+    plans_dir = tmp_path / "plans"
+    _, plan_id, _ = _propose(plans_dir, _ONE_STEP)  # 1 step (researcher)
+    # a fresh client with no scripted text: the revise call (recognised by its
+    # system prefix) returns REVISED_PLAN_JSON — a DIFFERENT, 2-step plan.
+    client = FakeLLMClient()
+    strategy = _resume_strategy(plans_dir, client)
+    builder = make_trace_builder()
+
+    result = strategy.execute(
+        _context(
+            pending_plan_id=plan_id,
+            approval_intent=ApprovalIntent.SUGGEST_CHANGES,
+            message="also write up the findings",
+            trace=builder,
+        )
+    )
+
+    # re-paused for approval; the gate never opened; nothing executed
+    assert result.next_state is ConversationState.AWAITING_INPUT
+    assert result.pending_plan_id == plan_id
+    assert builder.write_gate_open is False
+    assert client.tool_calls == []
+    # the SAME plan id was revised in place: now 2 steps, still proposed
+    stored = PlanStore(plans_dir).get(plan_id)
+    assert stored is not None
+    assert stored.status == "proposed"
+    assert len(stored.steps) == 2
+    assert stored.plan_hash == ""  # lean model: still no stored hash
+    # the revised plan is shown for approval and a revision milestone fired
+    assert "2. [writer]" in result.response
+    trace = builder.finalise()
+    purposes = [inv.purpose for inv in trace.execution.agent_invocations]
+    assert purposes == ["plan_revision"]
+    assert trace.plan is not None
+    assert trace.plan.status == "proposed"
+    assert trace.plan.phase == "awaiting_confirmation"
+    assert trace.plan.approved_version is None
+    # the revision is recorded as a user-driven "revised" origin with the change
+    assert trace.plan.revisions[0].origin == "revised"
+    assert trace.plan.revisions[0].change == "also write up the findings"
+
+
+def test_suggest_changes_emits_a_plan_revised_milestone(tmp_path: Path) -> None:
+    plans_dir = tmp_path / "plans"
+    _, plan_id, _ = _propose(plans_dir, _ONE_STEP)
+    events: list[ProgressEvent] = []
+    strategy = _resume_strategy(plans_dir, FakeLLMClient())
+
+    strategy.execute(
+        _context(
+            pending_plan_id=plan_id,
+            approval_intent=ApprovalIntent.SUGGEST_CHANGES,
+            on_progress=events.append,
+        )
+    )
+
+    assert [e.kind for e in events] == [PROGRESS_PLAN_REVISED]
+
+
+def test_a_revision_that_fails_to_parse_keeps_the_current_plan(
+    tmp_path: Path,
+) -> None:
+    plans_dir = tmp_path / "plans"
+    _, plan_id, _ = _propose(plans_dir, _TWO_STEPS)
+    # scripted text -> the revise call returns unparseable prose, not a plan
+    client = FakeLLMClient(text="hmm, I am not sure how to change that")
+    strategy = _resume_strategy(plans_dir, client)
+    builder = make_trace_builder()
+
+    result = strategy.execute(
+        _context(
+            pending_plan_id=plan_id,
+            approval_intent=ApprovalIntent.SUGGEST_CHANGES,
+            trace=builder,
+        )
+    )
+
+    # honest failure: re-paused, gate closed, the ORIGINAL plan is untouched
+    assert result.next_state is ConversationState.AWAITING_INPUT
+    assert result.pending_plan_id == plan_id
+    assert "current plan is unchanged" in result.response
+    assert builder.write_gate_open is False
+    stored = PlanStore(plans_dir).get(plan_id)
+    assert stored is not None
+    assert stored.status == "proposed"
+    assert len(stored.steps) == 2  # still the original 2-step plan
+    trace = builder.finalise()
+    plan_checks = [v for v in trace.validation if v.stage == "plan"]
+    assert plan_checks and plan_checks[0].halted is True
+    # the turn's trace still shows the (unchanged) paused plan
+    assert trace.plan is not None
+    assert trace.plan.status == "proposed"
+    assert trace.plan.phase == "awaiting_confirmation"
+
+
+def test_ask_answers_and_keeps_the_plan_paused_unchanged(tmp_path: Path) -> None:
+    plans_dir = tmp_path / "plans"
+    _, plan_id, _ = _propose(plans_dir, _TWO_STEPS)
+    client = FakeLLMClient()  # a discuss call falls through to the canned answer
+    strategy = _resume_strategy(plans_dir, client)
+    builder = make_trace_builder()
+
+    result = strategy.execute(
+        _context(
+            pending_plan_id=plan_id,
+            approval_intent=ApprovalIntent.ASK,
+            message="why do you need the writer step?",
+            trace=builder,
+        )
+    )
+
+    # the answer is returned; the plan stays paused and unchanged; gate closed
+    assert result.response == CANNED_ANSWER
+    assert result.next_state is ConversationState.AWAITING_INPUT
+    assert result.pending_plan_id == plan_id
+    assert builder.write_gate_open is False
+    assert client.tool_calls == []  # no specialist ran
+    stored = PlanStore(plans_dir).get(plan_id)
+    assert stored is not None
+    assert stored.status == "proposed"
+    assert len(stored.steps) == 2  # unchanged
+    trace = builder.finalise()
+    purposes = [inv.purpose for inv in trace.execution.agent_invocations]
+    assert purposes == ["plan_discussion"]
+
+
+def test_cancel_discards_the_plan_to_idle_with_no_llm_call(tmp_path: Path) -> None:
+    plans_dir = tmp_path / "plans"
+    _, plan_id, _ = _propose(plans_dir, _TWO_STEPS)
+    events: list[ProgressEvent] = []
+    client = FakeLLMClient()
+    strategy = _resume_strategy(plans_dir, client)
+    builder = make_trace_builder()
+
+    result = strategy.execute(
+        _context(
+            pending_plan_id=plan_id,
+            approval_intent=ApprovalIntent.CANCEL,
+            trace=builder,
+            on_progress=events.append,
+        )
+    )
+
+    assert result.next_state is ConversationState.IDLE
+    assert result.pending_plan_id is None
+    assert builder.write_gate_open is False
+    # no LLM call at all on cancel (neither complete nor complete_with_tools)
+    assert client.calls == []
+    assert client.tool_calls == []
+    assert [e.kind for e in events] == [PROGRESS_PLAN_CANCELLED]
+    stored = PlanStore(plans_dir).get(plan_id)
+    assert stored is not None and stored.status == "cancelled"
+    trace = builder.finalise()
+    assert trace.plan is not None
+    assert trace.plan.status == "cancelled"
+    assert trace.plan.phase == "cancelled"
 
 
 def test_an_already_approved_plan_is_not_reexecuted(tmp_path: Path) -> None:
@@ -552,10 +774,19 @@ def test_an_already_approved_plan_is_not_reexecuted(tmp_path: Path) -> None:
     strategy = _resume_strategy(plans_dir, client)
     builder = make_trace_builder()
 
-    result = strategy.execute(_context(pending_plan_id=plan_id, trace=builder))
+    # even an explicit re-approval must be refused: the status guard runs before
+    # the intent branch, so an already-approved plan is never re-executed.
+    result = strategy.execute(
+        _context(pending_plan_id=plan_id, approval_intent=_APPROVE, trace=builder)
+    )
 
     # a crash after approval must not lead to a double execution of writes
     assert result.next_state is ConversationState.IDLE
     assert "already handled" in result.response
     assert builder.write_gate_open is False
     assert client.tool_calls == []
+    # the turn's trace reflects the already-terminal plan (not plan=None)
+    trace = builder.finalise()
+    assert trace.plan is not None
+    assert trace.plan.status == "approved"
+    assert trace.plan.approved_version == 1

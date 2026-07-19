@@ -28,6 +28,7 @@ import pytest
 
 from chatbot.core.conversation_store import ConversationStore
 from chatbot.core.state import ConversationState
+from chatbot.strategies.base import ApprovalIntent
 from chatbot.tools.github_mcp import GITHUB_PAT_ENV
 from chatbot.tracing.schema import Principal
 
@@ -126,11 +127,13 @@ def test_flagship_journey_opens_a_real_pr_on_a_new_branch(
     assert conversation is not None
     assert conversation.state is ConversationState.AWAITING_INPUT
 
-    # Act — turn 2: the continuation IS the approval (Decision K.1).
+    # Act — turn 2: the human approves explicitly (D15). Approval is a
+    # structured intent, not the message text — only APPROVE opens the gate.
     turn2 = pipeline.process(
         conversation_id=conversation_id,
         message="Approved, go ahead.",
         principal=principal,
+        approval_intent=ApprovalIntent.APPROVE,
     )
 
     # Assert — the journey landed: plan executed, sandbox ran, PR opened.

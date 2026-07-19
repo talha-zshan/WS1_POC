@@ -34,10 +34,17 @@ def _client(make_pipeline: MakePipeline, *, route: str) -> TestClient:
     return TestClient(create_app(chat_service=service))
 
 
-def _post(client: TestClient, conversation_id: str, message: str) -> dict:
-    response = client.post(
-        "/api/chat", json={"conversation_id": conversation_id, "message": message}
-    )
+def _post(
+    client: TestClient,
+    conversation_id: str,
+    message: str,
+    *,
+    intent: str | None = None,
+) -> dict:
+    payload = {"conversation_id": conversation_id, "message": message}
+    if intent is not None:
+        payload["intent"] = intent
+    response = client.post("/api/chat", json=payload)
     assert response.status_code == 200, response.text
     return response.json()
 
@@ -82,13 +89,75 @@ def test_approving_resumes_the_plan_and_completes(
 ) -> None:
     client = _client(make_pipeline, route="deep")
     _post(client, "c-1", "plan a migration")
-    # any next message on a paused conversation IS the approval (continuation).
-    body = _post(client, "c-1", "looks good, go ahead")
+    # D15: approval is an EXPLICIT intent, not any message.
+    body = _post(client, "c-1", "Approve and proceed.", intent="approve")
     assert body["state"] == "idle"
     assert body["plan"] is None
     assert body["pending_plan_id"] is None
     assert body["awaiting_approval"] is False
     assert body["response"]
+
+
+def test_a_free_text_message_during_a_pause_does_not_approve(
+    make_pipeline: MakePipeline,
+) -> None:
+    # THE FOOTGUN: a message typed during a pause with no explicit intent must
+    # NOT approve — it refines and re-pauses, never silently executing.
+    client = _client(make_pipeline, route="deep")
+    first = _post(client, "c-1", "plan a migration")
+    body = _post(client, "c-1", "actually use Rust instead")
+    assert body["state"] == "awaiting_input"
+    assert body["awaiting_approval"] is True
+    assert body["pending_plan_id"] == first["pending_plan_id"]  # same plan, paused
+    assert body["plan"] is not None
+
+
+def test_suggest_changes_returns_a_revised_plan_card(
+    make_pipeline: MakePipeline,
+) -> None:
+    client = _client(make_pipeline, route="deep")
+    _post(client, "c-1", "plan a migration")  # DEFAULT_PLAN_JSON: 1 step
+    body = _post(client, "c-1", "also write it up", intent="suggest_changes")
+    # re-paused with the revised plan (the fake's revision has 2 steps)
+    assert body["state"] == "awaiting_input"
+    assert body["awaiting_approval"] is True
+    assert body["plan"] is not None
+    assert len(body["plan"]["steps"]) == 2
+
+
+def test_cancel_discards_the_plan_and_returns_to_idle(
+    make_pipeline: MakePipeline,
+) -> None:
+    client = _client(make_pipeline, route="deep")
+    _post(client, "c-1", "plan a migration")
+    body = _post(client, "c-1", "Cancel this plan.", intent="cancel")
+    assert body["state"] == "idle"
+    assert body["plan"] is None
+    assert body["pending_plan_id"] is None
+    assert body["awaiting_approval"] is False
+
+
+def test_plan_card_exposes_the_version(make_pipeline: MakePipeline) -> None:
+    client = _client(make_pipeline, route="deep")
+    plan = _post(client, "c-1", "plan a migration")["plan"]
+    assert plan["version"] == 1
+
+
+def test_a_garbage_intent_is_rejected_not_coerced(
+    make_pipeline: MakePipeline,
+) -> None:
+    # D15 safety: intent is a typed enum at the boundary — an unknown value from
+    # a network client is a 422, never coerced toward approval.
+    client = _client(make_pipeline, route="deep")
+    response = client.post(
+        "/api/chat",
+        json={
+            "conversation_id": "c-1",
+            "message": "run it now",
+            "intent": "execute_now_please",
+        },
+    )
+    assert response.status_code == 422
 
 
 def test_unsafe_conversation_id_is_rejected(make_pipeline: MakePipeline) -> None:

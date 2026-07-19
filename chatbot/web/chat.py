@@ -9,8 +9,16 @@ can render the steps with an Approve button.
 
 The web layer is a pure consumer here: it never writes conversation or plan state
 (single-writer rule — only the pipeline/strategy does) and never constructs a
-trace. Approval is implicit in the pipeline's continuation handling: any next
-message on a paused conversation resumes and approves the plan.
+trace.
+
+Approval is an EXPLICIT, structured signal (D15). A paused plan is negotiated
+over several turns; each request carries the user's intent
+(approve / suggest_changes / ask / cancel) from an explicit UI action, and the
+deep agent's write gate opens only on ``approve``. A message with no intent is
+treated as a refinement, never approval — so a free-text message typed during a
+pause can never silently execute the plan. After a refinement the conversation
+re-pauses (a new plan card renders); after cancel it returns to IDLE. All three
+outcomes flow through the same post-turn reload below — no special handling.
 """
 from __future__ import annotations
 
@@ -28,7 +36,7 @@ from chatbot.core.conversation_store import ConversationStore
 from chatbot.core.pipeline import Pipeline
 from chatbot.core.state import ConversationState
 from chatbot.identifiers import validate_identifier
-from chatbot.strategies.base import ProgressEvent, ProgressSink
+from chatbot.strategies.base import ApprovalIntent, ProgressEvent, ProgressSink
 from chatbot.strategies.deep_agent.plan_store import PlanStatus, PlanStore, StoredPlan
 from chatbot.tracing.schema import Principal
 from chatbot.web.progress import event_to_dict, sse_frame
@@ -44,6 +52,10 @@ _MAX_CONVERSATION_ID = 128
 class ChatRequest(BaseModel):
     conversation_id: str = Field(min_length=1, max_length=_MAX_CONVERSATION_ID)
     message: str
+    # The user's action on a paused plan (D15). Absent on a fresh request and on
+    # a free-text message during a pause — which the deep agent then treats as a
+    # refinement, never approval. Only "approve" can open the write gate.
+    intent: ApprovalIntent | None = None
 
 
 class PlanStepView(BaseModel):
@@ -59,6 +71,9 @@ class PlanView(BaseModel):
     summary: str
     status: PlanStatus
     steps: list[PlanStepView]
+    # bumps only conceptually — the lean model keeps version at 1 (D15); exposed
+    # so the UI can render a refined plan as a fresh card without guessing.
+    version: int
 
 
 class ChatResponse(BaseModel):
@@ -76,6 +91,7 @@ def _plan_view(plan: StoredPlan) -> PlanView:
         plan_id=plan.plan_id,
         summary=plan.summary,
         status=plan.status,
+        version=plan.version,
         steps=[
             PlanStepView(
                 id=step.id,
@@ -105,9 +121,18 @@ class ChatService:
         self._plans = plan_store
         self._principal = principal
 
-    def send(self, *, conversation_id: str, message: str) -> ChatResponse:
+    def send(
+        self,
+        *,
+        conversation_id: str,
+        message: str,
+        intent: ApprovalIntent | None = None,
+    ) -> ChatResponse:
         return self._run_turn(
-            conversation_id=conversation_id, message=message, on_progress=None
+            conversation_id=conversation_id,
+            message=message,
+            intent=intent,
+            on_progress=None,
         )
 
     def _run_turn(
@@ -115,6 +140,7 @@ class ChatService:
         *,
         conversation_id: str,
         message: str,
+        intent: ApprovalIntent | None,
         on_progress: ProgressSink | None,
     ) -> ChatResponse:
         result = self._pipeline.process(
@@ -122,6 +148,7 @@ class ChatService:
             message=message,
             principal=self._principal,
             on_progress=on_progress,
+            approval_intent=intent,
         )
         # PipelineResult carries only response + trace_id; reload the conversation
         # to learn the state the strategy transitioned to and any pending plan.
@@ -160,7 +187,13 @@ class ChatService:
             logger.warning("could not load plan %s: %s", plan_id, exc)
             return None
 
-    def stream(self, *, conversation_id: str, message: str) -> Iterator[str]:
+    def stream(
+        self,
+        *,
+        conversation_id: str,
+        message: str,
+        intent: ApprovalIntent | None = None,
+    ) -> Iterator[str]:
         """Run one turn and stream its progress + final result as SSE frames.
 
         ``pipeline.process`` is synchronous and blocking, so it runs in a worker
@@ -181,6 +214,7 @@ class ChatService:
                 response = self._run_turn(
                     conversation_id=conversation_id,
                     message=message,
+                    intent=intent,
                     on_progress=on_progress,
                 )
                 events.put(("result", response))
@@ -213,7 +247,9 @@ def build_router(service: ChatService) -> APIRouter:
     def post_chat(request: ChatRequest) -> ChatResponse:
         _validate(request.conversation_id)
         return service.send(
-            conversation_id=request.conversation_id, message=request.message
+            conversation_id=request.conversation_id,
+            message=request.message,
+            intent=request.intent,
         )
 
     @router.post("/chat/stream")
@@ -223,7 +259,9 @@ def build_router(service: ChatService) -> APIRouter:
         _validate(request.conversation_id)
         return StreamingResponse(
             service.stream(
-                conversation_id=request.conversation_id, message=request.message
+                conversation_id=request.conversation_id,
+                message=request.message,
+                intent=request.intent,
             ),
             media_type="text/event-stream",
         )

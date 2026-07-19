@@ -20,7 +20,10 @@ from chatbot.models.pricing import Pricing
 from chatbot.models.resolver import ModelResolver
 from chatbot.skills.registry import SkillRegistry
 from chatbot.strategies.deep_agent.plan_store import PlanStore
-from chatbot.strategies.deep_agent.planning import PLANNING_SYSTEM_PREFIX
+from chatbot.strategies.deep_agent.planning import (
+    PLANNING_SYSTEM_PREFIX,
+    REVISE_SYSTEM_PREFIX,
+)
 from chatbot.strategies.deep_agent.strategy import DeepAgentStrategy
 from chatbot.strategies.fast.strategy import FastStrategy
 from chatbot.strategies.react.strategy import ReactStrategy
@@ -44,6 +47,31 @@ DEFAULT_PLAN_JSON = json.dumps(
                 "required": True,
                 "depends_on": [],
             }
+        ],
+    }
+)
+# What the fake returns to a plan-REVISION call (D15) when no text is scripted: a
+# DIFFERENT valid plan (a second writer step), so a test can prove that a
+# "suggest changes" turn actually revised the plan (new summary + extra step)
+# rather than re-proposing the original.
+REVISED_PLAN_JSON = json.dumps(
+    {
+        "summary": "Research the request, then write up the findings",
+        "steps": [
+            {
+                "id": 1,
+                "agent": "researcher",
+                "task": "Gather the facts needed to answer the request",
+                "required": True,
+                "depends_on": [],
+            },
+            {
+                "id": 2,
+                "agent": "writer",
+                "task": "Write up the findings for the user",
+                "required": True,
+                "depends_on": [1],
+            },
         ],
     }
 )
@@ -123,6 +151,14 @@ class FakeLLMClient:
         )
         if is_planning and not self._text_was_set:
             text = DEFAULT_PLAN_JSON
+        # A plan-revision call (D15) returns a DIFFERENT plan so tests can tell a
+        # real revision from a re-proposal. Discuss calls have no special prefix
+        # handling — they fall through to the canned answer, like synthesis.
+        is_revising = system is not None and system.startswith(
+            REVISE_SYSTEM_PREFIX
+        )
+        if is_revising and not self._text_was_set:
+            text = REVISED_PLAN_JSON
         return LLMResult(
             text=text,
             model=self._model_override or model,

@@ -73,6 +73,7 @@ def main() -> int:
     _load_pat_from_dotenv()
 
     from chatbot.core.pipeline import build_pipeline
+    from chatbot.strategies.base import ApprovalIntent
     from chatbot.tracing.schema import Principal
     from config.settings import settings
 
@@ -105,6 +106,7 @@ def main() -> int:
         conversation_id=conversation_id,
         message="Approved, go ahead.",
         principal=principal,
+        approval_intent=ApprovalIntent.APPROVE,
     )
     print(f"\n{turn2.response}\n")
     _print_actions(settings.traces_dir, turn2.trace_id)

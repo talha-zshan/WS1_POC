@@ -45,9 +45,12 @@ _HELP = """commands:
   /skills [name]         list resolved skills by tier (or show one skill's body)
   /add-skill <path.md>   ingest a user skill from a .md file (offline)
   /remove-skill [n|name] remove one of your user skills (lists if no arg)
+  /approve               approve a paused deep-agent plan and run it
+  /cancel                discard a paused deep-agent plan
+  /ask <question>        ask about a paused plan without changing it
   /help                  show this help
   /exit, /quit           leave
-anything else is sent to the bot."""
+anything else is sent to the bot (during a plan pause, that refines the plan)."""
 
 
 def _new_id() -> str:
@@ -186,6 +189,7 @@ def main() -> None:
     from chatbot.skills.ingest import add_user_skill, remove_user_skill
     from chatbot.skills.registry import SkillRegistry
     from chatbot.skills.store_interface import LocalSkillStore
+    from chatbot.strategies.base import ApprovalIntent
     from chatbot.tracing.schema import Principal
     from config.settings import settings
 
@@ -282,6 +286,27 @@ def main() -> None:
                     principal.user_id,
                     arg,
                 )
+            elif cmd in {"approve", "cancel", "ask"}:
+                # explicit actions on a paused deep-agent plan (D15). A bare
+                # message during a pause refines the plan; only /approve runs it.
+                if cmd == "ask" and not arg:
+                    print("  usage: /ask <question about the plan>")
+                    print()
+                    continue
+                intent = {
+                    "approve": ApprovalIntent.APPROVE,
+                    "cancel": ApprovalIntent.CANCEL,
+                    "ask": ApprovalIntent.ASK,
+                }[cmd]
+                message = arg or f"{cmd.capitalize()} the plan."
+                result = pipeline.process(
+                    conversation_id=conversation_id,
+                    message=message,
+                    principal=principal,
+                    approval_intent=intent,
+                )
+                print(f"bot> {result.response}")
+                print(f"     {_footer(settings.traces_dir, result.trace_id)}")
             else:
                 print(f"  unknown command: /{cmd}  (try /help)")
             print()

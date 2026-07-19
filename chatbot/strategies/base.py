@@ -9,12 +9,30 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
+from enum import Enum
 from typing import Any, Protocol
 
 from chatbot.core.state import ConversationState
 from chatbot.tracing.trace import TraceBuilder
 
 logger = logging.getLogger(__name__)
+
+
+class ApprovalIntent(Enum):
+    """What the user wants done with a plan they are being shown (deep agent).
+
+    A plan paused at ``AWAITING_INPUT`` is negotiated over several turns. The
+    intent is a STRUCTURED signal carried from an explicit user action (a UI
+    button), never inferred from the message text — so the write gate is
+    deterministic: only ``APPROVE`` can open it (Decision K / D15). Everything
+    else keeps the gate closed and re-pauses, so a message can never be silently
+    read as approval.
+    """
+
+    APPROVE = "approve"           # execute the plan (the one and only gate-opener)
+    SUGGEST_CHANGES = "suggest_changes"  # revise the plan, then re-pause
+    ASK = "ask"                   # answer a question about the plan; plan unchanged
+    CANCEL = "cancel"             # discard the plan; return to IDLE
 
 
 @dataclass(frozen=True)
@@ -38,6 +56,8 @@ class ProgressEvent:
 # ProgressEvent.kind values.
 # Deep-agent milestones:
 PROGRESS_PLAN_PROPOSED = "plan_proposed"
+PROGRESS_PLAN_REVISED = "plan_revised"      # a refined plan, re-paused for approval
+PROGRESS_PLAN_CANCELLED = "plan_cancelled"  # the user discarded the plan
 PROGRESS_PLAN_APPROVED = "plan_approved"
 PROGRESS_STEP_STARTED = "step_started"
 PROGRESS_STEP_FINISHED = "step_finished"
@@ -84,6 +104,12 @@ class StrategyContext:
     # deep agent reads this to tell a fresh request (None -> propose a new plan)
     # from a continuation (set -> resume that plan). Fast/ReAct ignore it.
     pending_plan_id: str | None = None
+    # The user's intent for a plan they are being shown (deep agent, D15). Set
+    # only when resuming a paused plan; carried from an explicit UI action, not
+    # inferred from the message. None on a fresh request and for fast/react. The
+    # deep lead treats a missing intent on a resume as SUGGEST_CHANGES (the safe
+    # default — never APPROVE), so no message can silently open the write gate.
+    approval_intent: ApprovalIntent | None = None
     # Optional fire-and-forget progress sink (D14-c). When set, the deep agent
     # emits ProgressEvents at its milestones so a UI can stream live progress;
     # the HTTP layer bridges it to SSE. Defaulted None so the CLI, tests, and

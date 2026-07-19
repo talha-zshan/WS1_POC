@@ -5,13 +5,21 @@ The lead owns the deep path end to end (PRD §5/§7):
   turn 1  — free-plan with ONE LLM call (opus, ``strategy:deep_agent``), parse
             + validate the plan in code, persist it with a content hash, show
             it, and pause for confirmation (AWAITING_INPUT + pending_plan_id).
-  turn 2  — the continuation IS the approval (Decision K.1). Re-verify the
-            stored plan against its hash (the plan executed must be the plan
-            the human saw), open the trace write gate (Decision K), execute
-            the steps in dependency order by delegating to the block-4d
-            specialists via ``run_specialist`` (each records its own
-            correct-by-construction AgentInvocation), then synthesise the
-            final answer with one more lead LLM call.
+  turn 2+ — a multi-turn confirmation dialogue (D15). The user's intent is a
+            STRUCTURED signal (approve / suggest_changes / ask / cancel from an
+            explicit UI action), never inferred from the message text, so the
+            write gate is deterministic:
+              approve         — hash the plan (the fingerprint of what will run),
+                                open the write gate (Decision K), execute the
+                                steps in dependency order via ``run_specialist``,
+                                synthesise the final answer with one lead call.
+              suggest_changes — revise the plan in place with one lead call, then
+                                re-pause for approval. Gate stays closed.
+              ask             — answer a question about the plan with one lead
+                                call; plan unchanged, re-pause. Gate stays closed.
+              cancel          — discard the plan, return to IDLE. No LLM, no gate.
+            A missing intent defaults to suggest_changes — never approve — so no
+            message can silently execute a plan.
 
 Honest failure over silent recovery (Phase 4 scope): an unparseable or invalid
 plan fails the turn without storing anything; a failed REQUIRED step stops
@@ -27,7 +35,7 @@ import logging
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from typing import Any
+from typing import Any, assert_never
 
 from chatbot.core.registries import ToolRegistry
 from chatbot.core.state import (
@@ -42,10 +50,13 @@ from chatbot.skills.registry import SkillRegistry
 from chatbot.strategies.base import (
     PROGRESS_DONE,
     PROGRESS_PLAN_APPROVED,
+    PROGRESS_PLAN_CANCELLED,
     PROGRESS_PLAN_PROPOSED,
+    PROGRESS_PLAN_REVISED,
     PROGRESS_STEP_FINISHED,
     PROGRESS_STEP_STARTED,
     PROGRESS_SYNTHESISING,
+    ApprovalIntent,
     ProgressEvent,
     StrategyContext,
     StrategyResult,
@@ -57,8 +68,10 @@ from chatbot.strategies.deep_agent.agents.reviewer import build_reviewer
 from chatbot.strategies.deep_agent.agents.writer import build_writer
 from chatbot.strategies.deep_agent.plan_store import PlanStore, StoredPlan, StoredStep
 from chatbot.strategies.deep_agent.planning import (
+    DISCUSS_SYSTEM_PROMPT,
     PLAN_AGENT_ROSTER,
     PLANNING_SYSTEM_PROMPT,
+    REVISE_SYSTEM_PROMPT,
     parse_plan_text,
     plan_hash_for,
     present_plan,
@@ -106,12 +119,20 @@ _UNPLANNABLE_RESPONSE = (
 _LOST_PLAN_RESPONSE = (
     "I lost track of the plan we were discussing. Could you restate the request?"
 )
-_INTEGRITY_RESPONSE = (
-    "The stored plan no longer matches what I proposed to you, so I won't "
-    "execute it. Please restate the request and I'll plan it again."
-)
 _ALREADY_HANDLED_RESPONSE = (
     "That plan was already handled. Tell me what you'd like to do next."
+)
+_CANCELLED_RESPONSE = (
+    "Okay, I've discarded that plan and taken no action. "
+    "Let me know if there's anything else you'd like to do."
+)
+_REVISE_FAILED_RESPONSE = (
+    "I couldn't turn that into a workable revision of the plan. The current "
+    "plan is unchanged — could you restate the change you'd like?"
+)
+_EMPTY_PLAN_RESPONSE = (
+    "The stored plan has no steps, so there's nothing to run. "
+    "Please restate the request and I'll plan it again."
 )
 
 
@@ -205,6 +226,10 @@ class DeepAgentStrategy:
             self._audit_cross_refs(context)
             return StrategyResult(response=_UNPLANNABLE_RESPONSE)
 
+        # Lean model (D15): a proposed/refined plan is a working draft — no
+        # content hash is stored until approval. The hash is computed once, at
+        # approval, as the fingerprint of exactly what will execute. The trace
+        # still shows a content hash every turn (see _trace_plan).
         plan = StoredPlan(
             plan_id=f"plan-{uuid.uuid4()}",
             conversation_id=context.conversation_id,
@@ -212,8 +237,6 @@ class DeepAgentStrategy:
             summary=parsed.summary,
             created_at_turn=_turn_number(context.conversation_history),
             steps=parsed.steps,
-            plan_hash=plan_hash_for(parsed.summary, parsed.steps),
-            version=1,
         )
         self._plans.save(plan)
         context.trace.set_plan(
@@ -235,11 +258,18 @@ class DeepAgentStrategy:
             pending_plan_id=plan.plan_id,
         )
 
-    # --- turn 2: approve + execute + synthesise --------------------------
+    # --- turn 2+: the plan-refinement dialogue (D15) ---------------------
 
     def _resume(
         self, context: StrategyContext, plan_id: str, always_on: str
     ) -> StrategyResult:
+        """Handle one turn of the confirmation dialogue for a paused plan.
+
+        The user's intent is a STRUCTURED signal (an explicit UI action), never
+        inferred from the message text — so the write gate is deterministic:
+        only APPROVE reaches ``open_write_gate()``. A missing intent defaults to
+        SUGGEST_CHANGES (never APPROVE), so no message can silently execute.
+        """
         plan = self._plans.get(plan_id)
         if plan is None:
             # the conversation points at a plan we can't load: fail back to IDLE
@@ -249,41 +279,224 @@ class DeepAgentStrategy:
                 response=_LOST_PLAN_RESPONSE, next_state=ConversationState.IDLE
             )
         if plan.status != "proposed":
-            # a plan resumed twice (e.g. a crash after approval left the pending
-            # id behind) must NOT re-execute — its writes already happened.
+            # a plan resumed after it was already approved/cancelled (e.g. a crash
+            # left the pending id behind) must NOT re-execute — writes may already
+            # have happened.
+            terminal_phase = (
+                DeepAgentPhase.CANCELLED
+                if plan.status == "cancelled"
+                else DeepAgentPhase.COMPLETE
+            )
+            context.trace.set_plan(
+                self._trace_plan(
+                    plan,
+                    status=plan.status,
+                    phase=terminal_phase.value,
+                    confirmed_at_turn=plan.approved_at_turn,
+                    approved_version=(
+                        plan.version if plan.status == "approved" else None
+                    ),
+                )
+            )
             self._audit_cross_refs(context)
             return StrategyResult(
                 response=_ALREADY_HANDLED_RESPONSE,
                 next_state=ConversationState.IDLE,
             )
-        if not plan.steps or plan_hash_for(plan.summary, plan.steps) != plan.plan_hash:
-            # Decision K integrity check: the plan on disk must be exactly the
-            # plan the human saw. A mismatch (or a step-less pre-4e file) means
-            # we cannot know what was approved — never execute it.
+
+        intent = context.approval_intent or ApprovalIntent.SUGGEST_CHANGES
+        if intent is ApprovalIntent.CANCEL:
+            return self._cancel(context, plan)
+        if intent is ApprovalIntent.ASK:
+            return self._discuss(context, plan, always_on)
+        if intent is ApprovalIntent.SUGGEST_CHANGES:
+            return self._revise(context, plan, always_on)
+        if intent is ApprovalIntent.APPROVE:
+            return self._approve_and_execute(context, plan, always_on)
+        # Fail SAFE, never fail OPEN: APPROVE is matched explicitly, so a new or
+        # unrecognised intent halts the turn (the pipeline's handler writes the
+        # trace) instead of falling through and opening the write gate.
+        assert_never(intent)
+
+    def _cancel(
+        self, context: StrategyContext, plan: StoredPlan
+    ) -> StrategyResult:
+        """Discard a proposed plan: no LLM call, no writes, back to IDLE."""
+        self._plans.save(replace(plan, status="cancelled"))
+        context.trace.set_plan(
+            self._trace_plan(
+                plan,
+                status="cancelled",
+                phase=DeepAgentPhase.CANCELLED.value,
+                confirmed_at_turn=None,
+                approved_version=None,
+            )
+        )
+        self._emit(context, PROGRESS_PLAN_CANCELLED, detail=plan.summary)
+        self._audit_cross_refs(context)
+        return StrategyResult(
+            response=_CANCELLED_RESPONSE,
+            next_state=conversation_state_for_phase(DeepAgentPhase.CANCELLED),
+            pending_plan_id=None,
+        )
+
+    def _discuss(
+        self, context: StrategyContext, plan: StoredPlan, always_on: str
+    ) -> StrategyResult:
+        """Answer a question about the plan; the plan is unchanged and stays paused."""
+        result = self._lead_call(
+            context,
+            purpose="plan_discussion",
+            system=_with_always_on(DISCUSS_SYSTEM_PROMPT, always_on),
+            messages=list(context.conversation_history),
+        )
+        # re-record the (unchanged) paused plan so this turn's trace is complete
+        context.trace.set_plan(
+            self._trace_plan(
+                plan,
+                status="proposed",
+                phase=DeepAgentPhase.AWAITING_CONFIRMATION.value,
+                confirmed_at_turn=None,
+                approved_version=None,
+            )
+        )
+        self._audit_cross_refs(context)
+        return StrategyResult(
+            response=result.text,
+            next_state=conversation_state_for_phase(
+                DeepAgentPhase.AWAITING_CONFIRMATION
+            ),
+            pending_plan_id=plan.plan_id,
+        )
+
+    def _revise(
+        self, context: StrategyContext, plan: StoredPlan, always_on: str
+    ) -> StrategyResult:
+        """Revise the plan in place per the user's change, then re-pause.
+
+        Lean model (D15): the revision mutates the same plan (id and status
+        unchanged — still ``proposed``); no version bump, no stored hash. The
+        write gate stays closed — a revised plan must be approved like any other.
+        """
+        result = self._lead_call(
+            context,
+            purpose="plan_revision",
+            system=_with_always_on(REVISE_SYSTEM_PROMPT, always_on),
+            messages=list(context.conversation_history),
+        )
+        try:
+            parsed = parse_plan_text(result.text)
+        except ValueError as exc:
             context.trace.add_validation(
                 ValidationCheckpoint(
                     stage="plan",
                     result="fail",
-                    checks=("approved_content_hash_matches",),
-                    findings=(
-                        f"stored plan {plan.plan_id} failed its content-hash "
-                        "integrity check on resume",
-                    ),
+                    checks=("parseable",),
+                    findings=(str(exc),),
                     halted=True,
                     at=now_iso(),
                 )
             )
+            return self._revision_failed(context, plan)
+
+        checkpoint = validate_plan(
+            steps=parsed.steps, registered_agents=PLAN_AGENT_ROSTER, at=now_iso()
+        )
+        context.trace.add_validation(checkpoint)
+        if checkpoint.halted:
+            return self._revision_failed(context, plan)
+
+        revised = replace(plan, summary=parsed.summary, steps=parsed.steps)
+        self._plans.save(revised)
+        context.trace.set_plan(
+            self._trace_plan(
+                revised,
+                status="proposed",
+                phase=DeepAgentPhase.AWAITING_CONFIRMATION.value,
+                confirmed_at_turn=None,
+                approved_version=None,
+                origin="revised",
+                change=context.user_message,
+            )
+        )
+        self._emit(context, PROGRESS_PLAN_REVISED, detail=revised.summary)
+        self._audit_cross_refs(context)
+        return StrategyResult(
+            response=present_plan(revised.summary, revised.steps),
+            next_state=conversation_state_for_phase(
+                DeepAgentPhase.AWAITING_CONFIRMATION
+            ),
+            pending_plan_id=revised.plan_id,
+        )
+
+    def _revision_failed(
+        self, context: StrategyContext, plan: StoredPlan
+    ) -> StrategyResult:
+        """A revision that didn't parse/validate: keep the current plan, re-pause."""
+        # record the (unchanged) paused plan so this turn's trace is complete —
+        # every re-pause path carries a plan block with a content hash.
+        context.trace.set_plan(
+            self._trace_plan(
+                plan,
+                status="proposed",
+                phase=DeepAgentPhase.AWAITING_CONFIRMATION.value,
+                confirmed_at_turn=None,
+                approved_version=None,
+            )
+        )
+        self._audit_cross_refs(context)
+        return StrategyResult(
+            response=_REVISE_FAILED_RESPONSE,
+            next_state=conversation_state_for_phase(
+                DeepAgentPhase.AWAITING_CONFIRMATION
+            ),
+            pending_plan_id=plan.plan_id,
+        )
+
+    def _approve_and_execute(
+        self, context: StrategyContext, plan: StoredPlan, always_on: str
+    ) -> StrategyResult:
+        if not plan.steps:
+            # a step-less plan (a hand-edited/pre-4e file) has nothing to run:
+            # halt honestly rather than open the gate over an empty plan.
+            context.trace.add_validation(
+                ValidationCheckpoint(
+                    stage="plan",
+                    result="fail",
+                    checks=("plan_has_steps",),
+                    findings=(f"stored plan {plan.plan_id} has no steps",),
+                    halted=True,
+                    at=now_iso(),
+                )
+            )
+            # record the plan we refused to approve so the turn's trace shows it
+            context.trace.set_plan(
+                self._trace_plan(
+                    plan,
+                    status="proposed",
+                    phase=DeepAgentPhase.AWAITING_CONFIRMATION.value,
+                    confirmed_at_turn=None,
+                    approved_version=None,
+                )
+            )
             self._audit_cross_refs(context)
             return StrategyResult(
-                response=_INTEGRITY_RESPONSE, next_state=ConversationState.IDLE
+                response=_EMPTY_PLAN_RESPONSE, next_state=ConversationState.IDLE
             )
 
         turn = _turn_number(context.conversation_history)
-        approved = replace(plan, status="approved", approved_at_turn=turn)
+        # Lean model (D15): the content hash is computed ONCE, here — the
+        # fingerprint of exactly what will execute, recorded on the approved plan.
+        approved = replace(
+            plan,
+            status="approved",
+            approved_at_turn=turn,
+            plan_hash=plan_hash_for(plan.summary, plan.steps),
+        )
         self._plans.save(approved)
         # Decision K: human approval is what authorises external writes — the
-        # gate opens here and only here, after the hash-verified plan flips to
-        # approved, and lasts for this request's builder only.
+        # gate opens here and only here, after the explicit APPROVE intent flips
+        # the plan to approved, and lasts for this request's builder only.
         context.trace.open_write_gate()
         self._emit(context, PROGRESS_PLAN_APPROVED, detail=approved.summary)
 
@@ -539,15 +752,22 @@ class DeepAgentStrategy:
         phase: str,
         confirmed_at_turn: int | None,
         approved_version: int | None,
+        origin: str = "generated",
+        change: str | None = None,
         state: _ExecutionState | None = None,
     ) -> Plan:
         statuses: Mapping[int, str] = state.statuses if state else {}
         result_refs: Mapping[int, str | None] = state.result_refs if state else {}
+        # Lean model (D15): the trace's hash is computed from the CURRENT plan
+        # content, not a stored field (which is empty until approval). So every
+        # turn's trace carries a real content hash and invariant #5 holds
+        # (current_plan_hash == revisions[approved_version-1].plan_hash).
+        content_hash = plan_hash_for(plan.summary, plan.steps)
         return Plan(
             plan_id=plan.plan_id,
             plan_origin="free_planned",
             workflow_id=None,
-            current_plan_hash=plan.plan_hash,
+            current_plan_hash=content_hash,
             status=status,
             phase=phase,
             created_at_turn=plan.created_at_turn,
@@ -555,9 +775,10 @@ class DeepAgentStrategy:
             revisions=(
                 PlanRevision(
                     version=plan.version,
-                    plan_hash=plan.plan_hash,
+                    plan_hash=content_hash,
                     created_at_turn=plan.created_at_turn,
-                    origin="generated",
+                    origin=origin,
+                    change=change,
                 ),
             ),
             approved_version=approved_version,

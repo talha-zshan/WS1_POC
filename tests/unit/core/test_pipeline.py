@@ -17,7 +17,11 @@ from chatbot.core.router import RouteDecision
 from chatbot.core.state import ConversationState
 from chatbot.models.pricing import Pricing
 from chatbot.models.resolver import ModelResolver
-from chatbot.strategies.base import StrategyContext, StrategyResult
+from chatbot.strategies.base import (
+    ApprovalIntent,
+    StrategyContext,
+    StrategyResult,
+)
 from chatbot.tracing.schema import Principal
 from chatbot.tracing.store import TraceStore
 from tests.helpers import (
@@ -248,8 +252,13 @@ def test_deep_continuation_turn_resumes_the_plan_and_completes(
         conversation_id="c-1", message="plan a big migration", principal=principal
     )
 
+    # D15: approval is an explicit structured intent, not any message; the
+    # pipeline threads it through to the deep agent's confirmation dialogue.
     result = pipeline.process(
-        conversation_id="c-1", message="looks good, go ahead", principal=principal
+        conversation_id="c-1",
+        message="looks good, go ahead",
+        principal=principal,
+        approval_intent=ApprovalIntent.APPROVE,
     )
 
     conversation = ConversationStore(root / "conversations").get("c-1")
@@ -263,6 +272,33 @@ def test_deep_continuation_turn_resumes_the_plan_and_completes(
     assert [c["agent"] for c in trace["llm_calls"]] == ["researcher", "lead"]
     assert trace["plan"]["status"] == "complete"
     assert trace["plan"]["approved_version"] == 1
+    assert trace["actions_taken"] == []
+
+
+def test_deep_continuation_without_approve_intent_does_not_execute(
+    make_pipeline: MakePipeline, principal: Principal
+) -> None:
+    # D15 footgun guard at the pipeline level: a continuation message with NO
+    # approval intent must NOT execute the plan — it re-pauses (treated as a
+    # refinement), so no message can silently open the write gate.
+    pipeline, root = make_pipeline(route="deep")
+    pipeline.process(
+        conversation_id="c-1", message="plan a big migration", principal=principal
+    )
+
+    result = pipeline.process(
+        conversation_id="c-1",
+        message="actually, do it in Rust instead",
+        principal=principal,
+    )
+
+    conversation = ConversationStore(root / "conversations").get("c-1")
+    assert conversation is not None
+    assert conversation.state is ConversationState.AWAITING_INPUT
+    assert conversation.pending_plan_id is not None  # still paused, not cleared
+    trace = _trace(root, result.trace_id)
+    # the lead only revised the plan (no specialist/synthesis execution)
+    assert trace["plan"]["status"] == "proposed"
     assert trace["actions_taken"] == []
 
 
