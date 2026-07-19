@@ -31,6 +31,7 @@ function deepPause(): ChatResponse {
       plan_id: "plan-1",
       summary: "migrate the service",
       status: "proposed",
+      version: 1,
       steps: [
         { id: 1, agent: "researcher", task: "read the repo", required: true, depends_on: [] },
         { id: 2, agent: "writer", task: "write the change", required: true, depends_on: [1] },
@@ -74,6 +75,14 @@ function mockStreams(...framesPerCall: object[][]): void {
   );
 }
 
+// The JSON body of the nth fetch call (default: the most recent).
+function fetchBody(index = -1): { message: string; intent?: string } {
+  const calls = (globalThis.fetch as unknown as { mock: { calls: unknown[][] } })
+    .mock.calls;
+  const call = calls.at(index)!;
+  return JSON.parse((call[1] as { body: string }).body);
+}
+
 test("streams a fast turn and shows the assistant reply", async () => {
   mockStreams([progress("thinking"), result(fastReply("because it was empty"))]);
   const user = userEvent.setup();
@@ -94,14 +103,19 @@ test("renders progress milestones then a plan card on a deep pause", async () =>
   await user.type(screen.getByLabelText("Message"), "plan a migration");
   await user.click(screen.getByRole("button", { name: "Send" }));
 
-  // the plan card appears once the result frame arrives
+  // the plan card appears once the result frame arrives, with all four actions
   expect(await screen.findByText("Proposed plan")).toBeInTheDocument();
   expect(screen.getByText(/migrate the service/)).toBeInTheDocument();
   expect(screen.getByText(/read the repo/)).toBeInTheDocument();
   expect(screen.getByRole("button", { name: /approve/i })).toBeInTheDocument();
+  expect(
+    screen.getByRole("button", { name: /suggest changes/i }),
+  ).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /ask a question/i })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /cancel/i })).toBeInTheDocument();
 });
 
-test("approving sends a follow-up and clears the plan card", async () => {
+test("approving sends the approve intent and clears the plan card", async () => {
   mockStreams(
     [progress("plan_proposed"), result(deepPause())],
     [result(fastReply("Done — migration complete."))],
@@ -118,6 +132,72 @@ test("approving sends a follow-up and clears the plan card", async () => {
   expect(
     await screen.findByText("Done — migration complete."),
   ).toBeInTheDocument();
+  expect(fetchBody().intent).toBe("approve"); // the ONLY gate-opening action
+  await waitFor(() =>
+    expect(screen.queryByText("Proposed plan")).not.toBeInTheDocument(),
+  );
+});
+
+test("free text during a pause refines the plan — it never approves", async () => {
+  // THE FOOTGUN: typing a message while a plan is pending must send
+  // "suggest_changes", not approval, so the plan is never silently executed.
+  mockStreams(
+    [progress("plan_proposed"), result(deepPause())],
+    [progress("plan_revised"), result(deepPause())],
+  );
+  const user = userEvent.setup();
+  render(<ChatTab />);
+
+  await user.type(screen.getByLabelText("Message"), "plan a migration");
+  await user.click(screen.getByRole("button", { name: "Send" }));
+  await screen.findByText("Proposed plan");
+
+  await user.type(screen.getByLabelText("Message"), "do it in Rust instead");
+  await user.click(screen.getByRole("button", { name: "Send" }));
+
+  await waitFor(() => expect(fetchBody().intent).toBe("suggest_changes"));
+  expect(fetchBody().message).toBe("do it in Rust instead");
+  // still paused for approval — not executed
+  expect(await screen.findByText("Proposed plan")).toBeInTheDocument();
+});
+
+test("Ask a question sends the ask intent and keeps the plan", async () => {
+  mockStreams(
+    [progress("plan_proposed"), result(deepPause())],
+    [result(deepPause())],
+  );
+  const user = userEvent.setup();
+  render(<ChatTab />);
+
+  await user.type(screen.getByLabelText("Message"), "plan a migration");
+  await user.click(screen.getByRole("button", { name: "Send" }));
+  await screen.findByText("Proposed plan");
+
+  await user.click(screen.getByRole("button", { name: /ask a question/i }));
+  await user.type(screen.getByLabelText("Message"), "why the writer step?");
+  await user.click(screen.getByRole("button", { name: "Send" }));
+
+  await waitFor(() => expect(fetchBody().intent).toBe("ask"));
+});
+
+test("cancel discards the plan and returns to idle", async () => {
+  mockStreams(
+    [progress("plan_proposed"), result(deepPause())],
+    [result(fastReply("Okay, I've discarded that plan."))],
+  );
+  const user = userEvent.setup();
+  render(<ChatTab />);
+
+  await user.type(screen.getByLabelText("Message"), "plan a migration");
+  await user.click(screen.getByRole("button", { name: "Send" }));
+  await screen.findByText("Proposed plan");
+
+  await user.click(screen.getByRole("button", { name: /cancel/i }));
+
+  expect(
+    await screen.findByText("Okay, I've discarded that plan."),
+  ).toBeInTheDocument();
+  expect(fetchBody().intent).toBe("cancel");
   await waitFor(() =>
     expect(screen.queryByText("Proposed plan")).not.toBeInTheDocument(),
   );

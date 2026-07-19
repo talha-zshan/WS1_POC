@@ -29,8 +29,13 @@ export interface PlanView {
   plan_id: string;
   summary: string;
   status: string;
+  version: number;
   steps: PlanStepView[];
 }
+
+// The user's explicit action on a paused plan (D15). Only "approve" opens the
+// deep agent's write gate; the backend never infers approval from message text.
+export type ApprovalIntent = "approve" | "suggest_changes" | "ask" | "cancel";
 
 export interface ChatResponse {
   response: string;
@@ -59,11 +64,12 @@ export function fetchBoard(): Promise<Board> {
 export async function sendChat(
   conversationId: string,
   message: string,
+  intent?: ApprovalIntent,
 ): Promise<ChatResponse> {
   const response = await fetch(`${API_BASE}/chat`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ conversation_id: conversationId, message }),
+    body: JSON.stringify({ conversation_id: conversationId, message, intent }),
   });
   if (!response.ok) {
     throw new Error(`chat failed: ${response.status}`);
@@ -85,11 +91,12 @@ export async function streamChat(
   conversationId: string,
   message: string,
   onProgress: (frame: ProgressFrame) => void,
+  intent?: ApprovalIntent,
 ): Promise<ChatResponse> {
   const response = await fetch(`${API_BASE}/chat/stream`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ conversation_id: conversationId, message }),
+    body: JSON.stringify({ conversation_id: conversationId, message, intent }),
   });
   if (!response.ok || !response.body) {
     throw new Error(`chat stream failed: ${response.status}`);

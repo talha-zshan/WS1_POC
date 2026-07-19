@@ -1,5 +1,10 @@
-import { useEffect, useState } from "react";
-import { streamChat, type PlanView, type ProgressFrame } from "../api";
+import { useEffect, useRef, useState } from "react";
+import {
+  streamChat,
+  type ApprovalIntent,
+  type PlanView,
+  type ProgressFrame,
+} from "../api";
 import { Message, type ChatMessage } from "./Message";
 import { PlanCard } from "./PlanCard";
 import { ProgressStream } from "./ProgressStream";
@@ -38,6 +43,11 @@ export function ChatTab({
   const [busy, setBusy] = useState(false);
   // the assistant message currently typing in (cosmetic reveal); null = none.
   const [animatingId, setAnimatingId] = useState<number | null>(null);
+  // While a plan is paused, the intent the next composer message carries (D15).
+  // "suggest_changes" is the default for free text — never "approve" — so a
+  // typed message can never silently approve. "Ask a question" sets "ask".
+  const [pendingIntent, setPendingIntent] = useState<ApprovalIntent | null>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
 
   const active = threads.find((thread) => thread.id === activeId) ?? threads[0];
 
@@ -56,10 +66,11 @@ export function ChatTab({
     );
   }
 
-  async function send(message: string): Promise<void> {
+  async function send(message: string, intent?: ApprovalIntent): Promise<void> {
     const text = message.trim();
     if (!text || busy) return;
     setBusy(true);
+    setPendingIntent(null);
     patchActive((thread) => ({
       ...thread,
       error: null,
@@ -71,11 +82,15 @@ export function ChatTab({
       ],
     }));
     try {
-      const reply = await streamChat(activeId, text, (frame) =>
-        patchActive((thread) => ({
-          ...thread,
-          progress: [...thread.progress, frame],
-        })),
+      const reply = await streamChat(
+        activeId,
+        text,
+        (frame) =>
+          patchActive((thread) => ({
+            ...thread,
+            progress: [...thread.progress, frame],
+          })),
+        intent,
       );
       const assistantId = nextMessageId();
       patchActive((thread) => ({
@@ -93,6 +108,13 @@ export function ChatTab({
     } finally {
       setBusy(false);
     }
+  }
+
+  // "Suggest changes" / "Ask a question" don't send yet — they set the intent
+  // the next composer message will carry, and focus the box for the user to type.
+  function composeWithIntent(intent: ApprovalIntent): void {
+    setPendingIntent(intent);
+    inputRef.current?.focus();
   }
 
   function startNewThread(): void {
@@ -152,8 +174,12 @@ export function ChatTab({
           {active.pendingPlan && (
             <PlanCard
               plan={active.pendingPlan}
-              approving={busy}
-              onApprove={() => void send("Approve and proceed.")}
+              busy={busy}
+              activeIntent={pendingIntent}
+              onApprove={() => void send("Approve and proceed.", "approve")}
+              onSuggestChanges={() => composeWithIntent("suggest_changes")}
+              onAsk={() => composeWithIntent("ask")}
+              onCancel={() => void send("Cancel this plan.", "cancel")}
             />
           )}
           {active.error && (
@@ -169,13 +195,25 @@ export function ChatTab({
             event.preventDefault();
             const text = input;
             setInput("");
-            void send(text);
+            // During a plan pause a typed message is a refinement by default
+            // (or a question if "Ask" was chosen) — never a silent approval.
+            const intent = active.pendingPlan
+              ? (pendingIntent ?? "suggest_changes")
+              : undefined;
+            void send(text, intent);
           }}
         >
           <input
+            ref={inputRef}
             value={input}
             onChange={(event) => setInput(event.target.value)}
-            placeholder="Message WS1…"
+            placeholder={
+              active.pendingPlan
+                ? pendingIntent === "ask"
+                  ? "Ask a question about the plan…"
+                  : "Describe a change to the plan…"
+                : "Message WS1…"
+            }
             aria-label="Message"
             className="flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-blue-500 dark:border-slate-700 dark:bg-slate-900"
           />
