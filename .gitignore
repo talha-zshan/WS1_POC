@@ -26,3 +26,8 @@ uv.lock
 # Frontend
 frontend/node_modules/
 frontend/dist/
+frontend/.vite/
+
+# Stray trace dumps + local agent scratch — never committed
+/flagship-trace-*.json
+.claude/
