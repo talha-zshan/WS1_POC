@@ -1,0 +1,106 @@
+<mxfile host="65bd71144e">
+    <diagram id="deepAgentMechanism" name="Deep agent">
+        <mxGraphModel dx="702" dy="483" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="850" pageHeight="1100" math="0" shadow="0">
+            <root>
+                <mxCell id="0"/>
+                <mxCell id="1" parent="0"/>
+                <mxCell id="team" value="Specialists — scoped ReAct mini-agents" style="rounded=1;whiteSpace=wrap;html=1;fillColor=none;verticalAlign=top;" vertex="1" parent="1">
+                    <mxGeometry x="110" y="650" width="640" height="150" as="geometry"/>
+                </mxCell>
+                <mxCell id="lead" value="Lead — deep-agent orchestrator" style="rounded=0;whiteSpace=wrap;html=1;" vertex="1" parent="1">
+                    <mxGeometry x="320" y="40" width="180" height="50" as="geometry"/>
+                </mxCell>
+                <mxCell id="propose" value="Turn 1: propose plan&#10;(1 LLM call, then validate)" style="rounded=0;whiteSpace=wrap;html=1;" vertex="1" parent="1">
+                    <mxGeometry x="320" y="140" width="180" height="54" as="geometry"/>
+                </mxCell>
+                <mxCell id="planstore" value="Plan store&#10;(lead-only)" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=15;" vertex="1" parent="1">
+                    <mxGeometry x="580" y="135" width="110" height="66" as="geometry"/>
+                </mxCell>
+                <mxCell id="pause" value="Pause: AWAITING_INPUT&#10;(show the plan)" style="rounded=0;whiteSpace=wrap;html=1;" vertex="1" parent="1">
+                    <mxGeometry x="320" y="250" width="180" height="54" as="geometry"/>
+                </mxCell>
+                <mxCell id="dialog" value="Confirm?" style="rhombus;whiteSpace=wrap;html=1;" vertex="1" parent="1">
+                    <mxGeometry x="345" y="350" width="130" height="90" as="geometry"/>
+                </mxCell>
+                <mxCell id="cancel" value="cancel → IDLE&#10;(no writes)" style="rounded=0;whiteSpace=wrap;html=1;dashed=1;" vertex="1" parent="1">
+                    <mxGeometry x="580" y="372" width="120" height="46" as="geometry"/>
+                </mxCell>
+                <mxCell id="gate" value="open write gate&#10;(the one call site)" style="rounded=0;whiteSpace=wrap;html=1;" vertex="1" parent="1">
+                    <mxGeometry x="320" y="480" width="180" height="50" as="geometry"/>
+                </mxCell>
+                <mxCell id="execute" value="Execute steps&#10;(dependency order)" style="rounded=0;whiteSpace=wrap;html=1;" vertex="1" parent="1">
+                    <mxGeometry x="320" y="565" width="180" height="54" as="geometry"/>
+                </mxCell>
+                <mxCell id="researcher" value="Researcher&#10;read-only" style="ellipse;whiteSpace=wrap;html=1;rounded=0;" vertex="1" parent="1">
+                    <mxGeometry x="135" y="690" width="100" height="80" as="geometry"/>
+                </mxCell>
+                <mxCell id="writer" value="Writer&#10;sandbox" style="ellipse;whiteSpace=wrap;html=1;rounded=0;" vertex="1" parent="1">
+                    <mxGeometry x="275" y="690" width="100" height="80" as="geometry"/>
+                </mxCell>
+                <mxCell id="reviewer" value="Reviewer&#10;read-only" style="ellipse;whiteSpace=wrap;html=1;rounded=0;" vertex="1" parent="1">
+                    <mxGeometry x="415" y="690" width="100" height="80" as="geometry"/>
+                </mxCell>
+                <mxCell id="leadstep" value="Lead step&#10;GitHub write" style="ellipse;whiteSpace=wrap;html=1;rounded=0;" vertex="1" parent="1">
+                    <mxGeometry x="600" y="690" width="110" height="80" as="geometry"/>
+                </mxCell>
+                <mxCell id="synth" value="Synthesise&#10;(1 LLM call)" style="rounded=0;whiteSpace=wrap;html=1;" vertex="1" parent="1">
+                    <mxGeometry x="320" y="850" width="180" height="54" as="geometry"/>
+                </mxCell>
+                <mxCell id="answer" value="Final answer → IDLE" style="rounded=0;whiteSpace=wrap;html=1;" vertex="1" parent="1">
+                    <mxGeometry x="320" y="950" width="180" height="50" as="geometry"/>
+                </mxCell>
+                <mxCell id="e1" style="edgeStyle=none;html=1;" edge="1" parent="1" source="lead" target="propose">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="e2" value="save / load" style="edgeStyle=none;html=1;" edge="1" parent="1" source="propose" target="planstore">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="e3" style="edgeStyle=none;html=1;" edge="1" parent="1" source="propose" target="pause">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="e4" style="edgeStyle=none;html=1;" edge="1" parent="1" source="pause" target="dialog">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="e5" value="approve" style="edgeStyle=none;html=1;" edge="1" parent="1" source="dialog" target="gate">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="e6" value="refine / ask&#10;(re-pause)" style="edgeStyle=none;html=1;exitX=0;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="dialog" target="pause">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="e7" value="cancel" style="edgeStyle=none;html=1;" edge="1" parent="1" source="dialog" target="cancel">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="e8" style="edgeStyle=none;html=1;" edge="1" parent="1" source="gate" target="execute">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="e9" value="delegate" style="edgeStyle=none;html=1;" edge="1" parent="1" source="execute" target="researcher">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="e10" style="edgeStyle=none;html=1;" edge="1" parent="1" source="execute" target="writer">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="e11" style="edgeStyle=none;html=1;" edge="1" parent="1" source="execute" target="reviewer">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="e12" style="edgeStyle=none;html=1;" edge="1" parent="1" source="execute" target="leadstep">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="e13" value="results" style="edgeStyle=none;html=1;" edge="1" parent="1" source="researcher" target="synth">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="e14" style="edgeStyle=none;html=1;" edge="1" parent="1" source="writer" target="synth">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="e15" style="edgeStyle=none;html=1;" edge="1" parent="1" source="reviewer" target="synth">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="e16" style="edgeStyle=none;html=1;" edge="1" parent="1" source="leadstep" target="synth">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="e17" style="edgeStyle=none;html=1;" edge="1" parent="1" source="synth" target="answer">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+            </root>
+        </mxGraphModel>
+    </diagram>
+</mxfile>
