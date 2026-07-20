@@ -21,7 +21,7 @@ from __future__ import annotations
 from typing import Any
 
 from chatbot.tools.interface import AccessMode
-from chatbot.tools.mcp_client import McpClient, McpError, extract_text_content
+from chatbot.tools.mcp_client import McpError, McpToolClient, extract_text_content
 from chatbot.tracing.schema import ActionTaken
 from chatbot.validation.paths import check_relative_path
 
@@ -51,7 +51,7 @@ def _require_strings(
 
 
 def _call_mcp(
-    client: McpClient, tool: str, arguments: dict[str, Any]
+    client: McpToolClient, tool: str, arguments: dict[str, Any]
 ) -> tuple[str, dict[str, Any] | None]:
     """Invoke an MCP tool; return its text, or a correctable error dict."""
     try:
@@ -65,7 +65,7 @@ def _call_mcp(
 
 
 class GitHubWriteTool:
-    def __init__(self, *, client: McpClient) -> None:
+    def __init__(self, *, client: McpToolClient) -> None:
         self._client = client
 
     @property
@@ -160,7 +160,7 @@ class _GitHubBranchScopedWrite:
 
     _operation: str = ""
 
-    def __init__(self, *, client: McpClient) -> None:
+    def __init__(self, *, client: McpToolClient) -> None:
         self._client = client
 
     @property

@@ -11,16 +11,18 @@
 
 ```
 PHASE:          5 — Deep agent depth
-STATUS:         NOT_STARTED (Phase 4 — deep agent core — CLOSED 2026-07-20,
-                human-confirmed; planning Phase 5 next)
-WORKING ON:     nothing in progress (about to plan Phase 5)
-NEXT STEP:      do the Phase 5 PHASE-START read + produce an implementation
-                plan, then build the remaining PRD steps: failure recovery
-                (§8.1), capped fix-and-verify (§9.3), one codified workflow
-                (§5.4), plus the agreed MCP-client-genericization scope
-                addition. Plan negotiation (PRD step 24) is ALREADY DONE —
-                it was pulled forward into Phase 4 as Decision D15 (see §6
-                K.1 below) rather than built here.
+STATUS:         IN_PROGRESS (Phase 4 — deep agent core — CLOSED 2026-07-20,
+                human-confirmed; Phase 5 started same day: MCP-SDK swap done)
+WORKING ON:     nothing in progress right now
+NEXT STEP:      config/list_tools-driven MCP tool registration (the rest of
+                the MCP-client-genericization scope item — the transport
+                swap, done this session, was the prerequisite); then the
+                remaining PRD steps: failure recovery (§8.1), capped
+                fix-and-verify (§9.3), one codified workflow (§5.4); and the
+                D16 GitHub read-tool file-content gap (§7 below). Plan
+                negotiation (PRD step 24) is ALREADY DONE — it was pulled
+                forward into Phase 4 as Decision D15 (see §6 K.1 below)
+                rather than built here.
 BLOCKED ON:     nothing
 NOTE:           Phase 4 (deep agent core) CLOSED 2026-07-20, human-confirmed.
                 TRACE_SCHEMA.md frozen amendment (Decisions P4-B + K) is
@@ -85,6 +87,34 @@ NOTE:           Phase 4 (deep agent core) CLOSED 2026-07-20, human-confirmed.
                 Artifacts also landed this session: the WS1 handbook
                 (docs/handbook/) and three draw.io architecture diagrams
                 (docs/diagrams/).
+
+                PHASE 5 STARTED (same day, 2026-07-20): first item done — the
+                MCP-SDK swap. chatbot/tools/mcp_client.py was fully rewritten:
+                McpClient is now a SYNCHRONOUS FACADE over the official `mcp`
+                Python SDK (ClientSession + stdio_client, v1.28.1), replacing
+                WS1's hand-rolled stdio/JSON-RPC 2.0 speaker. Like-for-like
+                transport swap only — no strategy, trace schema, plan store,
+                or gate logic changed; trace ownership is fully preserved
+                (still WS1's own in-process client, not the Anthropic SDK's
+                MCP connector — Decision K.1 unchanged). New McpToolClient
+                Protocol (call_tool + server_version) is the narrow seam the
+                GitHub tools now depend on. github_mcp.py updated at the
+                margin (builds mcp.StdioServerParameters); pyproject.toml
+                gains mcp>=1.0. Reviews: ws1-invariants CLEAN, security-
+                reviewer CLEAN (net improvement — no more raw server stderr
+                folded into traces), python-reviewer initially blocked on
+                async-bridge robustness, all findings fixed (self-heal on
+                session death, loop.close() fd-leak fix, lock-guarded enqueue
+                race fix). Two accepted POC-scope residuals recorded in
+                PHASE_PLAN.md's decision log (bounded-timeout-vs-completed-
+                write ambiguity; asyncio.wait_for-bounded initialize). Tests:
+                test_mcp_client.py rewritten (18->10, now against a local
+                FastMCP subprocess); the three GitHub tool test files + test_
+                live_tools.py inject a shared FakeMcpClient at the client
+                level. 505 unit + 5 integration + 4 e2e (514 total; 508
+                offline), ruff + mypy --strict clean. The live github-mcp-
+                server integration test is being run separately by the human
+                — pending/human-driven, not claimed as passed here.
 PHASE DETAIL:   → read PHASE_PLAN.md § "Phase 5 — Deep agent depth"
 ```
 
@@ -98,7 +128,7 @@ PHASE DETAIL:   → read PHASE_PLAN.md § "Phase 5 — Deep agent depth"
 2  fast path             COMPLETE
 3  react path            COMPLETE
 4  deep agent core       COMPLETE
-5  deep agent depth      NOT_STARTED   <- CURRENT
+5  deep agent depth      IN_PROGRESS   <- CURRENT
 6  journeys & polish     NOT_STARTED
 ```
 

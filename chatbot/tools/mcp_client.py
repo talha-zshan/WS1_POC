@@ -1,53 +1,110 @@
-"""MCP client — WS1's OWN stdio/JSON-RPC speaker (Decision K.1, option b).
+"""MCP client — a sync facade over the official ``mcp`` Python SDK.
 
 WS1 reaches an MCP server (the GitHub MCP server) by spawning it as a local
-subprocess and speaking newline-delimited JSON-RPC 2.0 over its stdio — NOT
-through the Anthropic SDK's MCP connector, which would execute the tools inside
-the API and break WS1's ownership of the trace. Owning the client is what lets
-every MCP tool call land in WS1's own tool_calls / actions_taken blocks.
+subprocess and speaking MCP over its stdio — using the official SDK's
+:class:`mcp.ClientSession` over :func:`mcp.client.stdio.stdio_client`, NOT the
+Anthropic SDK's MCP connector (which would execute the tools inside the API and
+break WS1's ownership of the trace). The tool call still round-trips through
+*this* process, so every MCP call lands in WS1's own tool_calls / actions_taken
+blocks — the property that matters is preserved; only the protocol plumbing moved
+from a hand-rolled JSON-RPC speaker to the SDK.
 
-The client is deliberately small and synchronous: one request in flight at a
-time, responses matched by JSON-RPC id, server-initiated notifications skipped.
-The transport is injected behind :class:`McpTransport` so the client unit-tests
-offline; :class:`StdioTransport` is the real subprocess implementation, exercised
-by a marked integration test.
+The SDK is async (anyio); WS1's pipeline is synchronous. :class:`McpClient` is the
+bridge: a synchronous facade over a :class:`mcp.ClientSession` that lives inside a
+single long-running worker coroutine on a background event-loop thread. The
+session's async context managers are entered AND exited within that one worker
+task (anyio task groups forbid crossing tasks), and synchronous ``call_tool``
+requests are marshalled to it over a queue. One request in flight at a time, which
+matches WS1's single-conversation design.
 
-Robustness posture (block-4b review): a hung or misbehaving server must not
-wedge the request or grow memory without bound. Every read is bounded by a
-timeout and a line-size cap; the unmatched-message skip loop is capped; every
-transport-level failure surfaces as :class:`McpError` (with the server's stderr
-tail folded in for diagnosis) so the react loop's never-raises contract can
-turn it into an observation.
+Robustness posture (carried from the block-4b hand-rolled client): a hung server
+must not wedge the request. Each ``call_tool`` is bounded by the SDK's own
+``read_timeout_seconds``; ``initialize`` is bounded by ``asyncio.wait_for``; every
+SDK/transport failure surfaces as :class:`McpError` so the react loop's
+never-raises contract can turn it into an observation. Secrets are never logged —
+the PAT reaches the server via ``docker run -e`` (the value stays off the argv).
 """
 from __future__ import annotations
 
-import contextlib
-import json
+import asyncio
 import logging
-import os
-import queue
-import subprocess
-import tempfile
 import threading
-from typing import IO, Any, Protocol
+from concurrent.futures import Future, InvalidStateError
+from concurrent.futures import TimeoutError as FuturesTimeout
+from contextlib import AsyncExitStack
+from datetime import timedelta
+from typing import Any, Protocol
+
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
+from mcp.shared.exceptions import McpError as _SdkMcpError
+from mcp.types import CallToolResult
 
 logger = logging.getLogger(__name__)
 
-# The MCP protocol revision WS1 advertises in the handshake. Pinned, not
-# negotiated, for the POC — the github-mcp-server supports it.
-_PROTOCOL_VERSION = "2024-11-05"
-_CLIENT_NAME = "ws1"
-_CLIENT_VERSION = "0.1.0"
-_PROC_STOP_TIMEOUT_S = 5.0
-# Bounds against a hung/misbehaving server (see the module docstring).
+# Per-call bound: a slow/hung tool call degrades into an McpError rather than
+# wedging the request (same 60s posture as the hand-rolled client).
 _READ_TIMEOUT_S = 60.0
-_MAX_LINE_CHARS = 10_000_000  # ~10MB of JSON per response line
-_MAX_SKIPPED_MESSAGES = 100  # unmatched messages tolerated per request
-_STDERR_TAIL_CHARS = 2_000
+# How long close() waits for the worker to unwind the session before it stops
+# the loop and joins the thread.
+_CLOSE_TIMEOUT_S = 10.0
+# A small margin so the caller-side wait outlives the SDK's own per-call timeout,
+# letting the worker surface a precise McpError instead of a bare caller timeout.
+_CALL_WAIT_MARGIN_S = 5.0
+
+# One work item on the worker's queue: (result_future, tool_name, arguments).
+# ``None`` is the shutdown sentinel.
+_WorkItem = tuple["Future[dict[str, Any]]", str, dict[str, Any]]
 
 
 class McpError(Exception):
-    """A JSON-RPC error response, or a transport-level failure, from the server."""
+    """A tool error, or a transport-level failure, from the MCP server."""
+
+
+def _as_mcp_error(context: str, exc: BaseException) -> McpError:
+    """Fold any SDK/transport exception into WS1's McpError (no secret leak)."""
+    if isinstance(exc, McpError):
+        return exc
+    if isinstance(exc, _SdkMcpError):
+        # The SDK error's ``.error.message`` is the server-supplied text.
+        detail = getattr(getattr(exc, "error", None), "message", None) or str(exc)
+        return McpError(f"{context} failed: {detail}")
+    return McpError(f"{context} failed: {exc}")
+
+
+def _resolve(
+    future: Future[dict[str, Any]],
+    *,
+    result: dict[str, Any] | None = None,
+    error: BaseException | None = None,
+) -> None:
+    """Set a result/exception on a call future, tolerating a caller that left.
+
+    A caller that timed out cancels its future; setting on it then raises
+    :class:`InvalidStateError`, which we swallow — the worker just discards the
+    outcome of a call nobody is waiting for.
+    """
+    try:
+        if error is not None:
+            future.set_exception(error)
+        else:
+            assert result is not None
+            future.set_result(result)
+    except InvalidStateError:
+        pass
+
+
+def _result_to_dict(result: CallToolResult) -> dict[str, Any]:
+    """Convert the SDK's typed result to the dict shape WS1 tools consume.
+
+    ``by_alias=True`` yields ``isError`` (not ``is_error``) and text blocks as
+    ``{"type": "text", "text": ...}`` — exactly what :func:`extract_text_content`
+    and the read/write tools already expect.
+    """
+    return {
+        "content": [block.model_dump(by_alias=True) for block in result.content],
+        "isError": bool(result.isError),
+    }
 
 
 def extract_text_content(result: dict[str, Any]) -> str:
@@ -67,38 +124,49 @@ def extract_text_content(result: dict[str, Any]) -> str:
     return "".join(parts)
 
 
-class McpTransport(Protocol):
-    """A bidirectional, line-delimited JSON-RPC channel to one MCP server."""
+class McpToolClient(Protocol):
+    """The narrow client surface WS1 tools depend on (source-agnostic seam).
 
-    def send(self, message: dict[str, Any]) -> None: ...
+    A GitHub read/write tool only ever needs to invoke a tool and read the raw
+    result; injecting this Protocol (not a concrete class) lets the tools
+    unit-test over a simple fake — mirroring the JiraSource Protocol seam.
+    """
 
-    def receive(self) -> dict[str, Any]: ...
+    @property
+    def server_version(self) -> str | None: ...
 
-    def close(self) -> None: ...
+    def call_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]: ...
 
 
 class McpClient:
-    """Synchronous JSON-RPC 2.0 client over an injected :class:`McpTransport`.
+    """Synchronous facade over an :class:`mcp.ClientSession` (SDK-backed).
 
     Usable as a context manager: ``with build_github_mcp_client() as client:``
-    guarantees the transport (and its subprocess) is torn down.
+    guarantees the session (and its subprocess) is torn down. The background loop
+    thread and session are started lazily on first ``initialize``/``call_tool``
+    and rebuilt after ``close`` — so a reused client re-handshakes against a
+    freshly spawned server.
     """
 
     def __init__(
         self,
         *,
-        transport: McpTransport,
-        protocol_version: str = _PROTOCOL_VERSION,
-        client_name: str = _CLIENT_NAME,
-        client_version: str = _CLIENT_VERSION,
+        server_params: StdioServerParameters,
+        read_timeout_s: float = _READ_TIMEOUT_S,
     ) -> None:
-        self._transport = transport
-        self._protocol_version = protocol_version
-        self._client_name = client_name
-        self._client_version = client_version
-        self._next_id = 0
-        self._initialized = False
+        self._server_params = server_params
+        self._read_timeout_s = read_timeout_s
+        self._lock = threading.Lock()
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._thread: threading.Thread | None = None
+        self._queue: asyncio.Queue[_WorkItem | None] | None = None
+        self._closed_future: Future[None] | None = None
+        self._started = False
         self._server_version: str | None = None
+        # Set by the worker if the session ends unexpectedly after init — the
+        # next call then tears the dead session down and re-spawns a fresh one
+        # instead of enqueuing onto a queue nobody drains.
+        self._dead = threading.Event()
 
     def __enter__(self) -> McpClient:
         return self
@@ -112,233 +180,205 @@ class McpClient:
         return self._server_version
 
     def initialize(self) -> None:
-        """Perform the MCP handshake. Idempotent — a second call is a no-op."""
-        if self._initialized:
-            return
-        result = self._request(
-            "initialize",
-            {
-                "protocolVersion": self._protocol_version,
-                "capabilities": {},
-                "clientInfo": {
-                    "name": self._client_name,
-                    "version": self._client_version,
-                },
-            },
-        )
-        server_info = result.get("serverInfo")
-        if isinstance(server_info, dict) and server_info.get("version") is not None:
-            self._server_version = str(server_info["version"])
-        # The spec requires an "initialized" notification once the handshake
-        # response is in hand; it carries no id and expects no response.
-        self._notify("notifications/initialized", {})
-        self._initialized = True
+        """Spawn the server and perform the MCP handshake. Idempotent."""
+        self._start()
 
     def call_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         """Invoke one MCP tool, auto-initialising on first use.
 
         Returns the raw ``tools/call`` result (``content`` blocks + ``isError``);
         the WS1 tool wrapping this decides how to interpret it. Raises
-        :class:`McpError` on a JSON-RPC error.
+        :class:`McpError` on any tool or transport failure.
         """
-        self.initialize()
-        return self._request("tools/call", {"name": name, "arguments": arguments})
-
-    def close(self) -> None:
-        """Close the transport and reset the handshake state.
-
-        Resetting ``_initialized`` means a client reused after ``close`` (a lazy
-        transport would spawn a fresh subprocess) re-handshakes instead of
-        skipping ``initialize`` against a server that never saw one.
-        """
-        self._transport.close()
-        self._initialized = False
-        self._server_version = None
-
-    def _request(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
-        self._next_id += 1
-        request_id = self._next_id
-        self._transport.send(
-            {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params}
-        )
-        # Read until the response carrying our id arrives; skip anything else
-        # (notifications have no id; an out-of-band message has a different one).
-        # The skip loop is capped so a server streaming endless notifications
-        # cannot spin this request forever.
-        skipped = 0
-        while True:
-            message = self._transport.receive()
-            if message.get("id") != request_id:
-                skipped += 1
-                if skipped >= _MAX_SKIPPED_MESSAGES:
-                    raise McpError(
-                        f"{method}: gave up after skipping "
-                        f"{_MAX_SKIPPED_MESSAGES} unmatched messages"
-                    )
-                continue
-            if "error" in message:
-                error = message["error"]
-                detail = (
-                    error.get("message", error)
-                    if isinstance(error, dict)
-                    else error
-                )
-                raise McpError(f"{method} failed: {detail}")
-            result = message.get("result")
-            return result if isinstance(result, dict) else {}
-
-    def _notify(self, method: str, params: dict[str, Any]) -> None:
-        # A notification is a request without an id — fire-and-forget.
-        self._transport.send({"jsonrpc": "2.0", "method": method, "params": params})
-
-
-class StdioTransport:
-    """Spawns an MCP server subprocess and speaks JSON-RPC over its stdio.
-
-    ``command`` is the full argv (e.g. ``["docker", "run", "-i", "--rm", "-e",
-    "GITHUB_PERSONAL_ACCESS_TOKEN", "ghcr.io/github/github-mcp-server", "stdio"]``)
-    and ``env`` the environment to launch it with — the caller is responsible for
-    reading any secret (the PAT) from its own environment and passing it through;
-    nothing here hardcodes or logs it. The process is spawned lazily on first I/O
-    and torn down on :meth:`close`.
-
-    stdout is drained by a daemon reader thread into a bounded-wait queue:
-    ``readline()`` has no timeout, and ``select()`` cannot see a line already
-    sitting in the TextIOWrapper's buffer, so a blocking thread plus
-    ``queue.get(timeout=...)`` is the reliable way to bound a read. stderr goes
-    to a temp file (not PIPE — an undrained pipe can deadlock the server; not
-    DEVNULL — startup failures need diagnostics) and its tail is folded into
-    error messages.
-    """
-
-    def __init__(
-        self,
-        command: list[str],
-        *,
-        env: dict[str, str] | None = None,
-        read_timeout_s: float = _READ_TIMEOUT_S,
-        stop_timeout_s: float = _PROC_STOP_TIMEOUT_S,
-        max_line_chars: int = _MAX_LINE_CHARS,
-    ) -> None:
-        self._command = list(command)
-        self._env = dict(env) if env is not None else None
-        self._read_timeout_s = read_timeout_s
-        self._stop_timeout_s = stop_timeout_s
-        self._max_line_chars = max_line_chars
-        self._process: subprocess.Popen[str] | None = None
-        # queue items: a line (possibly unterminated, see receive) or None on EOF
-        self._lines: queue.Queue[str | None] = queue.Queue()
-        self._stderr_file: IO[bytes] | None = None
-
-    def _proc(self) -> subprocess.Popen[str]:
-        if self._process is None:
-            # lives as long as the subprocess (closed in close()), so a with-
-            # block cannot scope it.
-            self._stderr_file = tempfile.TemporaryFile()  # noqa: SIM115
-            self._lines = queue.Queue()  # fresh queue per spawn: no stale EOF
-            self._process = subprocess.Popen(  # noqa: S603 - argv list, no shell
-                self._command,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=self._stderr_file,
-                text=True,
-                bufsize=1,  # line-buffered, matching the line-delimited protocol
-                env=self._env,
-            )
-            threading.Thread(
-                target=self._read_lines, args=(self._process,), daemon=True
-            ).start()
-        return self._process
-
-    def _read_lines(self, proc: subprocess.Popen[str]) -> None:
-        """Reader-thread body: pump stdout lines into the queue until EOF."""
-        stdout = proc.stdout
-        assert stdout is not None
-        while True:
-            try:
-                # the size cap bounds memory against a server streaming an
-                # endless line; an over-cap read comes back without "\n" and
-                # receive() rejects it.
-                line = stdout.readline(self._max_line_chars)
-            except Exception:  # pipe closed mid-read during teardown
-                line = ""
-            if not line:
-                self._lines.put(None)  # EOF sentinel
-                return
-            self._lines.put(line)
-
-    def send(self, message: dict[str, Any]) -> None:
-        proc = self._proc()
-        assert proc.stdin is not None
+        self._start()
+        result: Future[dict[str, Any]] = Future()
+        # Hold the lock across the enqueue too, so a concurrent close() cannot
+        # stop-and-close the loop in the gap and turn call_soon_threadsafe into a
+        # raw "Event loop is closed" RuntimeError. The enqueue is non-blocking.
+        with self._lock:
+            loop = self._loop
+            queue = self._queue
+            if loop is None or queue is None:
+                raise McpError(f"{name} failed: MCP client is not running")
+            loop.call_soon_threadsafe(queue.put_nowait, (result, name, arguments))
         try:
-            proc.stdin.write(json.dumps(message) + "\n")
-            proc.stdin.flush()
-        except (OSError, ValueError) as exc:  # broken pipe / closed file
+            return result.result(timeout=self._read_timeout_s + _CALL_WAIT_MARGIN_S)
+        except FuturesTimeout as exc:
+            # Mark the call abandoned so the worker skips it if still queued (it
+            # may already be in flight — a bounded RPC cannot un-send a request).
+            result.cancel()
             raise McpError(
-                f"could not write to the MCP server: {exc}{self._stderr_tail()}"
+                f"{name} failed: no response within "
+                f"{self._read_timeout_s + _CALL_WAIT_MARGIN_S}s"
             ) from exc
 
-    def receive(self) -> dict[str, Any]:
-        self._proc()
-        try:
-            line = self._lines.get(timeout=self._read_timeout_s)
-        except queue.Empty:
-            raise McpError(
-                f"no response from the MCP server within {self._read_timeout_s}s"
-            ) from None
-        if line is None:
-            raise McpError(f"MCP server closed the connection{self._stderr_tail()}")
-        if not line.endswith("\n"):
-            # over the size cap, or the stream was cut mid-line — either way the
-            # newline-delimited protocol was broken.
-            raise McpError(
-                "MCP server sent an oversized or truncated line "
-                f"(cap {self._max_line_chars} chars)"
-            )
-        try:
-            parsed = json.loads(line)
-        except json.JSONDecodeError as exc:
-            raise McpError(f"MCP server sent invalid JSON: {exc}") from exc
-        if not isinstance(parsed, dict):
-            raise McpError(f"expected a JSON-RPC object, got {type(parsed).__name__}")
-        return parsed
-
-    def _stderr_tail(self) -> str:
-        """The server's recent stderr, folded into error messages for diagnosis."""
-        if self._stderr_file is None:
-            return ""
-        try:
-            self._stderr_file.seek(0, os.SEEK_END)
-            size = self._stderr_file.tell()
-            self._stderr_file.seek(max(0, size - _STDERR_TAIL_CHARS))
-            tail = self._stderr_file.read().decode("utf-8", errors="replace").strip()
-        except Exception:
-            return ""
-        return f"; server stderr: {tail}" if tail else ""
-
     def close(self) -> None:
-        if self._process is not None:
-            proc = self._process
-            self._process = None
-            if proc.stdin is not None:
-                with contextlib.suppress(Exception):
-                    proc.stdin.close()
+        """Tear down the session, stop the loop, and reset for reuse."""
+        with self._lock:
+            self._teardown_locked()
+
+    # -- internals ---------------------------------------------------------
+
+    def _teardown_locked(self) -> None:
+        """Stop the worker/loop and reset all transient state. Caller holds the lock.
+
+        Works for both a clean shutdown and a dead session: a live worker is
+        asked to unwind via the sentinel; a dead one has already unwound, so the
+        sentinel is a no-op and the loop is simply stopped. The loop is always
+        ``close()``d to release its selector/self-pipe file descriptors (else
+        each close+reuse cycle would leak them).
+        """
+        loop = self._loop
+        if loop is not None:
+            if self._started and self._queue is not None:
+                loop.call_soon_threadsafe(self._queue.put_nowait, None)
+            if self._closed_future is not None:
+                try:
+                    self._closed_future.result(timeout=_CLOSE_TIMEOUT_S)
+                except Exception:  # noqa: BLE001 - teardown is best-effort
+                    logger.warning("MCP session did not unwind cleanly on close")
+            loop.call_soon_threadsafe(loop.stop)
+            if self._thread is not None:
+                self._thread.join(timeout=_CLOSE_TIMEOUT_S)
+            loop.close()
+        self._loop = None
+        self._thread = None
+        self._queue = None
+        self._closed_future = None
+        self._started = False
+        self._server_version = None
+        self._dead.clear()
+
+    def _abort_start(
+        self, loop: asyncio.AbstractEventLoop, thread: threading.Thread
+    ) -> None:
+        """Stop the loop, join its thread, and reset state after a failed start.
+
+        The worker may have published ``self._queue`` / set ``self._dead`` while
+        failing to initialise; clear them so the next ``_start`` builds cleanly.
+        """
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(timeout=_CLOSE_TIMEOUT_S)
+        loop.close()
+        self._queue = None
+        self._server_version = None
+        self._dead.clear()
+
+    def _start(self) -> None:
+        """Start the loop thread + session worker and block until initialised.
+
+        A previously-started session that died after init is torn down and
+        re-spawned here, so a client self-heals on the next call.
+        """
+        with self._lock:
+            if self._started and not self._dead.is_set():
+                return
+            if self._loop is not None:  # a dead session to clear before re-spawn
+                self._teardown_locked()
+            loop = asyncio.new_event_loop()
+            thread = threading.Thread(
+                target=loop.run_forever, name="mcp-client-loop", daemon=True
+            )
+            thread.start()
+            ready: Future[None] = Future()
+            closed: Future[None] = Future()
+            asyncio.run_coroutine_threadsafe(
+                self._session_worker(ready, closed), loop
+            )
             try:
-                proc.terminate()
-                proc.wait(timeout=self._stop_timeout_s)
-            except subprocess.TimeoutExpired:
-                # terminate ignored (e.g. docker not forwarding SIGTERM): kill,
-                # or the subprocess would be orphaned with nothing to reap it.
-                logger.warning(
-                    "MCP server ignored terminate; killing (argv[0]=%s)",
-                    self._command[0],
+                ready.result(timeout=self._read_timeout_s)
+            except FuturesTimeout as exc:
+                self._abort_start(loop, thread)
+                raise McpError(
+                    f"MCP server did not initialise within {self._read_timeout_s}s"
+                ) from exc
+            except McpError:
+                self._abort_start(loop, thread)
+                raise
+            # self._queue was published by the worker before it resolved `ready`.
+            self._loop = loop
+            self._thread = thread
+            self._closed_future = closed
+            self._started = True
+            self._dead.clear()
+
+    async def _session_worker(
+        self, ready: Future[None], closed: Future[None]
+    ) -> None:
+        """Own the session for its whole lifetime and serve calls off the queue.
+
+        Entering and exiting the session's async context managers here (never
+        across ``run_coroutine_threadsafe`` boundaries) satisfies anyio's
+        same-task requirement for its task groups.
+        """
+        clean = False
+        queue: asyncio.Queue[_WorkItem | None] = asyncio.Queue()
+        self._queue = queue
+        try:
+            async with AsyncExitStack() as stack:
+                read, write = await stack.enter_async_context(
+                    stdio_client(self._server_params)
                 )
-                with contextlib.suppress(Exception):
-                    proc.kill()
-                    proc.wait(timeout=self._stop_timeout_s)
-            except Exception:
-                logger.exception("error stopping the MCP server subprocess")
-        if self._stderr_file is not None:
-            with contextlib.suppress(Exception):
-                self._stderr_file.close()
-            self._stderr_file = None
+                session = await stack.enter_async_context(ClientSession(read, write))
+                try:
+                    init = await asyncio.wait_for(
+                        session.initialize(), self._read_timeout_s
+                    )
+                except (Exception, asyncio.TimeoutError) as exc:  # noqa: UP041
+                    ready.set_exception(_as_mcp_error("initialize", exc))
+                    return
+                self._server_version = (
+                    init.serverInfo.version if init.serverInfo else None
+                )
+                ready.set_result(None)
+                clean = await self._serve(session, queue)
+        except Exception as exc:  # noqa: BLE001 - any failure -> McpError
+            # Log unconditionally: a failure AFTER init would otherwise vanish
+            # (ready is already resolved) and silently wedge the client.
+            logger.exception("MCP session worker failed")
+            if not ready.done():
+                ready.set_exception(_as_mcp_error("connect", exc))
+        finally:
+            if not clean:
+                # The session ended without a clean shutdown sentinel: mark it
+                # dead so the next call re-spawns, and fail any queued calls now
+                # rather than let them hang until their per-call timeout.
+                self._dead.set()
+                self._drain_queue(queue, McpError("MCP session ended unexpectedly"))
+            if not closed.done():
+                closed.set_result(None)
+
+    async def _serve(
+        self,
+        session: ClientSession,
+        queue: asyncio.Queue[_WorkItem | None],
+    ) -> bool:
+        """Process work items until the shutdown sentinel. Returns True if clean."""
+        timeout = timedelta(seconds=self._read_timeout_s)
+        while True:
+            item = await queue.get()
+            if item is None:  # shutdown sentinel from close()
+                return True
+            result_future, name, arguments = item
+            if result_future.done():  # caller already timed out and moved on
+                continue
+            try:
+                call_result = await session.call_tool(
+                    name, arguments, read_timeout_seconds=timeout
+                )
+                _resolve(result_future, result=_result_to_dict(call_result))
+            except Exception as exc:  # noqa: BLE001 - every failure -> McpError
+                _resolve(result_future, error=_as_mcp_error(name, exc))
+
+    @staticmethod
+    def _drain_queue(
+        queue: asyncio.Queue[_WorkItem | None], error: McpError
+    ) -> None:
+        """Fail every still-queued call (runs on the loop thread, in the finally)."""
+        while True:
+            try:
+                item = queue.get_nowait()
+            except asyncio.QueueEmpty:
+                break
+            if item is not None:
+                _resolve(item[0], error=error)

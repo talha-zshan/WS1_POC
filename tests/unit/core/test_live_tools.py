@@ -1,35 +1,18 @@
 """Unit tests for the flagship live-tool wiring (offline, fakes only)."""
 from __future__ import annotations
 
-from typing import Any
-
 from chatbot.core.live_tools import (
     build_live_action_tools,
     build_live_execution_tools,
     build_live_read_tools,
 )
 from chatbot.tools.interface import AccessMode, ActionTool, ExecutionTool
-from chatbot.tools.mcp_client import McpClient
 from chatbot.tools.sandbox import DockerSandbox
-
-
-class _NoopTransport:
-    def send(self, message: dict[str, Any]) -> None:  # pragma: no cover
-        raise AssertionError("wiring tests never talk to a server")
-
-    def receive(self) -> dict[str, Any]:  # pragma: no cover
-        raise AssertionError("wiring tests never talk to a server")
-
-    def close(self) -> None:
-        pass
-
-
-def _client() -> McpClient:
-    return McpClient(transport=_NoopTransport())
+from tests.helpers import FakeMcpClient
 
 
 def test_live_read_tools_are_read_only() -> None:
-    tools = build_live_read_tools(_client())
+    tools = build_live_read_tools(FakeMcpClient())
     assert [tool.name for tool in tools] == ["github_get_file_contents"]
     assert all(tool.access_mode is AccessMode.READ for tool in tools)
 
@@ -37,7 +20,7 @@ def test_live_read_tools_are_read_only() -> None:
 def test_live_action_tools_are_exactly_the_gated_writes() -> None:
     # K.1 revision: the sandbox moved to the writer's execution toolset — the
     # lead's action bundle is writes ONLY (least privilege on the write seam).
-    tools = build_live_action_tools(_client())
+    tools = build_live_action_tools(FakeMcpClient())
     assert [tool.name for tool in tools] == [
         "github_create_branch",
         "github_push_files",

@@ -309,3 +309,27 @@ def make_trace_builder(
         input_text=input_text,
         principal=make_principal(),
     )
+
+
+class FakeMcpClient:
+    """Client-level double for the GitHub MCP tools (satisfies McpToolClient).
+
+    Now that ``McpClient`` wraps the official ``mcp`` SDK, the tools only need the
+    narrow ``call_tool(name, args) -> dict`` surface — so tests inject this fake
+    (recording each call and returning a canned result) instead of scripting a
+    JSON-RPC transport.
+    """
+
+    server_version: str | None = "9.9.9"
+
+    def __init__(self, tool_result: dict[str, Any] | None = None) -> None:
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+        self._tool_result = (
+            tool_result
+            if tool_result is not None
+            else {"content": [], "isError": False}
+        )
+
+    def call_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        self.calls.append((name, dict(arguments)))
+        return self._tool_result

@@ -1,10 +1,10 @@
-"""Unit tests for GitHubReadTool (block 4b).
+"""Unit tests for GitHubReadTool (block 4b; MCP client now the ``mcp`` SDK).
 
-A READ ExternalDataTool over WS1's own MCP client (Decision K.1). It wraps the
+A READ ExternalDataTool over WS1's MCP client (Decision K.1). It wraps the
 github-mcp-server's ``get_file_contents`` so the deep agent can read a repo while
-the loop records a read-only ExternalDataAccess. Tests drive a real McpClient over
-a fake transport — no subprocess, no network — so the tool+client integration is
-exercised together.
+the loop records a read-only ExternalDataAccess. The client is the SDK-backed
+``McpClient``; tests inject a ``FakeMcpClient`` (the narrow ``call_tool`` surface)
+so no subprocess or network is involved.
 """
 from __future__ import annotations
 
@@ -12,42 +12,14 @@ from typing import Any
 
 from chatbot.tools.github_read_tool import GitHubReadTool
 from chatbot.tools.interface import AccessMode, ExternalDataTool
-from chatbot.tools.mcp_client import McpClient
-
-
-class _FakeTransport:
-    """Replies to each request, echoing its id, with a scripted tools/call result."""
-
-    def __init__(self, tool_result: dict[str, Any]) -> None:
-        self.sent: list[dict[str, Any]] = []
-        self._tool_result = tool_result
-        self._queue: list[dict[str, Any]] = []
-
-    def send(self, message: dict[str, Any]) -> None:
-        self.sent.append(message)
-        if "id" not in message:
-            return
-        result: dict[str, Any] = (
-            {"serverInfo": {"version": "9.9.9"}}
-            if message["method"] == "initialize"
-            else self._tool_result
-        )
-        self._queue.append({"jsonrpc": "2.0", "id": message["id"], "result": result})
-
-    def receive(self) -> dict[str, Any]:
-        return self._queue.pop(0)
-
-    def close(self) -> None:
-        pass
-
-
-def _tool(tool_result: dict[str, Any]) -> tuple[GitHubReadTool, _FakeTransport]:
-    transport = _FakeTransport(tool_result)
-    client = McpClient(transport=transport)
-    return GitHubReadTool(client=client), transport
-
+from tests.helpers import FakeMcpClient
 
 _OK = {"content": [{"type": "text", "text": "print('hi')\n"}], "isError": False}
+
+
+def _tool(tool_result: dict[str, Any]) -> tuple[GitHubReadTool, FakeMcpClient]:
+    client = FakeMcpClient(tool_result)
+    return GitHubReadTool(client=client), client
 
 
 def test_is_a_read_external_data_tool() -> None:
@@ -66,33 +38,27 @@ def test_input_schema_requires_owner_repo_path() -> None:
 
 
 def test_call_invokes_get_file_contents_and_returns_text() -> None:
-    tool, transport = _tool(_OK)
+    tool, client = _tool(_OK)
     out = tool.call({"owner": "o", "repo": "r", "path": "main.py"})
 
-    calls = [m for m in transport.sent if m.get("method") == "tools/call"]
-    assert len(calls) == 1
-    assert calls[0]["params"]["name"] == "get_file_contents"
-    assert calls[0]["params"]["arguments"] == {
-        "owner": "o",
-        "repo": "r",
-        "path": "main.py",
-    }
+    assert client.calls == [
+        ("get_file_contents", {"owner": "o", "repo": "r", "path": "main.py"})
+    ]
     assert out["content"] == "print('hi')\n"
     assert "error" not in out
 
 
 def test_call_forwards_optional_ref() -> None:
-    tool, transport = _tool(_OK)
+    tool, client = _tool(_OK)
     tool.call({"owner": "o", "repo": "r", "path": "main.py", "ref": "dev"})
-    calls = [m for m in transport.sent if m.get("method") == "tools/call"]
-    assert calls[0]["params"]["arguments"]["ref"] == "dev"
+    assert client.calls[0][1]["ref"] == "dev"
 
 
 def test_call_validates_required_params_without_calling_the_server() -> None:
-    tool, transport = _tool(_OK)
+    tool, client = _tool(_OK)
     out = tool.call({"owner": "o", "repo": "r"})  # missing path
     assert "error" in out
-    assert [m for m in transport.sent if m.get("method") == "tools/call"] == []
+    assert client.calls == []
 
 
 def test_call_maps_an_mcp_tool_error_to_a_correctable_error() -> None:

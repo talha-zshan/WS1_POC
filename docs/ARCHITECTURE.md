@@ -19,9 +19,13 @@
 > ticket FOO-101 end to end and opened a real PR), and Decision D15's
 > multi-turn plan-refinement dialogue (explicit `ApprovalIntent` — approve /
 > suggest changes / ask / cancel — replacing the earlier one-shot "any
-> message approves" design; §6.1 below). Phase 5 (deep agent depth) is next:
-> failure recovery, capped fix-and-verify, one codified workflow, and MCP
-> client genericization are not built yet. Update when a component differs
+> message approves" design; §6.1 below). Phase 5 (deep agent depth) is now
+> IN_PROGRESS: its first item is done — the MCP client (§10 below) was
+> rewritten from a hand-rolled stdio/JSON-RPC speaker to a synchronous facade
+> over the official `mcp` Python SDK (a like-for-like transport swap; trace
+> ownership preserved). Still not built: config/registry-driven MCP tool
+> registration (the rest of that scope item), failure recovery, capped
+> fix-and-verify, and one codified workflow. Update when a component differs
 > from what is described, or when a pending section can be filled in.
 
 ---
@@ -446,15 +450,24 @@ printed) so the MCP subprocess receives it; it only runs when the live-tools
 path is actually taken — the offline default never touches `.env` for it.
 
 **MCP** (`tools/mcp_client.py`) — WS1 talks to MCP servers through its own
-synchronous stdio/JSON-RPC 2.0 client, not the Anthropic SDK's MCP connector
-(Decision K.1, option b): the SDK connector would execute tool calls inside
-the API and WS1 would lose ownership of what goes in the trace. `McpClient`
-spawns the server as a local subprocess, does the `initialize` →
-`notifications/initialized` → `tools/call` handshake, and matches responses to
-requests by id over an injected `McpTransport` (a fake for offline unit tests,
-`StdioTransport` for the real subprocess — line-delimited JSON with a
-read-timeout, a line-size cap, and stderr surfaced into error messages).
-`tools/github_mcp.py` builds the concrete GitHub client: PAT from the
+in-process client, not the Anthropic SDK's MCP connector (Decision K.1,
+option b): the SDK connector would execute tool calls inside the API and WS1
+would lose ownership of what goes in the trace. Since the Phase 5 MCP-SDK
+swap, `McpClient` is a **synchronous facade over the official `mcp` Python
+SDK** (`mcp.ClientSession` running `mcp.client.stdio.stdio_client`), not a
+hand-rolled JSON-RPC speaker — the SDK owns the protocol framing/handshake;
+WS1 owns the process boundary the calls run in, which is what preserves trace
+ownership. The SDK is async (anyio) and WS1 is sync, so `McpClient` bridges
+the two: the `ClientSession` lives inside one long-running worker coroutine on
+a background event-loop thread, and synchronous `call_tool` calls are
+marshalled to it over a queue with per-call futures for the result — one
+request in flight at a time, matching WS1's single-conversation design. The
+public surface is unchanged for callers: `call_tool(name, args) -> dict`,
+`initialize()`, `server_version`, `close()`, context-manager use, `McpError`,
+`extract_text_content`. A new `McpToolClient` Protocol (`call_tool` +
+`server_version` only) is the narrow seam the GitHub read/write tools now
+depend on — mirroring the `JiraSource` Protocol seam below. `tools/
+github_mcp.py` builds the concrete GitHub client: PAT from the
 `GITHUB_PERSONAL_ACCESS_TOKEN` env var (never on argv or in the trace), server
 image pinned by digest (not `:latest`, to stop a swapped image exfiltrating
 the PAT). Secret management is otherwise waived for the POC (Decision K) — the

@@ -18,11 +18,11 @@ from chatbot.tools.github_write_tool import (
     GitHubPushFilesTool,
 )
 from chatbot.tools.interface import Tool
-from chatbot.tools.mcp_client import McpClient
+from chatbot.tools.mcp_client import McpToolClient
 from chatbot.tools.sandbox import DockerSandbox
 
 
-def build_live_read_tools(client: McpClient) -> tuple[Tool, ...]:
+def build_live_read_tools(client: McpToolClient) -> tuple[Tool, ...]:
     """READ tools shared by researcher, reviewer, and lead steps."""
     return (GitHubReadTool(client=client),)
 
@@ -39,7 +39,7 @@ def build_live_execution_tools(
     return (sandbox or DockerSandbox(),)
 
 
-def build_live_action_tools(client: McpClient) -> tuple[Tool, ...]:
+def build_live_action_tools(client: McpToolClient) -> tuple[Tool, ...]:
     """The lead-step toolset: exactly the three gated GitHub writes.
 
     The write tools stay behind the loop's write gate regardless of being

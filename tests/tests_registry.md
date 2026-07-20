@@ -135,6 +135,32 @@
 > gate. The three-file known gap is unchanged: `test_trace.py`'s block-4a
 > additions, `test_sandbox.py` (block 4c), and `test_flagship_journey.py`
 > (flagship gating e2e) — none of them were touched by this diff-scoped pass.
+>
+> **Coverage note (Phase 5, MCP-SDK swap):** the verified current suite total
+> is 505 unit + 5 integration + 4 e2e (514 total; 509 when unit+e2e are
+> combined; 508 offline, excluding the single live-gated
+> `test_flagship_journey.py` case), confirmed via
+> `.venv/bin/python -m pytest --collect-only -q` per directory. This pass
+> reconciles the MCP-client swap (`chatbot/tools/mcp_client.py` rewritten as a
+> sync facade over the official `mcp` SDK; see CLAUDE.md §6/PHASE_PLAN.md
+> Phase 5 decision log): `test_mcp_client.py` rewritten (18 → 10 tests — it no
+> longer tests hand-rolled JSON-RPC framing, exercises the facade against a
+> local `FastMCP` test server instead), and `test_github_read_tool.py` /
+> `test_github_write_tool.py` / `test_github_flagship_write_tools.py` /
+> `test_live_tools.py` all updated to inject the shared `FakeMcpClient`
+> (`tests/helpers.py`) at the client level — same assertions, simpler doubles,
+> no test-intent change. While reconciling this diff, also fixed two
+> pre-existing staleness bugs unrelated to the swap itself, found while this
+> file was open for the same sections: `test_github_read_tool.py`'s header
+> said "8 tests" (actually 7, apparently stale since block 4b); and
+> `test_live_tools.py`'s row for `test_live_action_tools_are_...` still named
+> the pre-K.1-revision test (`..._are_sandbox_plus_gated_writes`, now
+> `..._are_exactly_the_gated_writes`) and was missing a row entirely for
+> `test_live_execution_tools_are_the_sandbox` (count corrected 3 → 4). The
+> three-file known gap from prior passes is UNCHANGED — `test_trace.py`'s
+> block-4a additions, `test_sandbox.py` (block 4c), and
+> `test_flagship_journey.py` (flagship gating e2e) — none were touched by
+> this diff-scoped pass.
 
 ---
 
@@ -253,18 +279,22 @@ Shared fixtures only (no tests). Provides:
 
 ## tests/unit/core/test_live_tools.py
 
-3 tests. Module under test: `chatbot.core.live_tools` (flagship groundwork —
-new file)
+4 tests. Module under test: `chatbot.core.live_tools` (flagship groundwork)
 
 `build_live_read_tools` and `build_live_action_tools` — the two toolsets the
-flagship run wires onto `build_pipeline(live_external_tools=True)`, built from
-one shared `McpClient`. Fully offline (a no-op fake transport; the default
-`DockerSandbox` construction never touches the Docker daemon).
+flagship run wires onto `build_pipeline(live_external_tools=True)`. Since the
+Phase 5 MCP-SDK swap (`chatbot/tools/mcp_client.py`), both take an
+`McpToolClient` (the narrow Protocol, not the concrete `McpClient`) and the
+tests inject `tests.helpers.FakeMcpClient` — a client-level double that just
+records `call_tool` invocations — instead of a fake JSON-RPC transport. Fully
+offline; the default `DockerSandbox` construction never touches the Docker
+daemon.
 
 | Test name | What it checks | Type | Notes |
 |-----------|---------------|------|-------|
 | `test_live_read_tools_are_read_only` | `build_live_read_tools` returns exactly the GitHub read tool, `access_mode` READ. | unit | |
-| `test_live_action_tools_are_sandbox_plus_gated_writes` | `build_live_action_tools` returns the sandbox followed by the three gated GitHub writes (branch/push/PR), all `access_mode` WRITE, all `ActionTool` and none an `ExecutionTool` (the dual-claim shape the loop refuses outright). | unit | |
+| `test_live_action_tools_are_exactly_the_gated_writes` | `build_live_action_tools` returns exactly the three gated GitHub writes (branch/push/PR) — the sandbox is NOT in this set (K.1 revision moved it to the writer's own execution toolset) — all `access_mode` WRITE, all `ActionTool` and none an `ExecutionTool` (the dual-claim shape the loop refuses outright). | unit | row renamed to match the K.1 revision; previously catalogued under the pre-revision name |
+| `test_live_execution_tools_are_the_sandbox` | `build_live_execution_tools(sandbox=...)` returns exactly the given sandbox, one-tuple. | unit | previously missing from this registry (pre-existing gap, closed this pass) |
 | `test_default_sandbox_is_constructed_offline` | Omitting the `sandbox` override still constructs a real `DockerSandbox` without touching the Docker daemon. | unit | |
 
 ---
@@ -687,42 +717,47 @@ write gate, and delegates to the block-4d specialists in dependency order via
 
 ## tests/unit/tools/test_mcp_client.py
 
-18 tests. Module under test: `chatbot.tools.mcp_client` (block 4b — new file)
+10 tests. Module under test: `chatbot.tools.mcp_client` (block 4b; REWRITTEN
+Phase 5 — MCP-SDK swap)
 
-WS1's own stdio/JSON-RPC 2.0 MCP client (Decision K.1 option-b). Client units
-run over a fake transport (no subprocess); `StdioTransport` robustness units
-run over trivial real local subprocesses (`bash`/`sleep`) — offline, no Docker.
+**Phase 5, MCP-SDK swap (2026-07-20-ish):** `McpClient` is now a synchronous
+facade over the official `mcp` Python SDK's `ClientSession`
+(`mcp.client.stdio.stdio_client`), replacing WS1's hand-rolled stdio/JSON-RPC
+2.0 speaker (Decision K.1 option-b, unchanged: still WS1's own in-process
+client, not the Anthropic SDK's MCP connector — trace ownership is preserved).
+This file was rewritten accordingly: it no longer tests hand-rolled JSON-RPC
+framing (id-matching, notification-skip, line-delimited parsing — now the
+SDK's job) or `StdioTransport`'s bespoke robustness (that class is gone). It
+now exercises the sync-facade/async-bridge behaviour against a tiny local
+`FastMCP` test server run as a real subprocess (offline, no Docker/network),
+plus keeps the `extract_text_content` unit tests as-is.
 
 | Test name | What it checks | Type | Notes |
 |-----------|---------------|------|-------|
-| `test_initialize_performs_the_handshake_and_records_server_version` | `initialize()` sends `initialize`, then an id-less `notifications/initialized`, and records `server_version` from the response. | unit | Decision K.1 |
-| `test_initialize_is_idempotent` | Calling `initialize()` twice sends only one `initialize` request. | unit | |
-| `test_call_tool_auto_initializes_then_sends_tools_call` | `call_tool` auto-initialises before the first `tools/call` if not already handshaken. | unit | |
-| `test_call_tool_assigns_unique_increasing_ids` | Successive `call_tool` calls use distinct JSON-RPC ids. | unit | |
-| `test_call_tool_skips_a_notification_and_matches_by_id` | A no-id notification arriving before the real response is skipped; the response is matched by id. | unit | |
-| `test_call_tool_raises_mcp_error_on_jsonrpc_error` | A JSON-RPC error response raises `McpError` with the server's message. | unit | |
-| `test_request_gives_up_after_too_many_unmatched_messages` | A server streaming endless notifications trips the unmatched-message cap (100) and raises `McpError` rather than spinning forever. | unit | Security/DoS, python-reviewer finding |
-| `test_close_closes_the_transport` | `close()` closes the underlying transport. | unit | |
-| `test_close_resets_the_handshake_so_reuse_rehandshakes` | After `close()`, `server_version` is cleared and the next `call_tool` re-initialises (a respawned transport needs a fresh handshake). | unit | |
-| `test_client_is_a_context_manager_that_closes_on_exit` | `McpClient` used as a context manager closes the transport on exit. | unit | |
-| `test_extract_text_content_concatenates_text_blocks` | `extract_text_content` concatenates `text`-type content blocks, ignoring non-text blocks (e.g. `image`). | unit | |
-| `test_extract_text_content_is_empty_for_missing_or_bad_content` | Missing, non-list, or non-string-text content all yield `""` rather than raising. | unit | |
-| `test_receive_times_out_when_the_server_never_responds` | `StdioTransport.receive()` raises `McpError` after `read_timeout_s` if the process writes nothing. | unit | python-reviewer HIGH fix |
-| `test_receive_surfaces_stderr_when_the_server_dies` | When the subprocess dies, its captured stderr tail appears in the raised `McpError`. | unit | |
-| `test_receive_rejects_an_oversized_line` | A line exceeding `max_line_chars` with no newline raises `McpError` ("oversized") instead of buffering unboundedly. | unit | Security/DoS |
-| `test_receive_rejects_invalid_json` | A non-JSON line raises `McpError` ("invalid JSON"). | unit | |
-| `test_send_raises_mcp_error_when_the_server_is_gone` | Writing to a dead subprocess's stdin raises `McpError` ("could not write") instead of an unhandled `BrokenPipeError`. | unit | |
-| `test_close_kills_a_process_that_ignores_terminate` | `close()` on a subprocess that traps `SIGTERM` escalates to `SIGKILL` after `stop_timeout_s` rather than leaving it orphaned. | unit | python-reviewer HIGH fix |
+| `test_server_version_is_none_until_first_use` | `server_version` is `None` before any `initialize`/`call_tool`, matching the old client's lazy-handshake behaviour. | unit | |
+| `test_call_tool_auto_initializes_and_returns_the_result_dict` | `call_tool` auto-initialises the session and returns the `{"content": [...], "isError": ...}` dict shape tools already expect. | unit | |
+| `test_a_server_tool_error_sets_isError_without_raising` | A tool-level error from the server sets `isError: True` in the returned dict rather than raising. | unit | |
+| `test_close_resets_the_handshake_so_reuse_rehandshakes` | After `close()`, `server_version` is cleared and the next `call_tool` re-initialises against a freshly spawned server. | unit | |
+| `test_client_is_a_context_manager` | `McpClient` used as a context manager tears down the session (and its subprocess) on exit. | unit | |
+| `test_a_dead_session_is_respawned_on_the_next_call` | If the background session dies between calls, the next `call_tool` self-heals by respawning rather than hanging or raising forever. | unit | new behaviour vs. the old client |
+| `test_drain_queue_fails_pending_calls_and_ignores_the_sentinel` | On worker shutdown, `_drain_queue` sets an exception on every still-pending call future and ignores the `None` shutdown sentinel. | unit | async-bridge robustness, python-reviewer finding |
+| `test_a_bad_server_command_raises_mcp_error` | An unspawnable server command surfaces `McpError` rather than hanging the caller. | unit | |
+| `test_extract_text_content_concatenates_text_blocks` | `extract_text_content` concatenates `text`-type content blocks, ignoring non-text blocks (e.g. `image`). | unit | unchanged from the pre-rewrite client |
+| `test_extract_text_content_is_empty_for_missing_or_bad_content` | Missing, non-list, or non-string-text content all yield `""` rather than raising. | unit | unchanged from the pre-rewrite client |
 
 ---
 
 ## tests/unit/tools/test_github_read_tool.py
 
-8 tests. Module under test: `chatbot.tools.github_read_tool` (block 4b — new file)
+7 tests. Module under test: `chatbot.tools.github_read_tool` (block 4b;
+header count corrected from a stale "8" this pass — see
+`pytest --collect-only`)
 
 `GitHubReadTool` — a READ `ExternalDataTool` over WS1's MCP client, wrapping the
-github-mcp-server's `get_file_contents`. Driven over a real `McpClient` with a
-fake transport (no subprocess, no network).
+github-mcp-server's `get_file_contents`. Since the Phase 5 MCP-SDK swap, tests
+inject `tests.helpers.FakeMcpClient` (the narrow `call_tool` surface) at the
+client level rather than scripting a fake JSON-RPC transport — same
+assertions, simpler doubles; no subprocess, no network either way.
 
 | Test name | What it checks | Type | Notes |
 |-----------|---------------|------|-------|
@@ -738,12 +773,14 @@ fake transport (no subprocess, no network).
 
 ## tests/unit/tools/test_github_write_tool.py
 
-7 tests. Module under test: `chatbot.tools.github_write_tool` (block 4b — new file)
+7 tests. Module under test: `chatbot.tools.github_write_tool` (block 4b)
 
 `GitHubWriteTool` — a WRITE `ActionTool` over WS1's MCP client, wrapping the
 github-mcp-server's `create_issue`. Covers the tool in isolation (identity,
 validation, call shaping, the `ActionTaken` it builds); loop-level write-gate
-enforcement is covered in `test_react_loop.py`, where the gate lives.
+enforcement is covered in `test_react_loop.py`, where the gate lives. Since
+the Phase 5 MCP-SDK swap, tests inject `tests.helpers.FakeMcpClient` at the
+client level instead of a fake JSON-RPC transport — same assertions.
 
 | Test name | What it checks | Type | Notes |
 |-----------|---------------|------|-------|
@@ -765,9 +802,10 @@ existing block-4b file: `GitHubCreateBranchTool`, `GitHubPushFilesTool`,
 `GitHubCreatePullRequestTool`)
 
 The three writes the D12 gating journey needs, completing the gated write path
-started at block 4b. Same seam as `test_github_write_tool.py`: a real
-`McpClient` over a fake transport, no subprocess, no network. `push_files` is
-the one carrying model-generated paths, so its rejection-before-any-MCP-call
+started at block 4b. Same seam as `test_github_write_tool.py`: since the
+Phase 5 MCP-SDK swap, a `FakeMcpClient` (the narrow `call_tool` surface)
+injected as the client, no subprocess, no network. `push_files` is the one
+carrying model-generated paths, so its rejection-before-any-MCP-call
 behaviour (unsafe path, protected branch) is covered explicitly.
 
 | Test name | What it checks | Type | Notes |
@@ -1142,7 +1180,7 @@ journey against an approved target repo, D12). PASSED live at build time.
 | Core -- ConversationAgent | test_conversation_agent.py | 7 | Single writer of state (PRD 6) |
 | Core -- ConversationStore | test_conversation_store.py | 5 | Persistence round-trip, path traversal defence |
 | Core -- Dispatcher | test_dispatcher.py | 2 | Strategy resolution by name |
-| Core -- Live tools | test_live_tools.py | 3 | Flagship read/action toolset wiring over one shared McpClient, offline-safe DockerSandbox construction (flagship groundwork) |
+| Core -- Live tools | test_live_tools.py | 4 | Flagship read/action toolset wiring over an injected McpToolClient (FakeMcpClient in tests), offline-safe DockerSandbox construction (flagship groundwork; count corrected 3→4 at the Phase 5 MCP-SDK swap pass) |
 | Core -- Pipeline | test_pipeline.py | 19 | Trace on every request, trace on failure, next_state (D1), route validation, classifier cost accumulation (D6), clarification + real deep-agent plan/execute dispatch (block 4e), explicit-ApprovalIntent approval + the no-intent footgun guard (D15) |
 | Core -- Registries | test_registries.py | 6 | Register/get/list, duplicate rejection |
 | Core -- Classifier | test_classifier.py | 15 | Two-question Haiku rubric, JSON parsing, sentinel on malformed output, token cost threading (D6) |
@@ -1167,7 +1205,7 @@ journey against an approved target repo, D12). PASSED live at build time.
 | Tools -- JiraStub | test_jira_stub.py | 6 | Canned read tool, schema requires jql, stable issue shape, JiraError from an injected source becomes a correctable observation, stub flag reflects source provenance |
 | Tools -- JiraSource | test_jira_source.py | 5 | Shared canned Jira data (Decision D14 "one source, two consumers"); agent-tool shape vs board shape; injected-source read |
 | Tools -- Real Jira | test_jira_real.py | 14 | RealJiraSource (Jira Cloud REST via httpx, offline via MockTransport): board/search parsing, missing-field defaults, error normalisation (HTTP/transport/bad-shape) to JiraError without leaking the token, malformed-entry skipping, build_jira_source's https-only + fully-configured-only real/stub selection (showcase preparation) |
-| Tools -- MCP client | test_mcp_client.py | 18 | Decision K.1 stdio/JSON-RPC client: handshake, auto-init, id-matching, notification-skip cap, StdioTransport robustness (timeout, oversized line, invalid JSON, dead server, kill-on-teardown) |
+| Tools -- MCP client | test_mcp_client.py | 10 | Sync facade over the official `mcp` SDK (Phase 5 swap): lazy server_version, auto-init call_tool, tool-error without raise, self-heal on dead session, bad-command McpError, close+reuse rehandshake, drain-queue shutdown; extract_text_content unchanged |
 | Tools -- GitHub read | test_github_read_tool.py | 7 | READ ExternalDataTool over get_file_contents; schema, validation, MCP-error mapping, describe_access |
 | Tools -- GitHub write | test_github_write_tool.py | 7 | WRITE ActionTool over create_issue; schema, validation, MCP-error mapping, describe_action (Decision K) |
 | Tools -- GitHub flagship writes | test_github_flagship_write_tools.py | 17 cases (14 defs) | Branch/push/PR ActionTools completing the D12 gated write path; push_files path-guard + protected-branch refusal before any MCP call (flagship groundwork) |
@@ -1185,7 +1223,7 @@ journey against an approved target repo, D12). PASSED live at build time.
 | Web -- Chat | test_chat.py | 15 | `POST /api/chat` over the pipeline: fast turn (idle, no plan), deep turn (awaiting_input + plan card), plan-step field shape, explicit-intent approve resuming to idle, the free-text-during-a-pause footgun guard, suggest_changes returns a revised plan card, cancel to idle, plan-card version field, garbage-intent 422 (Decision D15), conversation-id boundary validation (traversal + length cap → 422), corrupt-plan-reload degrades instead of 500; `POST /api/chat/stream` SSE: fast-turn progress-then-result, deep-turn progress-then-result, unsafe-id rejection (D14-c) |
 | Web -- Server | test_server.py | 2 | Production uvicorn entrypoint (`build_web_app`): `live_external_tools` passes through to `build_pipeline`; the PAT loader runs only on the live-tools path, never on the offline default (showcase preparation) |
 | Integration -- GitHub MCP | test_github_mcp_integration.py | 1 | Live, read-only smoke test against the real github-mcp-server (Decision K.1); skipped unless Docker + PAT present |
-| **Total catalogued below** | **47 files** | **450+ rows** | See the coverage note at the top of this document — the verified actual suite total (via `pytest --collect-only`) is 513 unit + 5 integration + 4 e2e = 522 tests (518 when unit+e2e are combined; 516 offline, excluding the single live-gated `test_flagship_journey.py` case); the remaining gap is `test_trace.py`'s block-4a additions (58 actual tests, only 40 catalogued), `tests/unit/tools/test_sandbox.py` (block 4c — no section in this file at all yet), and `tests/e2e/test_flagship_journey.py` (flagship gating e2e — no section yet), not yet backfilled into this registry. |
+| **Total catalogued below** | **47 files** | **450+ rows** | See the coverage note at the top of this document — the verified actual suite total (via `pytest --collect-only`) is 505 unit + 5 integration + 4 e2e = 514 tests (509 when unit+e2e are combined; 508 offline, excluding the single live-gated `test_flagship_journey.py` case); the remaining gap is `test_trace.py`'s block-4a additions (58 actual tests, only 40 catalogued), `tests/unit/tools/test_sandbox.py` (block 4c — no section in this file at all yet), and `tests/e2e/test_flagship_journey.py` (flagship gating e2e — no section yet), not yet backfilled into this registry. |
 
 ---
 

@@ -15,7 +15,7 @@ from __future__ import annotations
 from typing import Any
 
 from chatbot.tools.interface import AccessMode
-from chatbot.tools.mcp_client import McpClient, McpError, extract_text_content
+from chatbot.tools.mcp_client import McpError, McpToolClient, extract_text_content
 from chatbot.tracing.schema import ExternalDataAccess
 
 _NAME = "github_get_file_contents"
@@ -24,7 +24,7 @@ _MCP_TOOL = "get_file_contents"
 
 
 class GitHubReadTool:
-    def __init__(self, *, client: McpClient) -> None:
+    def __init__(self, *, client: McpToolClient) -> None:
         self._client = client
 
     @property

@@ -13,6 +13,7 @@ dependencies = [
     "python-dotenv>=1.0",       # flagship e2e/driver read the PAT from .env
     "fastapi>=0.139.0",         # chatbot/web — the D14 web UI API
     "uvicorn[standard]>=0.50.1",  # ASGI server for the web UI
+    "mcp>=1.0",
 ]
 
 [build-system]

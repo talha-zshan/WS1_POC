@@ -1,9 +1,10 @@
 """Unit tests for GitHubWriteTool (block 4b) — the gated WRITE tool.
 
-Drives a real McpClient over a fake transport. These cover the tool in isolation
-(identity, validation, call shaping, the ActionTaken it builds); the loop-level
-write-gate enforcement (refuse when closed, record ActionTaken when open) is
-covered in test_react_loop.py where the gate lives.
+Injects a FakeMcpClient (the narrow call_tool surface, now that McpClient wraps
+the mcp SDK). These cover the tool in isolation (identity, validation, call
+shaping, the ActionTaken it builds); the loop-level write-gate enforcement
+(refuse when closed, record ActionTaken when open) is covered in
+test_react_loop.py where the gate lives.
 """
 from __future__ import annotations
 
@@ -11,39 +12,14 @@ from typing import Any
 
 from chatbot.tools.github_write_tool import GitHubWriteTool
 from chatbot.tools.interface import AccessMode, ActionTool
-from chatbot.tools.mcp_client import McpClient
-
-
-class _FakeTransport:
-    def __init__(self, tool_result: dict[str, Any]) -> None:
-        self.sent: list[dict[str, Any]] = []
-        self._tool_result = tool_result
-        self._queue: list[dict[str, Any]] = []
-
-    def send(self, message: dict[str, Any]) -> None:
-        self.sent.append(message)
-        if "id" not in message:
-            return
-        result: dict[str, Any] = (
-            {"serverInfo": {"version": "1.0.0"}}
-            if message["method"] == "initialize"
-            else self._tool_result
-        )
-        self._queue.append({"jsonrpc": "2.0", "id": message["id"], "result": result})
-
-    def receive(self) -> dict[str, Any]:
-        return self._queue.pop(0)
-
-    def close(self) -> None:
-        pass
-
-
-def _tool(tool_result: dict[str, Any]) -> tuple[GitHubWriteTool, _FakeTransport]:
-    transport = _FakeTransport(tool_result)
-    return GitHubWriteTool(client=McpClient(transport=transport)), transport
-
+from tests.helpers import FakeMcpClient
 
 _OK = {"content": [{"type": "text", "text": '{"number": 7}'}], "isError": False}
+
+
+def _tool(tool_result: dict[str, Any]) -> tuple[GitHubWriteTool, FakeMcpClient]:
+    client = FakeMcpClient(tool_result)
+    return GitHubWriteTool(client=client), client
 
 
 def test_is_a_write_action_tool() -> None:
@@ -60,24 +36,22 @@ def test_input_schema_requires_owner_repo_title() -> None:
 
 
 def test_call_invokes_create_issue() -> None:
-    tool, transport = _tool(_OK)
+    tool, client = _tool(_OK)
     out = tool.call({"owner": "o", "repo": "r", "title": "Bug", "body": "details"})
-    calls = [m for m in transport.sent if m.get("method") == "tools/call"]
-    assert calls[0]["params"]["name"] == "create_issue"
-    assert calls[0]["params"]["arguments"] == {
-        "owner": "o",
-        "repo": "r",
-        "title": "Bug",
-        "body": "details",
-    }
+    assert client.calls == [
+        (
+            "create_issue",
+            {"owner": "o", "repo": "r", "title": "Bug", "body": "details"},
+        )
+    ]
     assert "error" not in out
 
 
 def test_call_validates_title_without_calling_the_server() -> None:
-    tool, transport = _tool(_OK)
+    tool, client = _tool(_OK)
     out = tool.call({"owner": "o", "repo": "r"})  # missing title
     assert "error" in out
-    assert [m for m in transport.sent if m.get("method") == "tools/call"] == []
+    assert client.calls == []
 
 
 def test_call_maps_mcp_error_to_correctable_error() -> None:

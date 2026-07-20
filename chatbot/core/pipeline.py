@@ -401,6 +401,9 @@ def build_pipeline(
         )
         from chatbot.tools.github_mcp import build_github_mcp_client
 
+        # Deliberately not closed here: the client lives for the process's
+        # lifetime and its loop runs on a daemon thread (no block on exit). A
+        # per-request open/close would re-spawn the docker MCP server each call.
         github_client = build_github_mcp_client()
         for tool in build_live_read_tools(github_client):
             tools.register(tool)

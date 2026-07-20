@@ -12,7 +12,9 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from chatbot.tools.mcp_client import McpClient, StdioTransport
+from mcp import StdioServerParameters
+
+from chatbot.tools.mcp_client import McpClient
 
 GITHUB_PAT_ENV = "GITHUB_PERSONAL_ACCESS_TOKEN"
 
@@ -43,7 +45,7 @@ _IMAGE = (
 )
 # The container reads the PAT from its own env (the `-e VAR` form forwards the
 # value the daemon sees), so the secret never appears on the argv.
-_COMMAND = ("docker", "run", "-i", "--rm", "-e", GITHUB_PAT_ENV, _IMAGE, "stdio")
+_DOCKER_ARGS = ("run", "-i", "--rm", "-e", GITHUB_PAT_ENV, _IMAGE, "stdio")
 
 
 def build_github_mcp_client() -> McpClient:
@@ -57,5 +59,7 @@ def build_github_mcp_client() -> McpClient:
         )
     # Pass the current environment through so `docker run -e GITHUB_...` forwards
     # the token; we do not place it on the command line.
-    transport = StdioTransport(list(_COMMAND), env=dict(os.environ))
-    return McpClient(transport=transport)
+    server_params = StdioServerParameters(
+        command="docker", args=list(_DOCKER_ARGS), env=dict(os.environ)
+    )
+    return McpClient(server_params=server_params)
