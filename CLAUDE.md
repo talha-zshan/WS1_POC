@@ -10,153 +10,82 @@
 ## 1. Current state
 
 ```
-PHASE:          4 — Deep agent core
-STATUS:         IN_PROGRESS (blocks 4a + 4-seam + 4-loop + 4c + 4b + 4d + 4e
-                BUILT + reviewed + green; flagship-groundwork sub-block ALSO
-                BUILT + reviewed + green; gating e2e (D12) PASSED live,
-                twice; 460 unit+e2e tests + 5 integration tests + the live
-                flagship e2e, 95% coverage)
-WORKING ON:     block flagship — gating e2e (D12) DONE; the whole D14 web UI
-                is DONE (D14-a read-only Jira board tab, D14-b chat tab +
-                plan-card/approve, D14-c live progress via SSE + the
-                "discuss in chat" ticket handoff), all built by the MAIN
-                SESSION under normal TDD, per the REVISED sequencing agreed
-                2026-07-05 (PHASE_PLAN.md decision log); showcase
-                preparation is ALSO DONE (2026-07-07: a server-side
-                live_external_tools toggle so the showcase can be driven
-                through the web UI, a real Jira source option behind the
-                JiraSource seam, and a board->chat handoff fix so the
-                ticket prefill routes to the deep agent); now the showcase
-                run itself
-NEXT STEP:      the gating e2e, the whole D14 web UI (D14-a/b/c), and
-                showcase preparation (live-tools toggle, real Jira source,
-                handoff fix) are all DONE — see NOTE below. Remaining: (1)
-                the showcase run itself: the deep agent implements a small
-                ticket picked from the UI's Jira board tab (thin-reference
-                handoff -> plan -> human approves on the plan card ->
-                execute -> PR on a new branch), validating the
-                Jira-ticket-to-PR flow end to end. (2) full D4 invariant
-                sweep + security-reviewer -> human confirms before phase
-                close
+PHASE:          5 — Deep agent depth
+STATUS:         NOT_STARTED (Phase 4 — deep agent core — CLOSED 2026-07-20,
+                human-confirmed; planning Phase 5 next)
+WORKING ON:     nothing in progress (about to plan Phase 5)
+NEXT STEP:      do the Phase 5 PHASE-START read + produce an implementation
+                plan, then build the remaining PRD steps: failure recovery
+                (§8.1), capped fix-and-verify (§9.3), one codified workflow
+                (§5.4), plus the agreed MCP-client-genericization scope
+                addition. Plan negotiation (PRD step 24) is ALREADY DONE —
+                it was pulled forward into Phase 4 as Decision D15 (see §6
+                K.1 below) rather than built here.
 BLOCKED ON:     nothing
-NOTE:           TRACE_SCHEMA.md frozen amendment (Decisions P4-B + K) APPLIED
-                atomically at block 4a. Schema file is now up to date.
-                4e BUILT + reviewed + green: the REAL lead
-                (strategies/deep_agent/strategy.py) replaces the block
-                4-seam stub. Turn 1 free-plans with ONE opus LLM call
-                (model_source "strategy:deep_agent"); the response is parsed
-                by the strict untrusted-output boundary in the new
-                planning.py, then structurally validated by the new
-                validation/plan.py (non-empty, registered agents, unique
-                ids, valid + acyclic dependencies) — either failure halts
-                the turn honestly with nothing stored. A passing plan is
-                persisted with a content plan_hash and pauses at
-                AWAITING_INPUT. Turn 2's continuation IS the approval
-                (Decision K.1): the plan is re-hashed and compared against
-                its stored hash (tamper/pre-4e-shape -> halted integrity
-                checkpoint, never executes; already-approved -> refused, not
-                re-executed); only a hash-verified approval calls
-                open_write_gate() — the one and only call site in the whole
-                codebase — before delegating each step to its block-4d
-                specialist via run_specialist in dependency order (with
-                dependency-result threading), stopping honestly on a failed
-                required step, then synthesising the final answer with one
-                more lead LLM call. D10: a new deep-work.md strategy skill
-                fragment is composed onto every lead + specialist prompt.
-                New non-halting cross_refs + action validation checkpoints
-                run on every exit path. No write-capable tools are wired at
-                4e (action_tools defaults to empty), so actions_taken stays
-                [] in practice even with the gate open — the flagship block
-                is what finally exercises a real write.
-                364 unit + 5 integration tests (pre-4e) grew to 396 unit+e2e
-                (393 unit + 3 e2e) + 5 integration at 4e; ruff+mypy strict
-                clean (114 files); verified via `pytest --collect-only`
-                (several new test files use parametrize, so a raw
-                `grep -c "^def test_"` undercounts). No TRACE_SCHEMA.md
-                shape change (3 pre-existing PROSE gaps flagged for later
-                human-authorised reconciliation — PHASE_PLAN.md decision
-                log).
-                FLAGSHIP GROUNDWORK BUILT + reviewed + green (NOT the whole
-                flagship block — the gating e2e, D14 UI, showcase run, and
-                D4 sweep remain): two code guards plus the three GitHub
-                write tools plus live pipeline wiring the flagship e2e will
-                use. validation/paths.py (new): check_relative_path, a
-                strict textual repo-relative path guard (rejects empty/
-                overlong/absolute/drive/UNC/home/backslash paths, "."/".."/
-                empty segments, and the full Unicode Cc/Cf control+format
-                space) — the matching guard for the writer's
-                extract_files() "paths returned UNVALIDATED" contract, for
-                a consumer with no local filesystem to resolve against.
-                validation/plan.py gains lead_steps_review_gated: any
-                write-bearing `lead` step must depend, directly or
-                transitively, on a REQUIRED `reviewer` step (an optional
-                reviewer is no gate). github_write_tool.py gains three new
-                gated WRITE ActionTools completing the D12 journey:
-                GitHubCreateBranchTool, GitHubPushFilesTool,
-                GitHubCreatePullRequestTool; push_files routes every path
-                through check_relative_path before any MCP call and
-                refuses in code a push to a protected branch (main/master)
-                — the agent cannot bypass the PR by committing straight to
-                main. core/live_tools.py (new) + core/pipeline.py gain
-                build_pipeline(live_external_tools=True): spawns the real
-                GitHub MCP client (fails fast without the PAT), registers
-                the read tool, hands the lead the sandbox + gated writes —
-                off by default, units/CLI stay fully offline. 455
-                unit+e2e (452 unit + 3 e2e) + 5 integration tests green,
-                95% coverage, ruff+mypy strict clean. Reviewed by
-                python-reviewer, ws1-invariants (19/19 PASS), trace-builder,
-                security-reviewer — all HIGH/MED fixed except two accepted
-                POC-scope residual risks recorded in PHASE_PLAN.md's
-                decision log: (1) the plan-hash/review-gate check the
-                plan's SHAPE, not whether the approved step text matches
-                the concrete write parameters chosen at execution time;
-                (2) the review-gate is an ordering/audit guarantee (a
-                required reviewer ran) not a content gate (its verdict
-                isn't checked). No TRACE_SCHEMA.md change.
-                GATING E2E (D12) PASSED live, twice (2026-07-06) — with a
-                K.1 REVISION along the way: the writer specialist is now
-                execute-scoped and self-verifying (require_execute_only +
-                a real react loop holding ONLY the Docker sandbox, was
-                toolless single-shot); the lead's action_tools now hold
-                ONLY the three gated GitHub write tools. Execute and write
-                live in different agents, so lead_steps_review_gated stays
-                sound. Human-approved structural fix, not a prompt patch —
-                full story + why in PHASE_PLAN.md's Phase 4 decision log
-                (K.1 revision entry, 2026-07-06). tests/e2e/
-                test_flagship_journey.py opened real PRs on a new branch of
-                this repo; human PR merge is D12's second gate.
-                4b BUILT + reviewed + green: WS1's own stdio/JSON-RPC MCP
-                client (mcp_client.py, Decision K.1 option-b) spawns a
-                digest-pinned github-mcp-server container; GitHubReadTool
-                (ExternalDataTool) + GitHubWriteTool (ActionTool, gated by
-                the write seam in react/loop.py's _run_tool — refuses a
-                WRITE tool when the plan's write gate is closed, records a
-                linked ActionTaken on success). ruff+mypy strict clean,
-                security-reviewed (PAT never on argv/logged/traced; image
-                pinned by digest).
-                4d BUILT + reviewed + green: tool-capable specialists
-                (researcher/writer/reviewer, claude-sonnet-4-6 via the
-                agent-override resolver level) run on the shared
-                react/loop.py through agents/base.py's run_specialist(),
-                which records an AgentInvocation built straight from the
-                LoopResult's returned ref tuples — correct-by-construction
-                cross-refs, the lead never hand-assembles them. Loop outcome
-                "completed" maps to invocation "success"; other outcomes
-                ("step_limit"/"capacity"/"incomplete") are recorded verbatim;
-                a loop-raised failure is recorded as an outcome="error"
-                invocation with empty ref tuples before re-raising. Researcher
-                and reviewer are structurally read-scoped (require_read_only()
-                rejects any non-READ tool at construction); writer is toolless,
-                single-shot (step_limit=1), and its LLM output IS the
-                code_generator (Decision K.1) — extract_files() parses fenced
-                `file=<relative-path>` blocks into {path: contents}, paths
-                returned UNVALIDATED (consumers must reject traversal/
-                absolute paths). No TRACE_SCHEMA.md change; write gate
-                untouched (nothing in 4d calls open_write_gate).
-                Build order: 4a, 4-seam, 4-loop, 4c, 4b, 4d, 4e, flagship
-                groundwork, gating e2e all done; the D14 UI, showcase run,
-                and D4 sweep remain.
-PHASE DETAIL:   → read PHASE_PLAN.md § "Phase 4 — Deep agent core"
+NOTE:           Phase 4 (deep agent core) CLOSED 2026-07-20, human-confirmed.
+                TRACE_SCHEMA.md frozen amendment (Decisions P4-B + K) is
+                applied; no further schema shape changes landed in Phase 4
+                after that. Final Phase 4 state: blocks 4a/4-seam/4-loop/4c/
+                4b/4d/4e + flagship groundwork + the gating e2e (D12,
+                PASSED live twice) + the whole D14 web UI (chat tab + Jira
+                board tab) + showcase preparation were all already BUILT +
+                reviewed + green (full detail: PHASE_PLAN.md's Phase 4
+                section and decision log — not repeated here now that the
+                phase is closed). This session closed the phase with:
+                (1) the SHOWCASE RUN — a human-driven run through the web UI
+                plus a live 4-turn demo (fast -> react -> deep) that
+                implemented Jira ticket FOO-101 end to end and opened a real
+                PR (#6, branch foo101/summary-20d1cb68) with actions_taken
+                populated (create_branch -> push_files ->
+                create_pull_request), validating the Jira-ticket-to-PR flow;
+                (2) DECISION D15 — the plan-refinement dialogue — pulled
+                forward from Phase 5 (human request: "fix the plan-approval
+                bug in this phase and remove it from phase 5") and BUILT +
+                reviewed + committed on phase-4 (13ce642, 9d9a83a): the
+                turn-2 user action is now an explicit structured
+                ApprovalIntent (APPROVE / SUGGEST_CHANGES / ASK / CANCEL,
+                chatbot/strategies/base.py) threaded through
+                pipeline.process -> StrategyContext -> DeepAgentStrategy._
+                resume — never inferred from message text. Only APPROVE
+                reaches open_write_gate(); a missing/unknown intent
+                defaults to SUGGEST_CHANGES (never APPROVE), matched via an
+                exhaustive dispatch ending in assert_never (fail-safe, no
+                fall-through-to-approve). suggest_changes revises the plan
+                in place and re-pauses; ask answers and re-pauses (plan
+                unchanged); cancel discards to IDLE with no LLM call — each
+                path records its trace Plan block and runs the cross-ref
+                audit. LEAN MODEL (explicit decision): a proposed/refined
+                plan stores NO content hash (plan_hash=="" until approval);
+                the hash is computed ONCE at approval, as the fingerprint of
+                exactly what executes — the old between-turns
+                re-hash-and-compare tamper check is INTENTIONALLY DROPPED,
+                an accepted POC-scope residual risk (PHASE_PLAN.md decision
+                log). New DeepAgentPhase.CANCELLED (state.py) and a
+                "cancelled" PlanStatus (plan_store.py); web/chat.py's
+                ChatRequest gains a typed `intent` field (422 on a garbage
+                value) and PlanView gains `version`; PlanCard.tsx gained
+                four affordances (Approve & run / Suggest changes / Ask a
+                question / Cancel) and a free-text message during a pause
+                now defaults to refine, never silent approval. This
+                resolves Decision D15/K.1's 2026-07-13 tested-broken
+                finding — see §6 K.1 below. No TRACE_SCHEMA.md shape change.
+                (3) PHASE-CLOSE REVIEWS — both PASS: ws1-invariants full
+                sweep (all 13 invariants + all four D4 sub-items enforced
+                in code; D15 no regressions) and security-reviewer (no
+                CRITICAL/HIGH; two new accepted POC-scope LOW notes in the
+                decision log). (4) Final test/lint state: 513 unit + 5
+                integration + 4 e2e tests (522 total; 516 offline, excluding
+                the one live-gated flagship e2e) + 8 frontend Vitest tests,
+                ~95% coverage, ruff + mypy --strict clean (verified via
+                `pytest --collect-only`, not grep). (5) A NEW Phase 5 item
+                surfaced during the showcase demo: the GitHub read tool
+                (chatbot/tools/github_read_tool.py) returns file
+                metadata/SHAs but not the file text body, so a researcher/
+                reviewer can't actually read repo docs — see §7 below.
+                Artifacts also landed this session: the WS1 handbook
+                (docs/handbook/) and three draw.io architecture diagrams
+                (docs/diagrams/).
+PHASE DETAIL:   → read PHASE_PLAN.md § "Phase 5 — Deep agent depth"
 ```
 
 ---
@@ -168,8 +97,8 @@ PHASE DETAIL:   → read PHASE_PLAN.md § "Phase 4 — Deep agent core"
 1  the spine             COMPLETE
 2  fast path             COMPLETE
 3  react path            COMPLETE
-4  deep agent core       IN_PROGRESS   <- CURRENT
-5  deep agent depth      NOT_STARTED
+4  deep agent core       COMPLETE
+5  deep agent depth      NOT_STARTED   <- CURRENT
 6  journeys & polish     NOT_STARTED
 ```
 
@@ -540,6 +469,21 @@ K.1 — GitHub MCP implementation + planner defaults  RESOLVED 2026-06-29
            file references, and the Phase 5 requirement: PHASE_PLAN.md
            Phase 4 decision log, 2026-07-13 entry; Phase 5 section "plan
            negotiation" scope item.
+  2026-07-20 — BUILT in Phase 4 (pulled forward from Phase 5 at the human's
+           request): D15 resolved. The turn-2 action is now an explicit
+           ApprovalIntent (APPROVE/SUGGEST_CHANGES/ASK/CANCEL) — never
+           inferred from message text. Only APPROVE opens the write gate;
+           a missing/unknown intent defaults to SUGGEST_CHANGES via an
+           exhaustive assert_never dispatch (fail-safe, no
+           fall-through-to-approve), closing the 2026-07-13 footgun.
+           LEAN MODEL: the between-turns re-hash-and-compare tamper check
+           described above is INTENTIONALLY DROPPED — a proposed/refined
+           plan now stores no hash at all (plan_hash=="" until approval);
+           the hash is computed once, at approval, as the fingerprint of
+           what executes. Accepted as a POC-scope residual risk (WS1 is
+           its only local single-user writer between propose and approve).
+           Full detail: PHASE_PLAN.md Phase 4 decision log, 2026-07-20
+           entry ("D15 RESOLVED").
 
 D12 — flagship write target                    RESOLVED 2026-07-05
   Issue:   the deep-agent e2e journey ("build a UI + open a GitHub PR") needed
@@ -727,16 +671,24 @@ D14 — web UI: chat tab + JIRA board tab            DEFERRED 2026-07-05
     the real lead, keep user-visible milestones flowing through the trace-
     record seam so the on_progress retrofit is one line per record point.
 
-D15 — plan-approval needs a refine dialogue, not one-shot approve
-                                        DEFERRED 2026-07-13 (tested-broken; required Phase 5 item)
-  What it is: the deep-agent plan-approval moment needs a multi-turn
-    plan-refinement DIALOGUE (approve / refine / cancel each turn; the plan
-    persists and can iterate before a final go-ahead) — today ANY turn-2
-    continuation is unconditional approval regardless of message text,
-    confirmed broken by human testing 2026-07-13. Full detail: Decision
-    K.1's 2026-07-13 revision (§6 above) and PHASE_PLAN.md's Phase 5
-    section + its 2026-07-13 decision-log entry.
-  Revisit when: Phase 5 (deep agent depth).
+D15 — RESOLVED 2026-07-20 (moved to §6 "Resolved decisions" via K.1's
+  2026-07-20 revision note). Was: plan-approval needs a refine dialogue,
+  not one-shot approve. Pulled forward from Phase 5 into Phase 4 and built.
+
+D16 — GitHub read tool returns metadata, not file text          DEFERRED 2026-07-20
+  What it is: chatbot/tools/github_read_tool.py (via the MCP get_file_contents
+    + extract_text_content) returns file METADATA/SHAs but NOT the file text
+    body, so a researcher/reviewer specialist cannot actually read repo docs.
+    Surfaced during the 2026-07-20 showcase demo — a "summarize the repo"
+    deliverable couldn't be verified, so the reviewer honestly blocked (the
+    honesty cascade working as designed, not a crash). Worked around in the
+    demo with a self-contained deliverable that didn't need to read existing
+    repo content; NOT a Phase-4 blocker.
+  Still to decide: how to fetch and surface actual file content (base64
+    decode + size cap? a different MCP call?) behind the same GitHubReadTool
+    seam.
+  Revisit when: Phase 5 (deep agent depth) — needed for any specialist work
+    that reads existing repo content rather than only writing new files.
 ```
 
 ---

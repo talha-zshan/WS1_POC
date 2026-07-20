@@ -107,6 +107,34 @@
 > `test_trace.py`'s block-4a additions, `test_sandbox.py` (block 4c), and
 > `test_flagship_journey.py` (flagship gating e2e) — none of them were
 > touched by this diff-scoped pass.
+>
+> **Coverage note (2026-07-20, D15 + Phase 4 close):** the verified current
+> suite total is 513 unit + 5 integration + 4 e2e (522 total; 518 when
+> unit+e2e are combined; 516 offline, excluding the single live-gated
+> `test_flagship_journey.py` case), confirmed via
+> `.venv/bin/python -m pytest --collect-only -q` per directory (not a raw
+> `grep -c "^def test_"` count — several files use `@pytest.mark.parametrize`).
+> No new files this pass; three existing files gained tests for the D15
+> multi-turn plan-refinement dialogue: `tests/unit/strategies/
+> test_deep_agent.py` (+6, 21 total — `test_a_missing_intent_defaults_to_
+> refine_never_approve` the footgun regression test, `test_suggest_changes_
+> revises_the_plan_in_place_and_repauses`, `test_suggest_changes_emits_a_
+> plan_revised_milestone`, `test_a_revision_that_fails_to_parse_keeps_the_
+> current_plan`, `test_ask_answers_and_keeps_the_plan_paused_unchanged`,
+> `test_cancel_discards_the_plan_to_idle_with_no_llm_call`), `tests/unit/
+> core/test_pipeline.py` (+1, 19 total — `test_deep_continuation_without_
+> approve_intent_does_not_execute`, the same footgun guard at the pipeline
+> level), and `tests/unit/web/test_chat.py` (+5, 15 total — the four-affordance
+> plan card plus the same footgun guard at the HTTP boundary, and a 422 on a
+> garbage `intent` value). One row was RENAMED, not added: `test_deep_agent.py`'s
+> `test_continuation_with_a_tampered_plan_never_executes` is now
+> `test_approving_a_stepless_plan_halts_without_opening_the_gate` — D15's lean
+> model (no stored hash until approval) drops the between-turns tamper
+> check this test used to cover; the remaining approve-path guard it checks
+> is that a step-less (hand-edited/pre-4e-shape) plan never opens the write
+> gate. The three-file known gap is unchanged: `test_trace.py`'s block-4a
+> additions, `test_sandbox.py` (block 4c), and `test_flagship_journey.py`
+> (flagship gating e2e) — none of them were touched by this diff-scoped pass.
 
 ---
 
@@ -243,7 +271,8 @@ one shared `McpClient`. Fully offline (a no-op fake transport; the default
 
 ## tests/unit/core/test_pipeline.py
 
-18 tests. Module under test: `chatbot.core.pipeline`
+19 tests. Module under test: `chatbot.core.pipeline` (D15 added 1 test —
+see below)
 
 | Test name | What it checks | Type | Notes |
 |-----------|---------------|------|-------|
@@ -251,7 +280,8 @@ one shared `McpClient`. Fully offline (a no-op fake transport; the default
 | `test_fast_request_records_the_classifier_cost` | The Haiku classifier's token usage is priced into the trace's cost breakdown in addition to the strategy's Sonnet cost — two model breakdowns in one trace. | unit | D6, Phase 3 |
 | `test_low_confidence_routes_to_a_clarification_response` | A low-confidence classifier result returns a clarification message; the trace records route="clarification"; no strategy LLM call fires; only the Haiku classifier is priced; conversation stays IDLE. | unit | Decision J, Phase 3 |
 | `test_deep_request_dispatches_to_the_deep_agent_and_pauses` | A deep classification dispatches the real lead (block 4e — was the block 4-seam stub): one lead LLM call on `strategy:deep_agent`, both the Haiku classifier and the lead priced into the trace, a `proposed`/`awaiting_confirmation` trace `Plan`, and the conversation pauses with a `pending_plan_id`. | unit | Decision J, K, Phase 4 |
-| `test_deep_continuation_turn_resumes_the_plan_and_completes` | The next turn's continuation resumes the paused plan (state-based, not re-classification): approval executes the plan through its specialist(s) plus lead synthesis, records `llm_calls` for researcher then lead, a `complete` trace `Plan` with `approved_version=1`, `actions_taken == []` (no write tools wired in 4e), and returns the conversation to IDLE with the plan cleared. | unit | Decision K, K.1, Phase 4 |
+| `test_deep_continuation_turn_resumes_the_plan_and_completes` | The next turn's continuation resumes the paused plan (state-based, not re-classification), carrying an explicit `ApprovalIntent.APPROVE` (Decision D15 — approval is a structured intent, not any message): approval executes the plan through its specialist(s) plus lead synthesis, records `llm_calls` for researcher then lead, a `complete` trace `Plan` with `approved_version=1`, `actions_taken == []` (no write tools wired in 4e), and returns the conversation to IDLE with the plan cleared. | unit | Decision K, K.1, D15, Phase 4 |
+| `test_deep_continuation_without_approve_intent_does_not_execute` | D15 footgun guard at the pipeline level: a continuation message with NO approval intent does not execute the plan — the conversation stays `AWAITING_INPUT` (treated as a refinement), so no message can silently open the write gate. | unit | D15 |
 | `test_pipeline_honours_strategy_next_state` | The pipeline transitions to whatever `next_state` the strategy returns (not hardcoded IDLE). | unit | D1 |
 | `test_strategy_result_defaults_to_idle` | `StrategyResult.next_state` defaults to IDLE so existing strategies need no changes. | unit | D1 |
 | `test_every_request_writes_exactly_one_trace` | One request produces exactly one trace JSON file, named by trace ID. | unit | Invariant 1 |
@@ -577,18 +607,20 @@ approve-then-execute integrity check, and the human-facing plan presentation.
 
 ## tests/unit/strategies/test_deep_agent.py
 
-15 tests. Module under test: `chatbot.strategies.deep_agent.strategy`
+21 tests. Module under test: `chatbot.strategies.deep_agent.strategy`
 (`DeepAgentStrategy`) (block 4e — full rewrite, replaces the block 4-seam
-stub; block D14-c added the 3 progress-emission tests below). Also backfills
+stub; block D14-c added 3 progress-emission tests; D15 added 6 tests for the
+multi-turn plan-refinement dialogue). Also backfills
 `test_writer_step_self_verifies_in_the_sandbox`, which landed with the K.1
 self-verifying-writer revision (flagship gating e2e block) but was never
 added to this registry until now — the same undocumented-test-addition
 pattern flagged elsewhere in this file's coverage notes.
 
 Runs entirely offline on `FakeLLMClient`. Turn 1 is one planning LLM call
-(recognised by its system-prompt prefix); turn 2 is treated as approval
-(Decision K.1) — the write gate opens post-hash-verification and the block-4d
-specialists are delegated to in dependency order via `run_specialist`.
+(recognised by its system-prompt prefix); turn 2+ carries an explicit
+`ApprovalIntent` (Decision D15) — only `APPROVE` hashes the plan, opens the
+write gate, and delegates to the block-4d specialists in dependency order via
+`run_specialist`; `SUGGEST_CHANGES`/`ASK`/`CANCEL` never touch the gate.
 
 | Test name | What it checks | Type | Notes |
 |-----------|---------------|------|-------|
@@ -605,8 +637,14 @@ specialists are delegated to in dependency order via `run_specialist`.
 | `test_writer_step_self_verifies_in_the_sandbox` | With the strategy's execution tools wired, the writer runs its generated code in the sandbox before delivering; the run is recorded as one `ExecutionEvent` attributed to the writer's plan step (`step_id`), grouped under the writer's `AgentInvocation`, and produces no `ActionTaken` (execute is not write). | unit | K.1 revision |
 | `test_a_failed_required_step_stops_execution_and_reports` | A required step that fails (hits its own step-limit cap) stops execution, marks the remaining step `not_run`, skips synthesis, and reports the failure by step id and agent. | unit | PRD §8 |
 | `test_continuation_with_a_missing_plan_fails_gracefully_to_idle` | Resuming with a `pending_plan_id` that has no stored plan returns gracefully to `IDLE` instead of wedging. | unit | |
-| `test_continuation_with_a_tampered_plan_never_executes` | A stored plan whose content no longer matches its `plan_hash` (tampered on disk between proposal and approval) is refused: the write gate never opens, no specialist runs, and a halted integrity checkpoint is recorded. | unit | Decision K |
-| `test_an_already_approved_plan_is_not_reexecuted` | Resuming a plan already marked `approved` (e.g. after a crash post-approval) is refused rather than re-executed — the write gate never opens a second time. | unit | Decision K |
+| `test_approving_a_stepless_plan_halts_without_opening_the_gate` | D15 lean model: a proposed plan carries no stored hash, so there is no between-turns tamper check; a step-less plan (a hand-edited/pre-4e file) approved via `ApprovalIntent.APPROVE` still halts before opening the write gate — no specialist runs, and a halted `"plan_has_steps"` checkpoint is recorded. Renamed from `test_continuation_with_a_tampered_plan_never_executes` (D15 dropped the tamper check this test used to cover). | unit | Decision K, D15 |
+| `test_a_missing_intent_defaults_to_refine_never_approve` | THE FOOTGUN REGRESSION TEST: a continuation with no explicit `ApprovalIntent` stays paused at `AWAITING_INPUT` (never executes) — the write gate stays closed and no specialist runs, closing the 2026-07-13 "any message approves" bug. | unit | D15 |
+| `test_suggest_changes_revises_the_plan_in_place_and_repauses` | `ApprovalIntent.SUGGEST_CHANGES` revises the SAME plan id in place (a fresh lead call produces a different step set), re-pauses at `AWAITING_INPUT`, records a user-driven `"revised"` `PlanRevision` with the change text, and never opens the write gate. | unit | D15 |
+| `test_suggest_changes_emits_a_plan_revised_milestone` | A `SUGGEST_CHANGES` turn emits exactly one `plan_revised` progress event via `on_progress`. | unit | D15 |
+| `test_a_revision_that_fails_to_parse_keeps_the_current_plan` | An unparseable revise-call response is an honest failure: the ORIGINAL plan is left untouched on disk, the turn re-pauses, and a halted "plan" checkpoint is recorded. | unit | D15 |
+| `test_ask_answers_and_keeps_the_plan_paused_unchanged` | `ApprovalIntent.ASK` answers a question about the plan (a `plan_discussion` agent invocation) without touching the stored plan or its step count; the turn re-pauses, gate closed, no specialist runs. | unit | D15 |
+| `test_cancel_discards_the_plan_to_idle_with_no_llm_call` | `ApprovalIntent.CANCEL` discards the plan (`status="cancelled"`) and returns to `IDLE` with NO LLM call at all, emitting a `plan_cancelled` progress event. | unit | D15 |
+| `test_an_already_approved_plan_is_not_reexecuted` | Resuming a plan already marked `approved` (e.g. after a crash post-approval) is refused rather than re-executed — the write gate never opens a second time — even on an explicit re-`APPROVE` (the status guard runs before the intent branch). | unit | Decision K, D15 |
 
 ---
 
@@ -825,15 +863,22 @@ network — so request-building and Jira-JSON parsing are exercised together.
 
 ## tests/unit/web/test_chat.py
 
-10 tests. Module under test: `chatbot.web.chat` + `chatbot.web.app` (block
-D14-b — new file; block D14-c added the `POST /api/chat/stream` SSE tests)
+15 tests. Module under test: `chatbot.web.chat` + `chatbot.web.app` (block
+D14-b — new file; block D14-c added the `POST /api/chat/stream` SSE tests;
+D15 added 5 tests for the four-affordance plan card + explicit-intent
+dialogue)
 
 | Test name | What it checks | Type | Notes |
 |-----------|---------------|------|-------|
 | `test_fast_message_replies_idle_with_no_plan` | `POST /api/chat` on a fast-routed message returns a response + trace_id, state "idle", no plan, `awaiting_approval` False. | unit | |
 | `test_deep_request_returns_a_plan_card_awaiting_approval` | A deep-routed message returns state "awaiting_input", `awaiting_approval` True, and a `pending_plan_id` matching the returned plan card. | unit | |
 | `test_plan_steps_expose_agent_task_and_dependencies` | Each plan-card step exposes exactly `id`/`agent`/`task`/`required`/`depends_on`, with non-empty `agent`/`task`. | unit | |
-| `test_approving_resumes_the_plan_and_completes` | A follow-up message on a paused conversation resumes as approval (continuation IS approval, Decision K.1) — turn 2 returns state "idle", no plan, no `pending_plan_id`. | unit | |
+| `test_approving_resumes_the_plan_and_completes` | A follow-up message carrying an explicit `intent="approve"` (Decision D15 — approval is a structured intent, not any message) resumes and executes the plan — turn 2 returns state "idle", no plan, no `pending_plan_id`. | unit | Decision K.1, D15 |
+| `test_a_free_text_message_during_a_pause_does_not_approve` | THE FOOTGUN: a message with no explicit intent typed during a pause does NOT approve — it refines and re-pauses (`awaiting_input`, `awaiting_approval` True, same `pending_plan_id`), never silently executing. | unit | D15 |
+| `test_suggest_changes_returns_a_revised_plan_card` | `intent="suggest_changes"` re-pauses with the REVISED plan card (a different step count than the original). | unit | D15 |
+| `test_cancel_discards_the_plan_and_returns_to_idle` | `intent="cancel"` returns state "idle", no plan, no `pending_plan_id`, `awaiting_approval` False. | unit | D15 |
+| `test_plan_card_exposes_the_version` | The plan card's `plan.version` field is present and starts at 1. | unit | D15 |
+| `test_a_garbage_intent_is_rejected_not_coerced` | An unrecognised `intent` string (e.g. `"execute_now_please"`) is a 422 at the pydantic boundary — never coerced toward approval. | unit | D15 |
 | `test_unsafe_conversation_id_is_rejected` | A path-traversal `conversation_id` (e.g. `../../etc/passwd`) is rejected 422 at the boundary, never reaching the store. | unit | |
 | `test_overlong_conversation_id_is_rejected` | A `conversation_id` beyond the 128-char cap is rejected 422 (an unbounded all-alnum id would otherwise blow the OS path limit at write time). | unit | |
 | `test_stream_of_a_fast_turn_shows_activity_then_a_result` | `POST /api/chat/stream` on a fast-routed message yields a `thinking` progress SSE frame first (so the UI isn't blank even on the single-call path), then a final `result` frame with state "idle" and no plan. | unit | D14-c |
@@ -1098,7 +1143,7 @@ journey against an approved target repo, D12). PASSED live at build time.
 | Core -- ConversationStore | test_conversation_store.py | 5 | Persistence round-trip, path traversal defence |
 | Core -- Dispatcher | test_dispatcher.py | 2 | Strategy resolution by name |
 | Core -- Live tools | test_live_tools.py | 3 | Flagship read/action toolset wiring over one shared McpClient, offline-safe DockerSandbox construction (flagship groundwork) |
-| Core -- Pipeline | test_pipeline.py | 18 | Trace on every request, trace on failure, next_state (D1), route validation, classifier cost accumulation (D6), clarification + real deep-agent plan/execute dispatch (block 4e) |
+| Core -- Pipeline | test_pipeline.py | 19 | Trace on every request, trace on failure, next_state (D1), route validation, classifier cost accumulation (D6), clarification + real deep-agent plan/execute dispatch (block 4e), explicit-ApprovalIntent approval + the no-intent footgun guard (D15) |
 | Core -- Registries | test_registries.py | 6 | Register/get/list, duplicate rejection |
 | Core -- Classifier | test_classifier.py | 15 | Two-question Haiku rubric, JSON parsing, sentinel on malformed output, token cost threading (D6) |
 | Core -- Router | test_router.py | 9 | State-gated routing, AWAITING_INPUT continuation (D1), deterministic attachment pre-check (J), low-confidence clarification (J), deep recorded but not dispatched |
@@ -1116,7 +1161,7 @@ journey against an approved target repo, D12). PASSED live at build time.
 | Strategies -- React loop (reuse) | test_react_loop.py | 19 | Builder-owned tool/exec refs (collision-free across specialists), LoopResult contract, step_id threading, ExecutionTool branch + PRD §8.2 outcome classification, gated write seam (Decision K): refuse-on-closed-gate, linked ActionTaken on success, describe_action-raise fallback, execution+write dual-claim refused |
 | Strategies -- Deep agent specialists | test_specialists.py | 15 | run_specialist records correct-by-construction AgentInvocation from LoopResult refs (P4-A); agent-override model resolution (P4-C); step_id threading; cross-ref-clean; ref-disjoint across two specialists sharing one trace; honest non-completed/error outcomes; researcher/reviewer structural read-scoping; writer toolless single-shot + extract_files parser (Decision K.1) |
 | Strategies -- Deep agent planning helpers | test_planning.py | 16 cases (6 defs) | Strict JSON plan parsing/type-checking (11 parametrised malformed-input cases), content-hash stability (Decision K), human-facing plan presentation |
-| Strategies -- Deep agent lead | test_deep_agent.py | 15 | Real lead (block 4e): one-call planning + pause, D10 always-on tiers on lead+specialist prompts, honest failure on unparseable/invalid plans, approve→execute→synthesise, dependency result threading, failed-required-step stop, missing/tampered/already-approved resume handling (Decision K, K.1); writer self-verifies in the sandbox (K.1 revision); full progress-milestone sequence + swallowed-callback-error safety (D14-c) |
+| Strategies -- Deep agent lead | test_deep_agent.py | 21 | Real lead (block 4e): one-call planning + pause, D10 always-on tiers on lead+specialist prompts, honest failure on unparseable/invalid plans, approve→execute→synthesise, dependency result threading, failed-required-step stop, missing/already-approved resume handling (Decision K, K.1); writer self-verifies in the sandbox (K.1 revision); full progress-milestone sequence + swallowed-callback-error safety (D14-c); multi-turn plan-refinement dialogue via explicit ApprovalIntent — footgun regression, suggest_changes revise-in-place + re-pause, unparseable-revision keeps current plan, ask discussion, cancel-to-idle-no-llm-call, stepless-plan-halt (Decision D15) |
 | Strategies -- Deep agent plan store | test_plan_store.py | 8 | Flat-JSON round-trip incl. steps/hash/version (block 4e), frozen dataclass, path-traversal rejection, corrupt-file error, pre-4e forward-compat load |
 | Tools -- SkillTool | test_skill_tool.py | 10 | On-demand user-skill listing + body fetch, fresh read per call (Decision E), schema optional name, type validation |
 | Tools -- JiraStub | test_jira_stub.py | 6 | Canned read tool, schema requires jql, stable issue shape, JiraError from an injected source becomes a correctable observation, stub flag reflects source provenance |
@@ -1137,10 +1182,10 @@ journey against an approved target repo, D12). PASSED live at build time.
 | E2E -- Spine | test_spine.py | 2 | Full pipeline acceptance, WS1 boundary invariant, Phase 2 llm_call + cost + skills; Phase 3 two-model cost breakdown |
 | E2E -- React Journey | test_react_journey.py | 1 | Full react acceptance: classifier routes, loop runs tool, trace complete, D10 user_skills empty, D6 two-model cost, actions_taken == [] |
 | Web -- Jira board | test_jira_board.py | 7 | Read-only `GET /api/jira/board`: status-column grouping, fixed column order, issue payload shape, empty columns present, no pipeline/LLM/trace involvement, a JiraError from a real source becomes a 502, default-source fallback |
-| Web -- Chat | test_chat.py | 10 | `POST /api/chat` over the pipeline: fast turn (idle, no plan), deep turn (awaiting_input + plan card), plan-step field shape, continuation-is-approval resuming to idle (Decision K.1), conversation-id boundary validation (traversal + length cap → 422), corrupt-plan-reload degrades instead of 500; `POST /api/chat/stream` SSE: fast-turn progress-then-result, deep-turn progress-then-result, unsafe-id rejection (D14-c) |
+| Web -- Chat | test_chat.py | 15 | `POST /api/chat` over the pipeline: fast turn (idle, no plan), deep turn (awaiting_input + plan card), plan-step field shape, explicit-intent approve resuming to idle, the free-text-during-a-pause footgun guard, suggest_changes returns a revised plan card, cancel to idle, plan-card version field, garbage-intent 422 (Decision D15), conversation-id boundary validation (traversal + length cap → 422), corrupt-plan-reload degrades instead of 500; `POST /api/chat/stream` SSE: fast-turn progress-then-result, deep-turn progress-then-result, unsafe-id rejection (D14-c) |
 | Web -- Server | test_server.py | 2 | Production uvicorn entrypoint (`build_web_app`): `live_external_tools` passes through to `build_pipeline`; the PAT loader runs only on the live-tools path, never on the offline default (showcase preparation) |
 | Integration -- GitHub MCP | test_github_mcp_integration.py | 1 | Live, read-only smoke test against the real github-mcp-server (Decision K.1); skipped unless Docker + PAT present |
-| **Total catalogued below** | **47 files** | **450+ rows** | See the coverage note at the top of this document — the verified actual suite total (via `pytest --collect-only`) is 501 unit + 5 integration + 4 e2e = 510 tests (505 when unit+e2e are combined; 504 offline, excluding the single live-gated `test_flagship_journey.py` case); the remaining gap is `test_trace.py`'s block-4a additions (58 actual tests, only 40 catalogued), `tests/unit/tools/test_sandbox.py` (block 4c — no section in this file at all yet), and `tests/e2e/test_flagship_journey.py` (flagship gating e2e — no section yet), not yet backfilled into this registry. |
+| **Total catalogued below** | **47 files** | **450+ rows** | See the coverage note at the top of this document — the verified actual suite total (via `pytest --collect-only`) is 513 unit + 5 integration + 4 e2e = 522 tests (518 when unit+e2e are combined; 516 offline, excluding the single live-gated `test_flagship_journey.py` case); the remaining gap is `test_trace.py`'s block-4a additions (58 actual tests, only 40 catalogued), `tests/unit/tools/test_sandbox.py` (block 4c — no section in this file at all yet), and `tests/e2e/test_flagship_journey.py` (flagship gating e2e — no section yet), not yet backfilled into this registry. |
 
 ---
 

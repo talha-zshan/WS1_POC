@@ -8,18 +8,21 @@
 > (decisions + reasoning). `TRACE_SCHEMA.md` defines the audit record. This
 > document explains the *built system* and is kept current as code lands.
 >
-> **Status:** Current through the showcase-preparation work that follows
-> D14-c (live progress via SSE + the "discuss in chat" thin-reference ticket
-> handoff). Built so far beyond flagship-groundwork: the gating e2e (a live
-> two-turn journey — plan, approve, create_branch → push_files →
-> create_pull_request — passed against a real GitHub repo, D12), the whole
-> D14 web UI (D14-a read-only Jira board, D14-b chat tab + plan-card/approve,
-> D14-c SSE progress + ticket handoff), a server-side `live_external_tools`
-> toggle so a human can drive the showcase through the web UI, and a real
-> Jira source option behind the existing `JiraSource` seam. The showcase run
-> itself and the D4 invariant sweep are not built yet. Update when a
-> component differs from what is described, or when a pending section can be
-> filled in.
+> **Status:** Current through the close of Phase 4 (2026-07-20, human-
+> confirmed). Built: the gating e2e (a live two-turn journey — plan, approve,
+> create_branch → push_files → create_pull_request — passed against a real
+> GitHub repo, D12), the whole D14 web UI (D14-a read-only Jira board, D14-b
+> chat tab + plan-card/approve, D14-c SSE progress + ticket handoff), a
+> server-side `live_external_tools` toggle so a human can drive the showcase
+> through the web UI, a real Jira source option behind the `JiraSource` seam,
+> the showcase run itself (a live fast→react→deep demo that implemented Jira
+> ticket FOO-101 end to end and opened a real PR), and Decision D15's
+> multi-turn plan-refinement dialogue (explicit `ApprovalIntent` — approve /
+> suggest changes / ask / cancel — replacing the earlier one-shot "any
+> message approves" design; §6.1 below). Phase 5 (deep agent depth) is next:
+> failure recovery, capped fix-and-verify, one codified workflow, and MCP
+> client genericization are not built yet. Update when a component differs
+> from what is described, or when a pending section can be filled in.
 
 ---
 
@@ -229,10 +232,16 @@ look.
 
 ```
 TURN 1   lead builds a plan → writes it to the plan store → presents it
-NEGOTIATION (loops)   user can approve / modify / cancel
-           modify → lead REVISES the stored plan (not regenerate) → re-presents
-TURN N   on approve → lead loads the plan from the store (by id, not memory)
-           → executes each step via the right specialist
+NEGOTIATION (loops)   user's turn carries an explicit ApprovalIntent:
+           APPROVE | SUGGEST_CHANGES | ASK | CANCEL (Decision D15)
+           SUGGEST_CHANGES → lead REVISES the stored plan (not regenerate)
+                              in place → re-presents, stays AWAITING_INPUT
+           ASK             → lead answers a question → plan unchanged,
+                              stays AWAITING_INPUT
+           CANCEL          → plan discarded, no LLM call → IDLE
+TURN N   on APPROVE → lead loads the plan from the store (by id, not memory)
+           → hashes it (the ONE point a hash is computed pre-execution)
+           → opens the write gate → executes each step via the right specialist
            → updates step status in the store
            → synthesises the final result
 ```
@@ -242,17 +251,34 @@ Execution loads the stored plan rather than re-deriving it from conversation
 context — this is the anti-hallucination guarantee. **Only the lead touches the
 plan store.** Specialists are stateless and receive their context from the lead.
 
-**The plan a human approves is provably the plan that executes.** Every stored
-plan carries a content hash (`plan_hash`, over its summary + steps) computed
-when it is first proposed. On the approving turn, the lead recomputes that hash
-from what is on disk and compares it against the stored value before doing
-anything else — a mismatch (tampering, or corruption between the two turns)
-halts the turn with an honest failure and the write gate never opens. The same
-check rejects re-running a plan whose status is already `"approved"` (e.g. a
-crash right after approval), so a write can never happen twice. This is the
-concrete mechanism behind Decision K's "the human approves, then the agent
-acts" guarantee — approval is not just a state flag, it is tied to the exact
-content the human saw.
+**The user's action is a structured signal, not inferred text (Decision D15).**
+The turn-2+ action is an explicit `ApprovalIntent` enum
+(`chatbot/strategies/base.py`) threaded from the UI through
+`pipeline.process(approval_intent=...)` into `DeepAgentStrategy._resume` — there
+is no LLM classifier and no reading of the free-text message to guess intent.
+Only `ApprovalIntent.APPROVE` reaches `open_write_gate()`; a missing or unknown
+intent defaults to `SUGGEST_CHANGES` (never `APPROVE`), matched by an exhaustive
+dispatch that ends in `assert_never` — a fail-safe with no fall-through path to
+execution. This replaced an earlier "any turn-2 message is the approval" design
+that a 2026-07-13 human test confirmed was a live safety gap (a plan-edit
+request typed into the chat box silently executed the unreviewed plan,
+including any gated GitHub writes).
+
+**The plan a human approves is provably the plan that executes — but only from
+the moment of approval onward.** Every stored plan carries a content hash
+(`plan_hash`, over its summary + steps). Under the current LEAN MODEL (Decision
+D15), a proposed or revised plan stores **no** hash at all (`plan_hash == ""`);
+the hash is computed exactly once, on the approving turn, as the fingerprint of
+whatever is on disk at that instant, and is what a reviewer can use to confirm
+the executed plan matches what was shown for approval. The same approval check
+rejects re-running a plan whose status is already `"approved"` (e.g. a crash
+right after approval), so a write can never happen twice. What this model does
+**not** do — an accepted POC-scope residual risk — is compare the
+about-to-execute plan's hash against a hash recorded at proposal time; WS1 is
+its own single local writer to the plans directory between propose and
+approve, so nothing else can alter a plan in that window. A deployment with any
+other writer to that directory would need the earlier hash-per-revision
+tamper check reinstated.
 
 ### 6.2 Two planning modes
 
@@ -461,9 +487,14 @@ not the resulting state or `pending_plan_id` — the reload is how the web layer
 learns the turn paused at `AWAITING_INPUT`. When it did, `ChatService` also
 loads the `StoredPlan` from the plan store and projects it (frozen dataclass
 in, DTO out — no `.save()` call either way) into a plan card the frontend
-renders with an Approve button; the "approval" is just the next chat message
-on that conversation, which resumes the deep agent and IS the approval
-(Decision K.1). Like the board endpoint, the chat endpoint is a pure reader of
+renders with four explicit affordances (Decision D15): Approve & run, Suggest
+changes, Ask a question, Cancel. `ChatRequest.intent` carries a typed
+`ApprovalIntent` (a garbage value is a 422, never coerced toward approval);
+Approve/Cancel act immediately, while Suggest changes/Ask focus the composer
+so the next free-text message carries that intent — and a free-text message
+typed during a pause with **no** explicit intent set defaults to a refinement,
+never a silent approval (closing the 2026-07-13 "any message approves"
+footgun at the UI). Like the board endpoint, the chat endpoint is a pure reader of
 state — it never constructs a trace or opens the write gate itself; all of
 that still happens inside `pipeline.process`. `web/app.py`'s `create_app` is a
 pure, settings-free factory (wires CORS for local Vite development, mounts the
