@@ -37,6 +37,14 @@ export interface PlanView {
 // deep agent's write gate; the backend never infers approval from message text.
 export type ApprovalIntent = "approve" | "suggest_changes" | "ask" | "cancel";
 
+// A text attachment the UI sends inline (content read client-side). Only text is
+// supported; the backend derives size + hash and routes the turn to react.
+export interface Attachment {
+  name: string;
+  media_type: string;
+  text: string;
+}
+
 export interface ChatResponse {
   response: string;
   trace_id: string;
@@ -65,11 +73,17 @@ export async function sendChat(
   conversationId: string,
   message: string,
   intent?: ApprovalIntent,
+  attachments?: Attachment[],
 ): Promise<ChatResponse> {
   const response = await fetch(`${API_BASE}/chat`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ conversation_id: conversationId, message, intent }),
+    body: JSON.stringify({
+      conversation_id: conversationId,
+      message,
+      intent,
+      attachments: attachments ?? [],
+    }),
   });
   if (!response.ok) {
     throw new Error(`chat failed: ${response.status}`);
@@ -92,11 +106,17 @@ export async function streamChat(
   message: string,
   onProgress: (frame: ProgressFrame) => void,
   intent?: ApprovalIntent,
+  attachments?: Attachment[],
 ): Promise<ChatResponse> {
   const response = await fetch(`${API_BASE}/chat/stream`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ conversation_id: conversationId, message, intent }),
+    body: JSON.stringify({
+      conversation_id: conversationId,
+      message,
+      intent,
+      attachments: attachments ?? [],
+    }),
   });
   if (!response.ok || !response.body) {
     throw new Error(`chat stream failed: ${response.status}`);
@@ -129,4 +149,72 @@ export async function streamChat(
     throw new Error("chat stream ended without a result");
   }
   return result;
+}
+
+// --- user skills ---------------------------------------------------------
+
+export interface Skill {
+  name: string;
+  description: string;
+  body: string;
+}
+
+export function fetchSkills(): Promise<{ skills: Skill[] }> {
+  return getJson<{ skills: Skill[] }>("/skills");
+}
+
+// `description` is optional — left blank, the backend generates one (D13).
+export async function addSkill(
+  name: string,
+  body: string,
+  description?: string,
+): Promise<Skill> {
+  const response = await fetch(`${API_BASE}/skills`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name, body, description: description || null }),
+  });
+  if (!response.ok) {
+    throw new Error(await errorDetail(response));
+  }
+  return (await response.json()) as Skill;
+}
+
+export async function removeSkill(name: string): Promise<void> {
+  const response = await fetch(`${API_BASE}/skills/${encodeURIComponent(name)}`, {
+    method: "DELETE",
+  });
+  if (!response.ok) {
+    throw new Error(`could not remove skill: ${response.status}`);
+  }
+}
+
+export interface ImportFile {
+  filename: string;
+  content: string;
+}
+
+// Import up to 5 .md fragment files at once. The backend is atomic and rejects
+// any name collision (in-batch or with an existing skill) with a 409.
+export async function importSkills(files: ImportFile[]): Promise<Skill[]> {
+  const response = await fetch(`${API_BASE}/skills/import`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ files }),
+  });
+  if (!response.ok) {
+    throw new Error(await errorDetail(response));
+  }
+  const data = (await response.json()) as { added: Skill[] };
+  return data.added;
+}
+
+// FastAPI errors are `{ "detail": "..." }`; surface that human message.
+async function errorDetail(response: Response): Promise<string> {
+  const text = await response.text();
+  try {
+    return (JSON.parse(text) as { detail?: string }).detail ?? text;
+  } catch {
+    return text;
+  }
 }

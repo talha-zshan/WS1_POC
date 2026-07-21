@@ -57,15 +57,39 @@ def _context(
     )
 
 
-def test_attachment_yields_an_honest_failure_without_any_llm_call() -> None:
-    client = FakeLLMClient()
+def test_text_attachment_content_reaches_the_model() -> None:
+    client = FakeLLMClient(tool_turns=[_turn(text="The log shows a timeout.")])
     strategy = build_react_strategy(client)
     builder = make_trace_builder()
 
-    result = strategy.execute(_context(builder, attachments=({"name": "f.pdf"},)))
+    result = strategy.execute(
+        _context(
+            builder,
+            attachments=(
+                {"name": "error.log", "text": "ERROR: connection timed out"},
+            ),
+        )
+    )
 
-    assert "attachment" in result.response.lower()
-    assert client.tool_calls == []  # the loop never ran
+    assert result.response == "The log shows a timeout."
+    # the attachment content was folded into the model's messages
+    sent = client.tool_calls[0]["messages"]
+    assert any("connection timed out" in str(m.get("content", "")) for m in sent)
+
+
+def test_attachment_without_text_still_runs_with_a_note() -> None:
+    client = FakeLLMClient(tool_turns=[_turn(text="done")])
+    strategy = build_react_strategy(client)
+    builder = make_trace_builder()
+
+    result = strategy.execute(
+        _context(builder, attachments=({"name": "image.png"},))
+    )
+
+    # no hard refusal — the loop ran and produced an answer, with a note in-context
+    assert result.response == "done"
+    sent = client.tool_calls[0]["messages"]
+    assert any("image.png" in str(m.get("content", "")) for m in sent)
 
 
 def test_answers_in_one_call_when_no_tools_are_needed() -> None:

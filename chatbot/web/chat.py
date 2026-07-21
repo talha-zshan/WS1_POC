@@ -22,10 +22,12 @@ outcomes flow through the same post-turn reload below — no special handling.
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import queue
 import threading
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping, Sequence
+from typing import Any
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
@@ -47,6 +49,24 @@ logger = logging.getLogger(__name__)
 # value is network-attacker-controlled (an unbounded all-alnum id would pass the
 # charset guard but blow the OS path limit at write time).
 _MAX_CONVERSATION_ID = 128
+# Bound the attachment surface at the parse boundary (before the pipeline's own
+# size validation buffers it): matches the frontend's 1 MB/file client cap, with
+# a small count cap so a request can't force a large pre-validation allocation.
+_MAX_ATTACHMENT_TEXT = 1_000_000
+_MAX_ATTACHMENTS = 10
+
+
+class AttachmentInput(BaseModel):
+    """A text attachment the UI sends inline (content read client-side).
+
+    Only text is supported (PRD §12.1 text-attachment scope); the size cap is
+    enforced by the pipeline's input validation. The backend derives size + hash
+    so the trace records them from the actual content, not a client claim.
+    """
+
+    name: str = Field(min_length=1, max_length=255)
+    media_type: str = Field(default="text/plain", max_length=255)
+    text: str = Field(max_length=_MAX_ATTACHMENT_TEXT)
 
 
 class ChatRequest(BaseModel):
@@ -56,6 +76,35 @@ class ChatRequest(BaseModel):
     # a free-text message during a pause — which the deep agent then treats as a
     # refinement, never approval. Only "approve" can open the write gate.
     intent: ApprovalIntent | None = None
+    # Text attachments (route the turn to react, §12.1 / Decision J).
+    attachments: list[AttachmentInput] = Field(
+        default_factory=list, max_length=_MAX_ATTACHMENTS
+    )
+
+
+def _to_pipeline_attachments(
+    attachments: list[AttachmentInput],
+) -> tuple[dict[str, Any], ...]:
+    """Enrich each UI attachment into the mapping the pipeline/trace expect.
+
+    ``size_bytes`` and ``sha256`` are computed from the real content; ``text``
+    rides through to the strategy (``_trace_attachments`` ignores it, so the
+    content itself is not persisted in the trace — only its metadata + hash).
+    """
+    result: list[dict[str, Any]] = []
+    for attachment in attachments:
+        data = attachment.text.encode("utf-8")
+        result.append(
+            {
+                "name": attachment.name,
+                "media_type": attachment.media_type,
+                "size_bytes": len(data),
+                "sha256": hashlib.sha256(data).hexdigest(),
+                "processor_used": "text",
+                "text": attachment.text,
+            }
+        )
+    return tuple(result)
 
 
 class PlanStepView(BaseModel):
@@ -127,11 +176,13 @@ class ChatService:
         conversation_id: str,
         message: str,
         intent: ApprovalIntent | None = None,
+        attachments: Sequence[Mapping[str, Any]] = (),
     ) -> ChatResponse:
         return self._run_turn(
             conversation_id=conversation_id,
             message=message,
             intent=intent,
+            attachments=attachments,
             on_progress=None,
         )
 
@@ -142,6 +193,7 @@ class ChatService:
         message: str,
         intent: ApprovalIntent | None,
         on_progress: ProgressSink | None,
+        attachments: Sequence[Mapping[str, Any]] = (),
     ) -> ChatResponse:
         result = self._pipeline.process(
             conversation_id=conversation_id,
@@ -149,6 +201,7 @@ class ChatService:
             principal=self._principal,
             on_progress=on_progress,
             approval_intent=intent,
+            attachments=attachments,
         )
         # PipelineResult carries only response + trace_id; reload the conversation
         # to learn the state the strategy transitioned to and any pending plan.
@@ -193,6 +246,7 @@ class ChatService:
         conversation_id: str,
         message: str,
         intent: ApprovalIntent | None = None,
+        attachments: Sequence[Mapping[str, Any]] = (),
     ) -> Iterator[str]:
         """Run one turn and stream its progress + final result as SSE frames.
 
@@ -215,6 +269,7 @@ class ChatService:
                     conversation_id=conversation_id,
                     message=message,
                     intent=intent,
+                    attachments=attachments,
                     on_progress=on_progress,
                 )
                 events.put(("result", response))
@@ -250,6 +305,7 @@ def build_router(service: ChatService) -> APIRouter:
             conversation_id=request.conversation_id,
             message=request.message,
             intent=request.intent,
+            attachments=_to_pipeline_attachments(request.attachments),
         )
 
     @router.post("/chat/stream")
@@ -262,6 +318,7 @@ def build_router(service: ChatService) -> APIRouter:
                 conversation_id=request.conversation_id,
                 message=request.message,
                 intent=request.intent,
+                attachments=_to_pipeline_attachments(request.attachments),
             ),
             media_type="text/event-stream",
         )

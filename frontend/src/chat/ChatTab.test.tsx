@@ -210,3 +210,30 @@ test("a handoff message prefills the composer", async () => {
   const input = screen.getByLabelText("Message") as HTMLInputElement;
   await waitFor(() => expect(input.value).toContain("FOO-1"));
 });
+
+test("attaches a text file and includes it in the send request", async () => {
+  mockStreams([result(fastReply("The log shows a timeout."))]);
+  const user = userEvent.setup();
+  const { container } = render(<ChatTab />);
+
+  const fileInput = container.querySelector(
+    'input[type="file"]',
+  ) as HTMLInputElement;
+  const file = new File(["ERROR: connection timed out"], "error.log", {
+    type: "text/plain",
+  });
+  await user.upload(fileInput, file);
+
+  // the staged attachment shows as a chip
+  expect(await screen.findByText(/error\.log/)).toBeInTheDocument();
+
+  await user.type(screen.getByLabelText("Message"), "what happened?");
+  await user.click(screen.getByRole("button", { name: "Send" }));
+
+  expect(await screen.findByText("The log shows a timeout.")).toBeInTheDocument();
+  const body = fetchBody() as unknown as {
+    attachments?: { name: string; text: string }[];
+  };
+  expect(body.attachments?.[0].name).toBe("error.log");
+  expect(body.attachments?.[0].text).toContain("timed out");
+});

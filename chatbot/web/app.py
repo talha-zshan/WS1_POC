@@ -25,8 +25,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from chatbot.tools.jira_source import DEFAULT_JIRA_SOURCE, JiraSource
-from chatbot.web import chat, jira_board
+from chatbot.web import chat, jira_board, skills
 from chatbot.web.chat import ChatService
+from chatbot.web.skills import SkillService
 
 _API_PREFIX = "/api"
 
@@ -43,6 +44,7 @@ def create_app(
     *,
     jira_source: JiraSource | None = None,
     chat_service: ChatService | None = None,
+    skill_service: SkillService | None = None,
 ) -> FastAPI:
     source = jira_source or DEFAULT_JIRA_SOURCE
 
@@ -66,6 +68,8 @@ def create_app(
     )
     if chat_service is not None:
         app.include_router(chat.build_router(chat_service), prefix=_API_PREFIX)
+    if skill_service is not None:
+        app.include_router(skills.build_router(skill_service), prefix=_API_PREFIX)
     # Serve the built SPA at "/" in demo mode; API routes above take precedence
     # (Starlette matches in registration order). NOTE: html=True serves
     # index.html for "/" only — it does NOT fall back to index.html for unknown

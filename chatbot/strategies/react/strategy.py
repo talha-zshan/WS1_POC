@@ -12,6 +12,7 @@ the model, composes the prompt, assembles the tools, and hands off.
 from __future__ import annotations
 
 import logging
+from typing import Any
 
 from chatbot.core.registries import ToolRegistry
 from chatbot.models.client import LLMClient
@@ -27,10 +28,31 @@ logger = logging.getLogger(__name__)
 
 _AGENT = "react"
 _DEFAULT_STEP_LIMIT = 10
-_ATTACHMENT_FAILURE = (
-    "I can't process attachments yet, so I'm unable to handle this request. "
-    "Please resend it as text."
-)
+
+
+def _attachment_messages(
+    attachments: tuple[dict[str, Any], ...],
+) -> list[dict[str, str]]:
+    """Fold text attachments into their own conversation messages.
+
+    A text attachment's content becomes a user message so it reaches the model
+    and is recorded in the llm_call input (audit-honest — no system-prompt-hash
+    drift). A non-text / empty attachment degrades to a note rather than failing
+    the whole request.
+    """
+    messages: list[dict[str, str]] = []
+    for attachment in attachments:
+        name = str(attachment.get("name", "attachment"))
+        text = attachment.get("text")
+        if isinstance(text, str) and text:
+            messages.append(
+                {"role": "user", "content": f"Attached file {name}:\n\n{text}"}
+            )
+        else:
+            messages.append(
+                {"role": "user", "content": f"[attachment {name}: no readable text]"}
+            )
+    return messages
 
 
 class ReactStrategy:
@@ -56,14 +78,14 @@ class ReactStrategy:
         return _AGENT
 
     def execute(self, context: StrategyContext) -> StrategyResult:
-        # Attachments route here (§12.1), but the POC react cannot process them
-        # yet: fail honestly rather than silently ignoring the file.
-        if context.attachments:
-            return StrategyResult(response=_ATTACHMENT_FAILURE)
-
         model = self._resolver.resolve(self.name)
         system_prompt, skills_resolved = self._skills.resolve_always_on(self.name)
         context.trace.set_skills_resolved(skills_resolved)
+
+        # Attachments route here (§12.1); text content is folded into the
+        # conversation so the model can actually use the file.
+        messages = list(context.conversation_history)
+        messages.extend(_attachment_messages(context.attachments))
 
         # react has no plan, so step_id stays None; it does not assemble
         # AgentInvocations, so it ignores the refs the loop returns and keeps
@@ -75,7 +97,7 @@ class ReactStrategy:
             pricing=self._pricing,
             system_prompt=system_prompt or None,
             system_prompt_hash=skills_resolved.resolved_system_prompt_hash,
-            messages=list(context.conversation_history),
+            messages=messages,
             tools=self._assemble_tools(context.user_id),
             builder=context.trace,
             agent=_AGENT,

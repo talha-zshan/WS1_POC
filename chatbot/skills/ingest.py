@@ -18,6 +18,7 @@ from chatbot.skills.fragment import (
     SkillFragment,
     is_valid_skill_name,
     load_fragment,
+    parse_fragment,
 )
 from chatbot.skills.store_interface import user_skill_dir
 
@@ -36,6 +37,24 @@ def add_user_skill(*, source: Path, user_id: str, store_root: Path) -> SkillFrag
     directory.mkdir(parents=True, exist_ok=True)
     target = directory / f"{fragment.name}.md"
     target.write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
+    return fragment
+
+
+def add_user_skill_content(
+    *, content: str, user_id: str, store_root: Path
+) -> SkillFragment:
+    """Ingest a skill from in-memory ``content`` — the web/UI write path.
+
+    Same guarantees as :func:`add_user_skill` but without a file on disk: the
+    content is parse-checked first (``ValueError`` if malformed), then written to
+    ``<store_root>/<user_id>/<name>.md`` (re-adding a same-named skill updates it
+    in place). Raises ``ValueError`` for an unsafe ``user_id`` or skill name.
+    """
+    fragment = parse_fragment(content, source=f"<user_skill:{user_id}>")
+    directory = _require_user_dir(store_root, user_id)
+    directory.mkdir(parents=True, exist_ok=True)
+    target = directory / f"{fragment.name}.md"
+    target.write_text(content, encoding="utf-8")
     return fragment
 
 

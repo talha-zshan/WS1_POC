@@ -14,6 +14,9 @@ from fastapi import FastAPI
 
 from chatbot.core.conversation_store import ConversationStore
 from chatbot.core.pipeline import build_pipeline
+from chatbot.models.client import AnthropicLLMClient
+from chatbot.models.resolver import ModelResolver
+from chatbot.skills.describe import generate_description
 from chatbot.skills.registry import SkillRegistry
 from chatbot.skills.store_interface import LocalSkillStore
 from chatbot.strategies.deep_agent.plan_store import PlanStore
@@ -21,6 +24,7 @@ from chatbot.tools.jira_real import build_jira_source
 from chatbot.tracing.schema import Principal
 from chatbot.web.app import create_app
 from chatbot.web.chat import ChatService
+from chatbot.web.skills import SkillService
 from config.settings import ROOT_DIR, settings
 
 # A single fixed principal for the POC UI (the demo user), mirroring demos/chat.py.
@@ -66,7 +70,28 @@ def build_web_app() -> FastAPI:
         plan_store=PlanStore(settings.plans_dir),
         principal=_DEMO_PRINCIPAL,
     )
-    return create_app(chat_service=chat_service, jira_source=jira_source)
+    # Skill authoring writes into the SAME local user-skill store the pipeline
+    # reads, for the SAME demo user — so a skill added in the UI shapes the
+    # demo user's next request. A blank description is generated at authoring
+    # time (D13) with the cheap system-default model.
+    describe_model = ModelResolver.from_file().system_default
+    describe_llm = AnthropicLLMClient(api_key=settings.anthropic_api_key)
+
+    def _describe(name: str, body: str) -> str:
+        return generate_description(
+            describe_llm, model_id=describe_model, name=name, body=body
+        )
+
+    skill_service = SkillService(
+        store_root=settings.user_skills_dir,
+        user_id=_DEMO_PRINCIPAL.user_id,
+        describe=_describe,
+    )
+    return create_app(
+        chat_service=chat_service,
+        jira_source=jira_source,
+        skill_service=skill_service,
+    )
 
 
 app = build_web_app()

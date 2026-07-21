@@ -31,6 +31,11 @@ _FRONTMATTER = re.compile(
 # keeps an attacker-authored ``name`` from escaping the user-skill directory.
 _NAME = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._-]*\Z")
 
+# The optional discovery index (D13): a short, author- or agent-written blurb the
+# skill tool shows so react/deep can judge relevance WITHOUT loading the body.
+# Capped so the catalog the agent scans stays cheap and the signal stays crisp.
+_MAX_DESCRIPTION_CHARS = 200
+
 
 def is_valid_skill_name(name: str) -> bool:
     """True if ``name`` is a safe single path segment / trace token."""
@@ -42,6 +47,9 @@ class SkillFragment:
     name: str
     version: str
     body: str
+    # Optional one-line discovery blurb (D13). Empty when the fragment predates
+    # the field; the write path fills it (author-provided or agent-generated).
+    description: str = ""
 
 
 def load_fragment(path: Path) -> SkillFragment:
@@ -50,18 +58,37 @@ def load_fragment(path: Path) -> SkillFragment:
     Raises ``FileNotFoundError`` if the file is missing and ``ValueError`` if the
     frontmatter is absent or missing ``name`` / ``version``.
     """
-    text = path.read_text(encoding="utf-8")
-    metadata, body = _split_frontmatter(text, path)
+    return parse_fragment(path.read_text(encoding="utf-8"), source=str(path))
+
+
+def parse_fragment(text: str, *, source: str) -> SkillFragment:
+    """Parse fragment ``text`` into a ``SkillFragment`` (``source`` labels errors).
+
+    The in-memory counterpart of :func:`load_fragment`, for a write path that
+    ingests skill content submitted directly (e.g. the web UI) without a file on
+    disk. Raises ``ValueError`` if the frontmatter is absent or missing
+    ``name`` / ``version``, or the name is unsafe.
+    """
+    metadata, body = _split_frontmatter(text, source)
 
     name = metadata.get("name")
     version = metadata.get("version")
     if not name:
-        raise ValueError(f"skill fragment missing 'name': {path}")
+        raise ValueError(f"skill fragment missing 'name': {source}")
     if not version:
-        raise ValueError(f"skill fragment missing 'version': {path}")
+        raise ValueError(f"skill fragment missing 'version': {source}")
     if not is_valid_skill_name(str(name)):
-        raise ValueError(f"skill fragment has an unsafe 'name' {name!r}: {path}")
-    return SkillFragment(name=str(name), version=str(version), body=body.strip())
+        raise ValueError(f"skill fragment has an unsafe 'name' {name!r}: {source}")
+    description = metadata.get("description")
+    description_text = (
+        str(description).strip()[:_MAX_DESCRIPTION_CHARS] if description else ""
+    )
+    return SkillFragment(
+        name=str(name),
+        version=str(version),
+        body=body.strip(),
+        description=description_text,
+    )
 
 
 def load_fragments(directory: Path) -> tuple[SkillFragment, ...]:
@@ -76,11 +103,11 @@ def load_fragments(directory: Path) -> tuple[SkillFragment, ...]:
     return tuple(load_fragment(path) for path in paths)
 
 
-def _split_frontmatter(text: str, path: Path) -> tuple[dict[str, object], str]:
+def _split_frontmatter(text: str, source: str) -> tuple[dict[str, object], str]:
     match = _FRONTMATTER.match(text)
     if match is None:
-        raise ValueError(f"skill fragment missing YAML frontmatter: {path}")
+        raise ValueError(f"skill fragment missing YAML frontmatter: {source}")
     metadata = yaml.safe_load(match.group(1)) or {}
     if not isinstance(metadata, dict):
-        raise ValueError(f"skill fragment frontmatter must be a mapping: {path}")
+        raise ValueError(f"skill fragment frontmatter must be a mapping: {source}")
     return metadata, match.group(2)

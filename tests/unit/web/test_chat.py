@@ -264,3 +264,56 @@ def test_a_failed_plan_reload_degrades_instead_of_500(
     assert body["plan"] is None  # but the plan couldn't be rendered
     assert body["awaiting_approval"] is False
     assert body["response"]
+
+
+def test_to_pipeline_attachments_enriches_metadata() -> None:
+    from chatbot.web.chat import AttachmentInput, _to_pipeline_attachments
+
+    out = _to_pipeline_attachments(
+        [AttachmentInput(name="a.txt", media_type="text/plain", text="hello")]
+    )
+    assert len(out) == 1
+    attachment = out[0]
+    assert attachment["name"] == "a.txt"
+    assert attachment["size_bytes"] == 5  # len("hello".encode())
+    assert attachment["processor_used"] == "text"
+    assert attachment["text"] == "hello"
+    assert len(attachment["sha256"]) == 64
+
+
+def test_a_text_attachment_is_accepted_and_answered(
+    make_pipeline: MakePipeline,
+) -> None:
+    # An attachment routes to react (Decision J pre-check overrides the classifier)
+    # and its text now reaches the model — no more canned refusal.
+    client = _client(make_pipeline, route="fast")
+    response = client.post(
+        "/api/chat",
+        json={
+            "conversation_id": "c-att",
+            "message": "summarize this",
+            "attachments": [
+                {"name": "note.txt", "media_type": "text/plain", "text": "hello world"}
+            ],
+        },
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["response"]
+    assert "can't process attachments" not in body["response"].lower()
+
+
+def test_too_many_attachments_is_rejected(make_pipeline: MakePipeline) -> None:
+    client = _client(make_pipeline, route="fast")
+    response = client.post(
+        "/api/chat",
+        json={
+            "conversation_id": "c-many",
+            "message": "hi",
+            "attachments": [
+                {"name": f"{i}.txt", "media_type": "text/plain", "text": "x"}
+                for i in range(11)  # over the count cap
+            ],
+        },
+    )
+    assert response.status_code == 422

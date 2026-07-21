@@ -4,6 +4,7 @@ export interface ChatMessage {
   id: number;
   role: "user" | "assistant";
   content: string;
+  attachments?: string[];
 }
 
 export function Message({
@@ -29,6 +30,17 @@ export function Message({
           <TypewriterText text={message.content} onDone={onAnimated ?? (() => {})} />
         ) : (
           message.content
+        )}
+        {message.attachments && message.attachments.length > 0 && (
+          <div
+            className={`mt-1 flex flex-wrap gap-1 text-xs ${
+              isUser ? "text-blue-100" : "text-slate-500"
+            }`}
+          >
+            {message.attachments.map((name) => (
+              <span key={name}>📎 {name}</span>
+            ))}
+          </div>
         )}
       </div>
     </div>

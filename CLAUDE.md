@@ -15,7 +15,8 @@ STATUS:         IN_PROGRESS (Phase 4 — deep agent core — CLOSED 2026-07-20,
                 human-confirmed; Phase 5 started same day: MCP-client
                 genericization is now DONE IN FULL — the MCP-SDK swap, then
                 config-driven MCP tool registration at the server level,
-                2026-07-21)
+                2026-07-21 — and a web-UI feature (text attachments +
+                user-skill authoring, D13 resolved) also landed 2026-07-21)
 WORKING ON:     nothing in progress right now
 NEXT STEP:      the remaining PRD steps: failure recovery (§8.1), capped
                 fix-and-verify (§9.3), one codified workflow (§5.4); and the
@@ -181,6 +182,39 @@ NOTE:           Phase 4 (deep agent core) CLOSED 2026-07-20, human-confirmed.
                 lands (not a regression; matches prior single-server
                 behavior). Full detail: PHASE_PLAN.md's Phase 5 decision log
                 ("config-driven MCP registration — minimal").
+
+                TEXT ATTACHMENTS + USER-SKILL AUTHORING (2026-07-21): a
+                web-UI feature. web/chat.py's ChatRequest gains attachments
+                (bounded <=10 items/<=1 MB text each at the Pydantic
+                boundary); size_bytes/sha256 are derived server-side from
+                the real content, never a client claim. strategies/react/
+                strategy.py no longer refuses attachments (the old honest-
+                refusal path is REMOVED) — _attachment_messages folds each
+                text attachment into a user-role message the model actually
+                sees; the system-prompt hash (audit fidelity) is unaffected.
+                New Skills tab (frontend/src/skills/SkillsTab.tsx) + web/
+                skills.py's SkillService/router: author one skill inline or
+                import up to 5 .md files atomically (409 on any name
+                collision, in-batch or against the store), via skills/
+                ingest.py's new add_user_skill_content — still entirely
+                outside the request pipeline/trace. THIS RESOLVES D13 (§7
+                below, was deferred): SkillFragment gains an optional
+                description (<=200 chars) that tools/skill_tool.py's catalog
+                now shows instead of a scraped first line; a blank
+                description is agent-generated at authoring time (skills/
+                describe.py's generate_description, one cheap capped LLM
+                call, untraced — same accepted pattern as the rest of skill
+                ingestion). Reviews: ws1-invariants CLEAN, security-reviewer
+                CLEAN after one MEDIUM fix (attachment bounds moved to the
+                Pydantic boundary), python-reviewer Blocked then CLEAN after
+                a CRITICAL fix (emoji/non-BMP description corruption via
+                json.dumps default escaping -> ensure_ascii=False) and a
+                HIGH fix (import atomicity — descriptions generated in a
+                prepare pass before any write). 547 offline (544 unit + 5
+                integration + 4 e2e = 553 total, minus the one live-gated
+                flagship e2e); ruff + mypy --strict clean; frontend build +
+                18 Vitest (5 new) green. Full detail: PHASE_PLAN.md's Phase
+                5 decision log.
 PHASE DETAIL:   → read PHASE_PLAN.md § "Phase 5 — Deep agent depth"
 ```
 
@@ -594,6 +628,28 @@ D12 — flagship write target                    RESOLVED 2026-07-05
            of the D14 chat UI (FastAPI POST /chat + a minimal chat page) on
            the same plan/execute/synthesise machinery that Phase 6 then
            builds further on.
+
+D13 — skill discovery index via `description` frontmatter  RESOLVED 2026-07-21
+  Issue:   the react/deep `user_skills` tool's catalog preview was SCRAPED from
+           a skill body's first non-empty line (chatbot/tools/skill_tool.py's
+           old `_preview`) — an untrustworthy, unstable discovery index.
+  Decided: `SkillFragment` (chatbot/skills/fragment.py) gains an optional
+           `description` (<=200 chars, parsed by the new `parse_fragment`, the
+           in-memory counterpart of `load_fragment`). `skill_tool.py`'s catalog
+           now shows `description` instead of scraping; a skill with none shows
+           a plain "(no description)" placeholder — deliberately NO scrape
+           fallback. A blank description is AGENT-GENERATED at authoring time
+           (new chatbot/skills/describe.py's `generate_description`, one cheap
+           capped single-line LLM call), wired into the new web skill-authoring
+           path (chatbot/web/skills.py's `SkillService`, web/server.py). This
+           generation is untraced — an accepted POC residual, same pattern as
+           the rest of skill ingestion (Decision I). Landed alongside a
+           separate web-UI feature (text attachments — react no longer refuses
+           them) in the same session. Full detail: PHASE_PLAN.md's Phase 5
+           decision log, 2026-07-21 entries.
+           The fast-specific user-skill-bloat question this decision was
+           originally grouped with (§7 below) is UNCHANGED and still deferred
+           — this resolution is the discovery-index half only.
 ```
 
 ---
@@ -702,15 +758,13 @@ D11 — cross-strategy escalation mid-run    DEFERRED 2026-06-26
 D12 — RESOLVED 2026-07-05 (moved to §6 "Resolved decisions"). Was: write target
   for the e2e build-a-UI journey.
 
-D13 — skill discovery index via `description` frontmatter (+ fast user-skill bloat)
-  What it is: user skills are advertised for on-demand loading in react/deep via the
-    `user_skills` tool, but the catalog "preview" is currently SCRAPED from the body's
-    first non-empty line (chatbot/tools/skill_tool.py `_preview`). A curated, optional
-    `description` frontmatter field on skill fragments would be a better discovery index
-    (author-controlled, stable). Additive: chatbot/skills/fragment.py `load_fragment`
-    already ignores unknown frontmatter keys; SkillFragment would gain a `description`
-    field and skill_tool's catalog would use it, falling back to the first-line scrape.
-  Fast-specific bloat (the trigger for this): fast injects ALL user-skill bodies
+D13 — RESOLVED 2026-07-21 (moved to §6 "Resolved decisions"). Was: skill
+  discovery index via `description` frontmatter. The description-index half is
+  DONE (see §6 above); the fast-specific user-skill-bloat half below remains
+  UNCHANGED and still deferred.
+
+D13-bloat — fast user-skill bloat (the remaining, still-deferred half of D13)
+  What it is: fast injects ALL user-skill bodies
     always-on (one LLM call, no tools), so its system-prompt cost scales with the user's
     skill count. Lazy load CANNOT apply to fast — lazy load needs a discover-then-fetch
     second step that fast structurally lacks (adding a fetch tool would turn fast into

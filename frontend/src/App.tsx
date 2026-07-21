@@ -2,12 +2,14 @@ import { useState } from "react";
 import type { BoardIssue } from "./api";
 import { BoardTab } from "./board/BoardTab";
 import { ChatTab } from "./chat/ChatTab";
+import { SkillsTab } from "./skills/SkillsTab";
 
-type Tab = "chat" | "board";
+type Tab = "chat" | "board" | "skills";
 
 const TABS: { id: Tab; label: string }[] = [
   { id: "chat", label: "Chat" },
   { id: "board", label: "Jira Board" },
+  { id: "skills", label: "Skills" },
 ];
 
 // The repo the deep agent implements against (POC: hardcoded to the WS1 repo;
@@ -67,6 +69,9 @@ export function App() {
         </div>
         <div className={tab === "chat" ? "h-full" : "hidden"}>
           <ChatTab handoff={handoff} onHandoffConsumed={() => setHandoff(null)} />
+        </div>
+        <div className={tab === "skills" ? "h-full overflow-hidden" : "hidden"}>
+          <SkillsTab />
         </div>
       </main>
     </div>

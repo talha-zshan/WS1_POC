@@ -6,9 +6,10 @@ free in the trace's ``tool_calls`` block. The tool is READ-only and bound to one
 ``user_id``: user skills are user-scoped (decision E) and read fresh from the
 shared registry on every call.
 
-Called with no ``name`` it lists the user's skills (name, version, a one-line
-preview); called with a ``name`` it returns that skill's full body. This two-step
-shape lets the agent discover what is available, then read only what it needs.
+Called with no ``name`` it lists the user's skills (name, version, and the skill's
+``description`` — the author- or agent-written discovery blurb, D13); called with a
+``name`` it returns that skill's full body. This two-step shape lets the agent
+discover what is available from the descriptions, then read only what it needs.
 """
 from __future__ import annotations
 
@@ -18,17 +19,9 @@ from chatbot.skills.registry import SkillRegistry
 from chatbot.tools.interface import AccessMode
 
 _NAME = "user_skills"
-_PREVIEW_MAX_CHARS = 120
-
-
-def _preview(body: str) -> str:
-    """The first non-empty line of a skill body, truncated for a catalog hint."""
-    first_line = next(
-        (line.strip() for line in body.splitlines() if line.strip()), ""
-    )
-    if len(first_line) <= _PREVIEW_MAX_CHARS:
-        return first_line
-    return first_line[:_PREVIEW_MAX_CHARS] + "..."
+# Shown for a skill with no stored description (legacy fragments). We deliberately
+# do NOT scrape the body's first line — an untrustworthy index (D13).
+_NO_DESCRIPTION = "(no description)"
 
 
 class SkillTool:
@@ -44,9 +37,9 @@ class SkillTool:
     def description(self) -> str:
         return (
             "Access the current user's personal skills. Call with no arguments "
-            "to list the available skills (name, version, preview); call again "
-            "with a skill 'name' to read that skill's full instructions. Use a "
-            "skill when its instructions are relevant to the user's request."
+            "to list the available skills (name, version, description); call "
+            "again with a skill 'name' to read that skill's full instructions. "
+            "Use a skill when its description is relevant to the user's request."
         )
 
     @property
@@ -90,7 +83,7 @@ class SkillTool:
                     {
                         "name": f.name,
                         "version": f.version,
-                        "preview": _preview(f.body),
+                        "description": f.description or _NO_DESCRIPTION,
                     }
                     for f in fragments
                 ]

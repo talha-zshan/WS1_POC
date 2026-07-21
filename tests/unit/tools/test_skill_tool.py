@@ -9,7 +9,7 @@ from __future__ import annotations
 from chatbot.skills.fragment import SkillFragment
 from chatbot.skills.registry import SkillRegistry
 from chatbot.tools.interface import AccessMode
-from chatbot.tools.skill_tool import _PREVIEW_MAX_CHARS, SkillTool
+from chatbot.tools.skill_tool import SkillTool
 
 
 class _FakeStore:
@@ -49,16 +49,34 @@ def test_input_schema_makes_name_optional() -> None:
     assert schema["required"] == []
 
 
-def test_call_without_a_name_lists_skills_with_preview() -> None:
+def test_call_without_a_name_lists_skills_with_descriptions() -> None:
     tool = _tool(
-        SkillFragment(name="brevity", version="1", body="Be concise.\nMore detail."),
-        SkillFragment(name="tone", version="2", body="Friendly tone."),
+        SkillFragment(
+            name="brevity",
+            version="1",
+            body="Be concise.\nMore detail.",
+            description="Keep answers short.",
+        ),
+        SkillFragment(
+            name="tone",
+            version="2",
+            body="Friendly tone.",
+            description="Use a warm, friendly tone.",
+        ),
     )
     result = tool.call({})
     assert result == {
         "skills": [
-            {"name": "brevity", "version": "1", "preview": "Be concise."},
-            {"name": "tone", "version": "2", "preview": "Friendly tone."},
+            {
+                "name": "brevity",
+                "version": "1",
+                "description": "Keep answers short.",
+            },
+            {
+                "name": "tone",
+                "version": "2",
+                "description": "Use a warm, friendly tone.",
+            },
         ]
     }
 
@@ -99,9 +117,18 @@ def test_call_reads_user_skills_fresh_each_time() -> None:
     tool = SkillTool(registry=SkillRegistry.with_defaults(store=store), user_id="u-1")
     assert tool.call({}) == {"skills": []}
 
-    store.fragments = (SkillFragment(name="brevity", version="1", body="Be concise."),)
+    store.fragments = (
+        SkillFragment(
+            name="brevity",
+            version="1",
+            body="Be concise.",
+            description="Short answers.",
+        ),
+    )
     assert tool.call({}) == {
-        "skills": [{"name": "brevity", "version": "1", "preview": "Be concise."}]
+        "skills": [
+            {"name": "brevity", "version": "1", "description": "Short answers."}
+        ]
     }
 
 
@@ -112,8 +139,9 @@ def test_call_rejects_a_non_string_name() -> None:
     assert "string" in result["error"]
 
 
-def test_preview_truncates_a_long_first_line_at_the_limit() -> None:
-    long_line = "x" * 500
-    tool = _tool(SkillFragment(name="big", version="1", body=long_line))
-    preview = tool.call({})["skills"][0]["preview"]
-    assert preview == "x" * _PREVIEW_MAX_CHARS + "..."
+def test_a_skill_without_a_description_shows_a_placeholder() -> None:
+    # a legacy fragment with no description -> a neutral placeholder, never a
+    # scrape of the body's first line (D13).
+    tool = _tool(SkillFragment(name="legacy", version="1", body="Some body text."))
+    listed = tool.call({})["skills"][0]
+    assert listed["description"] == "(no description)"

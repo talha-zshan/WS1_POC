@@ -191,6 +191,38 @@
 > block-4a additions, `test_sandbox.py` (block 4c), and
 > `test_flagship_journey.py` (flagship gating e2e) — none were touched by
 > this diff-scoped pass.
+>
+> **Coverage note (2026-07-21, Phase 5 — text attachments + user-skill
+> authoring + D13):** the verified current suite total is 544 unit + 5
+> integration + 4 e2e (553 total; 548 when unit+e2e are combined; 547
+> offline, excluding the single live-gated `test_flagship_journey.py` case),
+> confirmed via `.venv/bin/python -m pytest --collect-only -q` per directory
+> (not a raw grep count). Two new files are fully catalogued below:
+> `tests/unit/skills/test_authoring.py` (new, 7 tests — `parse_fragment`'s
+> `description` handling + `add_user_skill_content` + `generate_description`)
+> and `tests/unit/web/test_skills.py` (new, 13 tests — the `SkillService` /
+> `POST/GET/DELETE /api/skills` + `/api/skills/import` router). Three
+> existing files gained/changed tests: `tests/unit/strategies/
+> test_react.py` (the old `test_attachment_yields_an_honest_failure_
+> without_any_llm_call` is REMOVED — react no longer refuses attachments —
+> replaced by two new tests, `test_text_attachment_content_reaches_the_model`
+> and `test_attachment_without_text_still_runs_with_a_note`; net +1, 16
+> total), `tests/unit/tools/test_skill_tool.py` (same 10-test count, but
+> `test_call_without_a_name_lists_skills_with_preview` is RENAMED to
+> `test_call_without_a_name_lists_skills_with_descriptions` and
+> `test_preview_truncates_a_long_first_line_at_the_limit` is REPLACED by
+> `test_a_skill_without_a_description_shows_a_placeholder` — D13's
+> description index replaces the old scraped-first-line preview), and
+> `tests/unit/web/test_chat.py` (+3, 18 total — `test_to_pipeline_
+> attachments_enriches_metadata`, `test_a_text_attachment_is_accepted_and_
+> answered`, `test_too_many_attachments_is_rejected`). Frontend Vitest also
+> grew (18 total, 5 new: one `ChatTab.test.tsx` attach-file test plus four
+> new `frontend/src/skills/SkillsTab.test.tsx` tests) but frontend tests are
+> not catalogued in this Python-focused registry, consistent with prior D14
+> blocks. The three-file known gap from prior passes is UNCHANGED —
+> `test_trace.py`'s block-4a additions, `test_sandbox.py` (block 4c), and
+> `test_flagship_journey.py` (flagship gating e2e) — none were touched by
+> this diff-scoped pass.
 
 ---
 
@@ -566,11 +598,12 @@ human-readable rejection reason.
 
 ## tests/unit/strategies/test_react.py
 
-15 tests. Module under test: `chatbot.strategies.react.strategy` + `chatbot.strategies.react.loop` (Phase 3 — new file; block D14-c added the progress-emission test)
+16 tests. Module under test: `chatbot.strategies.react.strategy` + `chatbot.strategies.react.loop` (Phase 3 — new file; block D14-c added the progress-emission test; Phase 5 REMOVED the honest-refusal attachment test and added two attachment-processing tests — react no longer refuses attachments)
 
 | Test name | What it checks | Type | Notes |
 |-----------|---------------|------|-------|
-| `test_attachment_yields_an_honest_failure_without_any_llm_call` | A request with an attachment returns an honest failure immediately; the loop never starts (no LLM calls). | unit | PRD 12.1 |
+| `test_text_attachment_content_reaches_the_model` | A text attachment is folded into a `user`-role message appended to the loop's messages, so its content reaches the model and is visible in the recorded `llm_call` input. | unit | Phase 5, PRD 12.1 |
+| `test_attachment_without_text_still_runs_with_a_note` | An attachment with no readable text (`text` missing/empty) degrades to a `[attachment ...: no readable text]` note rather than failing the whole request. | unit | Phase 5 |
 | `test_answers_in_one_call_when_no_tools_are_needed` | When the model returns an end_turn response with no tool calls on the first step, the answer is returned and one llm_call is recorded. | unit | |
 | `test_user_skills_are_not_injected_always_on` | `skills_resolved.user_skills` is empty after a react run — user skills are on-demand, not always-on. | unit | D10 |
 | `test_next_state_is_idle` | The strategy always returns `next_state=IDLE` after completing (react never pauses mid-loop). | unit | |
@@ -736,20 +769,20 @@ write gate, and delegates to the block-4d specialists in dependency order via
 
 ## tests/unit/tools/test_skill_tool.py
 
-10 tests. Module under test: `chatbot.tools.skill_tool` (Phase 3 — new file)
+10 tests. Module under test: `chatbot.tools.skill_tool` (Phase 3 — new file; Phase 5/D13 replaced the scraped-first-line preview with the `description` field)
 
 | Test name | What it checks | Type | Notes |
 |-----------|---------------|------|-------|
 | `test_skill_tool_is_a_read_tool` | `SkillTool.name` is "user_skills" and `access_mode` is `AccessMode.READ`. | unit | D10 |
 | `test_input_schema_makes_name_optional` | The JSON schema has a `name` property but `required` is empty (the name parameter is optional). | unit | |
-| `test_call_without_a_name_lists_skills_with_preview` | Calling with `{}` returns a `skills` list with name, version, and the first line as preview. | unit | |
+| `test_call_without_a_name_lists_skills_with_descriptions` | Calling with `{}` returns a `skills` list with name, version, and the stored `description`. | unit | D13, renamed from `..._with_preview` |
 | `test_call_with_an_empty_name_also_lists` | An explicit empty-string `name` is treated the same as no name (returns the list). | unit | |
 | `test_call_with_a_name_returns_the_full_body` | Calling with `{"name": "brevity"}` returns the full skill body. | unit | |
 | `test_call_with_an_unknown_name_returns_an_error_and_available_names` | An unrecognised name returns `{"error": ..., "available": [<names>]}`. | unit | |
 | `test_call_with_no_skills_returns_an_empty_list` | When the user has no skills, the tool returns `{"skills": []}`. | unit | |
 | `test_call_reads_user_skills_fresh_each_time` | A change to the backing store between calls is reflected without re-creating the SkillTool (no internal caching). | unit | Decision E |
 | `test_call_rejects_a_non_string_name` | Passing a non-string `name` (e.g. 7) returns an error containing "string". | unit | |
-| `test_preview_truncates_a_long_first_line_at_the_limit` | A first line longer than `_PREVIEW_MAX_CHARS` is truncated with "..." in the preview. | unit | |
+| `test_a_skill_without_a_description_shows_a_placeholder` | A skill fragment with no stored `description` shows the `"(no description)"` placeholder — deliberately NOT a scraped first line. | unit | D13, replaces `test_preview_truncates_a_long_first_line_at_the_limit` |
 
 ---
 
@@ -985,10 +1018,10 @@ network — so request-building and Jira-JSON parsing are exercised together.
 
 ## tests/unit/web/test_chat.py
 
-15 tests. Module under test: `chatbot.web.chat` + `chatbot.web.app` (block
+18 tests. Module under test: `chatbot.web.chat` + `chatbot.web.app` (block
 D14-b — new file; block D14-c added the `POST /api/chat/stream` SSE tests;
 D15 added 5 tests for the four-affordance plan card + explicit-intent
-dialogue)
+dialogue; Phase 5 added 3 tests for text attachments)
 
 | Test name | What it checks | Type | Notes |
 |-----------|---------------|------|-------|
@@ -1007,6 +1040,9 @@ dialogue)
 | `test_stream_of_a_deep_turn_emits_progress_then_result` | A deep-routed stream yields at least one `progress` frame (starting with `plan_proposed`) followed by a final `result` frame with `awaiting_approval` True and a populated plan. | unit | D14-c |
 | `test_stream_rejects_an_unsafe_conversation_id` | `POST /api/chat/stream` with a path-traversal `conversation_id` is rejected 422 at the same boundary as the non-streaming endpoint, before the turn runs. | unit | D14-c |
 | `test_a_failed_plan_reload_degrades_instead_of_500` | A plan-store read failure after a successful deep-agent turn degrades to 200 with no plan card (not `awaiting_approval`) instead of a 500 — the turn already ran and must not be lost. | unit | |
+| `test_to_pipeline_attachments_enriches_metadata` | `_to_pipeline_attachments` derives `size_bytes` and `sha256` from the actual attachment content (not a client-supplied value) and carries `processor_used="text"`. | unit | Phase 5 |
+| `test_a_text_attachment_is_accepted_and_answered` | `POST /api/chat` with a text attachment routes to react and returns a normal response — no honest-refusal message. | unit | Phase 5 |
+| `test_too_many_attachments_is_rejected` | More than 10 attachments on `ChatRequest` is a 422 at the Pydantic boundary. | unit | Phase 5 |
 
 ---
 
@@ -1020,6 +1056,34 @@ monkeypatch `build_pipeline` so nothing real is spawned.
 |-----------|---------------|------|-------|
 | `test_offline_by_default_does_not_go_live` | With `live_external_tools=False`, `build_pipeline` is called with `live_external_tools=False` and the PAT loader (`load_pat_from_dotenv`) is never called. | unit | |
 | `test_live_flag_is_passed_through_and_loads_the_pat` | With `live_external_tools=True`, `build_pipeline` is called with `live_external_tools=True` and the PAT loader runs before it. | unit | |
+
+---
+
+## tests/unit/web/test_skills.py
+
+13 tests. Module under test: `chatbot.web.skills` (Phase 5 — new file,
+authoring UI)
+
+The `SkillService`/router behind `GET/POST/DELETE /api/skills` and
+`POST /api/skills/import`, exercised through a `TestClient` over
+`create_app(skill_service=...)`. Fully offline — the optional description
+generator is a plain injected callback, not a real LLM call.
+
+| Test name | What it checks | Type | Notes |
+|-----------|---------------|------|-------|
+| `test_add_lists_and_remove` | Authoring a skill via `POST /api/skills`, listing it via `GET`, then removing it via `DELETE` round-trips name/description/body correctly at each step. | unit | |
+| `test_add_without_description_uses_the_generator` | Omitting `description` on add calls the injected `describe` callback and stores its result. | unit | D13 |
+| `test_add_without_description_or_generator_is_blank` | With no `describe` callback wired, an omitted description stores as `""` rather than erroring. | unit | D13 |
+| `test_invalid_name_is_422` | An unsafe skill name (e.g. containing a space and `!`) is rejected 422. | unit | Security |
+| `test_remove_unknown_returns_false` | Deleting a name that doesn't exist returns `{"removed": False}`, not an error. | unit | |
+| `test_import_multiple_files` | Importing two well-formed `.md` files in one batch adds both, visible in a subsequent list. | unit | |
+| `test_import_generates_a_missing_description` | A file with no `description` frontmatter gets one from the injected `describe` callback during import. | unit | D13 |
+| `test_import_rejects_a_duplicate_name_within_the_batch` | Two files in the same import batch sharing a skill name is rejected 409, naming the clash; nothing is written (atomic). | unit | |
+| `test_import_rejects_a_name_that_already_exists` | A batch containing one non-conflicting file and one clashing with an existing stored skill is rejected 409 as a whole — the non-conflicting file is NOT written either (atomic). | unit | |
+| `test_import_rejects_more_than_five_files` | A batch of 6 files is rejected 422 at the Pydantic boundary. | unit | |
+| `test_import_rejects_a_malformed_file` | A file with no YAML frontmatter is rejected 422, naming the bad filename. | unit | |
+| `test_emoji_description_round_trips` | A description containing a non-BMP emoji character survives write → re-parse → JSON response without corrupting into lone surrogates (regression for the `ensure_ascii=False` fix). | unit | D13 |
+| `test_import_is_atomic_when_description_generation_fails` | When `describe()` raises partway through a batch (first file has no description, second does), the whole import aborts with nothing written — the prepare-then-write ordering guarantees atomicity even on an LLM failure. | unit | D13, regression |
 
 ---
 
@@ -1104,6 +1168,30 @@ monkeypatch `build_pipeline` so nothing real is spawned.
 | `test_remove_rejects_a_user_id_that_escapes_the_root` | `remove_user_skill` with user_id `"../escape"` raises ValueError. | unit | user_skill_dir containment guard |
 | `test_remove_rejects_an_empty_user_id` | `remove_user_skill` with empty user_id raises ValueError. | unit | user_skill_dir containment guard |
 | `test_remove_rejects_an_unsafe_skill_name` | `remove_user_skill` rejects a traversal-style `name` (caller input) before it becomes a path segment; nothing is deleted. | unit | Security |
+
+---
+
+## tests/unit/skills/test_authoring.py
+
+7 tests. Module under test: `chatbot.skills.fragment` (`parse_fragment`),
+`chatbot.skills.ingest` (`add_user_skill_content`), and
+`chatbot.skills.describe` (`generate_description`) (Phase 5 — new file,
+D13 + authoring write path)
+
+The in-memory write-path additions the web skill-authoring UI backs onto:
+parsing a fragment from a string (no file on disk), writing content straight
+to the user-skill store, and the agent-written description generator (over
+`FakeLLMClient` — offline).
+
+| Test name | What it checks | Type | Notes |
+|-----------|---------------|------|-------|
+| `test_parse_fragment_reads_description` | `parse_fragment` reads the optional `description` frontmatter field alongside name/version/body. | unit | D13 |
+| `test_parse_fragment_defaults_description_to_empty` | A fragment with no `description` key parses with `description == ""`. | unit | D13 |
+| `test_parse_fragment_caps_description_at_200_chars` | A 500-char description is capped to 200 chars at parse time. | unit | D13 |
+| `test_add_user_skill_content_round_trips` | `add_user_skill_content` writes in-memory content that `LocalSkillStore.get_user_skills` then reads back correctly, including its description. | unit | |
+| `test_add_user_skill_content_rejects_a_bad_name` | Content whose frontmatter `name` is a traversal path (e.g. `../escape`) raises `ValueError` before any write. | unit | Security |
+| `test_generate_description_collapses_whitespace_to_one_line` | `generate_description` collapses a multi-line LLM response into one single-line sentence. | unit | D13 |
+| `test_generate_description_caps_at_200_chars` | A long LLM response is capped to 200 chars. | unit | D13 |
 
 ---
 
