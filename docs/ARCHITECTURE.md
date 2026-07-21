@@ -20,13 +20,21 @@
 > multi-turn plan-refinement dialogue (explicit `ApprovalIntent` — approve /
 > suggest changes / ask / cancel — replacing the earlier one-shot "any
 > message approves" design; §6.1 below). Phase 5 (deep agent depth) is now
-> IN_PROGRESS: its first item is done — the MCP client (§10 below) was
-> rewritten from a hand-rolled stdio/JSON-RPC speaker to a synchronous facade
-> over the official `mcp` Python SDK (a like-for-like transport swap; trace
-> ownership preserved). Still not built: config/registry-driven MCP tool
-> registration (the rest of that scope item), failure recovery, capped
-> fix-and-verify, and one codified workflow. Update when a component differs
-> from what is described, or when a pending section can be filled in.
+> IN_PROGRESS: its first item is done in two parts — (a) the MCP client
+> (§10 below) was rewritten from a hand-rolled stdio/JSON-RPC speaker to a
+> synchronous facade over the official `mcp` Python SDK (a like-for-like
+> transport swap; trace ownership preserved), and (b) live MCP tool
+> registration is now config-driven at the SERVER level: `config/mcp.yaml`
+> holds each stdio server's connection spec (command/args/required_env, no
+> tool schemas), loaded by `tools/mcp_config.py`'s `McpConfig`, and
+> `core/live_tools.py`'s `build_live_tools` assembles read/action tools by
+> iterating configured servers against a `_SERVER_TOOLSETS` registry — adding
+> a server is a config entry plus one registry line, no `pipeline.py` edit.
+> The tool wrappers themselves stay hand-written (deliberately not
+> genericized — YAGNI with only one server). Still not built: failure
+> recovery, capped fix-and-verify, and one codified workflow. Update when a
+> component differs from what is described, or when a pending section can be
+> filled in.
 
 ---
 
@@ -430,14 +438,23 @@ and the full Unicode control+format character space, which could otherwise
 hide an invisible character in a PR diff) — before any MCP call, and refuses a
 push straight to a protected branch (see §9).
 
-`core/live_tools.py` builds the two toolsets the flagship run wires onto a
-live pipeline: `build_live_read_tools` (the GitHub read tool) and
-`build_live_action_tools` (the Docker sandbox plus the three gated GitHub
-writes), both over one shared `McpClient`. `core/pipeline.py`'s
-`build_pipeline` gains a `live_external_tools: bool = False` switch — off by
-default, so units and the plain CLI stay fully offline; `True` is the
-flagship's deliberate opt-in, spawning the real GitHub MCP server and failing
-fast without the PAT.
+`core/live_tools.py` builds the toolsets the flagship run wires onto a live
+pipeline, config-driven at the server level (Phase 5): `build_live_tools()`
+reads `config/mcp.yaml`, and for each declared server looks up a builder in
+the `_SERVER_TOOLSETS` registry (`{"github": github_toolset}`) that turns one
+`McpToolClient` into that server's `(read_tools, action_tools)` — for GitHub,
+the read tool plus the three gated writes. It raises `ValueError` up front
+(before spawning anything) if a configured server has no registered toolset,
+so a config/code mismatch fails loudly rather than silently registering
+nothing. The Docker sandbox is separate — `build_live_execution_tools`,
+unchanged — since it is not an MCP server and is not part of this
+registration. `core/pipeline.py`'s `build_pipeline` gains a
+`live_external_tools: bool = False` switch — off by default, so units and the
+plain CLI stay fully offline; `True` is the flagship's deliberate opt-in,
+spawning the real GitHub MCP server and failing fast without the PAT. Adding
+a second MCP server is now a `config/mcp.yaml` entry plus one
+`_SERVER_TOOLSETS` line and that server's hand-written wrapper classes — no
+`pipeline.py` edit.
 
 `config/settings.py` exposes that same switch to the web server as
 `live_external_tools: bool = False` (env `LIVE_EXTERNAL_TOOLS`). `web/server.py`'s
@@ -466,14 +483,31 @@ public surface is unchanged for callers: `call_tool(name, args) -> dict`,
 `initialize()`, `server_version`, `close()`, context-manager use, `McpError`,
 `extract_text_content`. A new `McpToolClient` Protocol (`call_tool` +
 `server_version` only) is the narrow seam the GitHub read/write tools now
-depend on — mirroring the `JiraSource` Protocol seam below. `tools/
-github_mcp.py` builds the concrete GitHub client: PAT from the
-`GITHUB_PERSONAL_ACCESS_TOKEN` env var (never on argv or in the trace), server
-image pinned by digest (not `:latest`, to stop a swapped image exfiltrating
-the PAT). Secret management is otherwise waived for the POC (Decision K) — the
-PAT is visible via `docker inspect` while the server container runs, and the
-full host environment is forwarded to the `docker run` subprocess; both are
-recorded as accepted POC-scope gaps, not fixed.
+depend on — mirroring the `JiraSource` Protocol seam below.
+
+Each stdio server's *connection* spec — command, args (including the
+digest-pinned `github-mcp-server` image), `required_env` — is now data, not
+code: `config/mcp.yaml`, one entry per server, loaded by `tools/mcp_config.py`'s
+`McpConfig` (mirrors the `models.yaml` resolver pattern — static YAML, loaded
+once, no runtime discovery). `McpConfig.build_server_params(name)` returns an
+`mcp.StdioServerParameters` with `env=dict(os.environ)` (the full process env
+is forwarded so a `docker run -e VAR` picks the secret up from the daemon env
+without it ever landing on argv); `McpConfig.require_env(name)` fails fast,
+by variable name only, if a server's required env var is unset. Only the
+*connection* is config — tool schemas and the read/write wrapper classes stay
+hand-written in code (see `core/live_tools.py` above); a universal,
+config-driven tool wrapper was deliberately not built (it can't be designed
+well from a single example server — YAGNI, revisit once a second server
+exists). `tools/github_mcp.py`'s `build_github_mcp_client` now sources its
+spec from `McpConfig` instead of hardcoded constants, calling
+`require_env("github")` in place of the old inline PAT check; the digest-pin
+and never-on-argv/never-in-trace properties are unchanged, just relocated
+into `config/mcp.yaml`. Secret management is otherwise waived for the POC
+(Decision K) — the PAT is visible via `docker inspect` while the server
+container runs, and the full host environment is forwarded to the `docker
+run` subprocess (now every configured server would receive it, not just
+GitHub — worth reconsidering once a second server lands); both are recorded
+as accepted POC-scope gaps, not fixed.
 
 **Web UI** (`web/`, `frontend/`, D14) — a thin FastAPI app over the existing
 pipeline, built by the main session under normal TDD (not the deep agent).

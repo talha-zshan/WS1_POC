@@ -1,0 +1,34 @@
+# WS1 MCP servers — CONNECTION specs only (Phase 5, minimal genericization).
+#
+# One entry per stdio MCP server WS1 speaks to. Only the *connection* is config;
+# the tool WRAPPERS stay hand-written in code (chatbot/tools/*_tool.py) and are
+# mapped to a server in chatbot/core/live_tools.py's _SERVER_TOOLSETS. A universal
+# tool wrapper was deliberately NOT built — it can't be designed well from a single
+# server (YAGNI); revisit when a second MCP server actually exists.
+#
+# Adding a server: add an entry here + register its toolset in live_tools.py. No
+# edit to pipeline.py.
+
+version: "2026-07-21"
+
+servers:
+  github:
+    # The github-mcp-server, run as a local Docker subprocess speaking stdio.
+    command: docker
+    # The image is pinned by DIGEST (security): this container receives the PAT,
+    # so an unpinned :latest could be repointed to exfiltrate it silently. To
+    # refresh the pin:
+    #   docker pull ghcr.io/github/github-mcp-server:latest
+    #   docker inspect --format '{{index .RepoDigests 0}}' ghcr.io/github/github-mcp-server:latest
+    # then paste the new digest below. The `-e VAR` name-only form keeps the token
+    # off the argv (the container reads it from its own env).
+    args:
+      - run
+      - -i
+      - --rm
+      - -e
+      - GITHUB_PERSONAL_ACCESS_TOKEN
+      - ghcr.io/github/github-mcp-server@sha256:e25564dccc9110a70a77b9df560cbde11aa392fcb5f08b9abe5c4ebc6d146ea4
+      - stdio
+    required_env:
+      - GITHUB_PERSONAL_ACCESS_TOKEN

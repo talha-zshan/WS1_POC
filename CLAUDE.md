@@ -12,17 +12,21 @@
 ```
 PHASE:          5 — Deep agent depth
 STATUS:         IN_PROGRESS (Phase 4 — deep agent core — CLOSED 2026-07-20,
-                human-confirmed; Phase 5 started same day: MCP-SDK swap done)
+                human-confirmed; Phase 5 started same day: MCP-client
+                genericization is now DONE IN FULL — the MCP-SDK swap, then
+                config-driven MCP tool registration at the server level,
+                2026-07-21)
 WORKING ON:     nothing in progress right now
-NEXT STEP:      config/list_tools-driven MCP tool registration (the rest of
-                the MCP-client-genericization scope item — the transport
-                swap, done this session, was the prerequisite); then the
-                remaining PRD steps: failure recovery (§8.1), capped
+NEXT STEP:      the remaining PRD steps: failure recovery (§8.1), capped
                 fix-and-verify (§9.3), one codified workflow (§5.4); and the
                 D16 GitHub read-tool file-content gap (§7 below). Plan
                 negotiation (PRD step 24) is ALREADY DONE — it was pulled
                 forward into Phase 4 as Decision D15 (see §6 K.1 below)
-                rather than built here.
+                rather than built here. Note: an "adding an MCP server"
+                developer guide is deliberately still deferred — write it
+                once a real second server actually needs the wrapper
+                genericization, against whatever pattern that turns out to
+                require (YAGNI; see the 2026-07-21 note below).
 BLOCKED ON:     nothing
 NOTE:           Phase 4 (deep agent core) CLOSED 2026-07-20, human-confirmed.
                 TRACE_SCHEMA.md frozen amendment (Decisions P4-B + K) is
@@ -115,6 +119,68 @@ NOTE:           Phase 4 (deep agent core) CLOSED 2026-07-20, human-confirmed.
                 offline), ruff + mypy --strict clean. The live github-mcp-
                 server integration test is being run separately by the human
                 — pending/human-driven, not claimed as passed here.
+
+                CONFIG-DRIVEN MCP REGISTRATION (2026-07-21): second and final
+                sub-step of the MCP-client-genericization scope item, closing
+                it in full. Live MCP tool registration is now config-driven at
+                the SERVER level (minimal genericization — connection +
+                registration only, wrappers stay hand-written). New
+                config/mcp.yaml: per-stdio-server CONNECTION spec (command,
+                args incl. the digest-pinned github-mcp-server image,
+                required_env) — no tool schemas. New chatbot/tools/
+                mcp_config.py's McpConfig: from_file(path), server_names(),
+                build_server_params(name) -> mcp.StdioServerParameters
+                (env=dict(os.environ)), require_env(name) (fail-fast, names
+                only the variable; tolerant of present-but-null/non-list
+                fields — clean ValueError, never a raw TypeError).
+                chatbot/tools/github_mcp.py's build_github_mcp_client now
+                sources its spec from McpConfig instead of the deleted
+                _IMAGE/_DOCKER_ARGS constants; require_env("github") replaces
+                the inline PAT check. chatbot/core/live_tools.py rewritten:
+                per-server github_toolset(client) -> (read_tools,
+                action_tools); a _SERVER_TOOLSETS registry (server name ->
+                toolset builder); build_live_tools(config=None) iterates
+                server_names(), builds a lazy client per server, aggregates —
+                raising ValueError (before any spawn) if a configured server
+                has no registered toolset. build_live_execution_tools (the
+                Docker sandbox — not an MCP server) unchanged. The old
+                build_live_read_tools/build_live_action_tools functions are
+                REMOVED. chatbot/core/pipeline.py's live_external_tools block
+                is now server-agnostic (read_tools, action_tools =
+                build_live_tools()), no github import. The GitHub tool
+                WRAPPER classes (github_read_tool.py, github_write_tool.py)
+                are UNCHANGED — deliberately. Key properties preserved:
+                offline default (live_external_tools=False) still registers
+                no MCP tools and spawns nothing (actions_taken == [] holds);
+                the three GitHub writes are still AccessMode.WRITE
+                ActionTools behind the plan-approval write gate (Decision K);
+                trace ownership intact. Adding a new MCP server is now: a
+                config/mcp.yaml entry + one line in _SERVER_TOOLSETS + that
+                server's wrapper classes — no pipeline.py edit. Reviews:
+                security-reviewer CLEAN (PAT still off-argv/name-only, digest
+                pin preserved byte-for-byte, require_env leaks no value,
+                config file holds no secrets); ws1-invariants CLEAN (offline
+                actions_taken==[], write gating, trace ownership, fail-fast
+                all preserved); python-reviewer Warning then fixed (a
+                present-but-null config field used to raise a raw TypeError —
+                now degrades cleanly; added coverage for missing-command/
+                non-mapping-document/non-list fields). Tests: test_live_
+                tools.py grows 4->7 (github_toolset read/action,
+                build_live_tools assembles/fails-fast/requires-env, plus the
+                two unchanged sandbox tests); two new files, test_mcp_
+                config.py (10 tests) and test_github_mcp.py (2 tests). 523
+                offline; ruff + mypy --strict clean. Live-validated
+                read-only against the real github-mcp-server this session
+                (build_live_tools assembled the tools and read a public file
+                through the real server); the pytest-marked integration test
+                was not separately re-run. FORWARD NOTE (security review):
+                build_server_params forwards the FULL process env
+                (env=dict(os.environ)) to EVERY configured server, so a
+                future second server would also receive the GitHub PAT —
+                per-server env scoping is worth reconsidering once server #2
+                lands (not a regression; matches prior single-server
+                behavior). Full detail: PHASE_PLAN.md's Phase 5 decision log
+                ("config-driven MCP registration — minimal").
 PHASE DETAIL:   → read PHASE_PLAN.md § "Phase 5 — Deep agent depth"
 ```
 

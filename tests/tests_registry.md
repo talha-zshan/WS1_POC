@@ -161,6 +161,36 @@
 > block-4a additions, `test_sandbox.py` (block 4c), and
 > `test_flagship_journey.py` (flagship gating e2e) — none were touched by
 > this diff-scoped pass.
+>
+> **Coverage note (Phase 5, config-driven MCP registration — minimal):** the
+> verified current suite total is 523 offline (unit + e2e, excluding the
+> single live-gated `test_flagship_journey.py` case; plus 5 integration),
+> confirmed via `.venv/bin/python -m pytest --collect-only -q` per directory.
+> This pass reconciles config-driven MCP tool registration at the SERVER
+> level (`config/mcp.yaml` + `chatbot/tools/mcp_config.py` + a rewritten
+> `chatbot/core/live_tools.py`; see CLAUDE.md §6/PHASE_PLAN.md Phase 5
+> decision log). `test_live_tools.py` grows 4 → 7 tests: two rows renamed
+> (`test_live_read_tools_are_read_only` → `test_github_read_tools_are_read_
+> only`, `test_live_action_tools_are_exactly_the_gated_writes` →
+> `test_github_action_tools_are_exactly_the_gated_writes` — both now exercise
+> the per-server `github_toolset` builder directly, same assertions) plus
+> three new rows for the config-driven assembler (`build_live_tools`
+> assembles-configured-servers / fails-fast-on-unregistered-server /
+> requires-env). Two brand new files, both fully catalogued below:
+> `tests/unit/tools/test_mcp_config.py` (new, 10 tests — the `McpConfig`
+> loader, including two regression tests for a python-reviewer finding this
+> pass: a present-but-null config field must degrade to an empty list rather
+> than raising a raw `TypeError`, and a non-list `required_env` must raise a
+> named `ValueError` rather than iterating per-character) and `tests/unit/
+> tools/test_github_mcp.py` (new, 2 tests — `build_github_mcp_client` now
+> sources its spec from an injected `McpConfig`). The GitHub tool WRAPPER
+> test files (`test_github_read_tool.py`, `test_github_write_tool.py`,
+> `test_github_flagship_write_tools.py`) are UNCHANGED — the wrappers
+> themselves were deliberately not touched by this genericization. The
+> three-file known gap from prior passes is UNCHANGED — `test_trace.py`'s
+> block-4a additions, `test_sandbox.py` (block 4c), and
+> `test_flagship_journey.py` (flagship gating e2e) — none were touched by
+> this diff-scoped pass.
 
 ---
 
@@ -279,22 +309,30 @@ Shared fixtures only (no tests). Provides:
 
 ## tests/unit/core/test_live_tools.py
 
-4 tests. Module under test: `chatbot.core.live_tools` (flagship groundwork)
+7 tests. Module under test: `chatbot.core.live_tools` (Phase 5 — config-driven
+MCP registration, minimal)
 
-`build_live_read_tools` and `build_live_action_tools` — the two toolsets the
-flagship run wires onto `build_pipeline(live_external_tools=True)`. Since the
-Phase 5 MCP-SDK swap (`chatbot/tools/mcp_client.py`), both take an
-`McpToolClient` (the narrow Protocol, not the concrete `McpClient`) and the
-tests inject `tests.helpers.FakeMcpClient` — a client-level double that just
-records `call_tool` invocations — instead of a fake JSON-RPC transport. Fully
-offline; the default `DockerSandbox` construction never touches the Docker
+Registration is now config-driven at the SERVER level: `build_live_tools()`
+reads `config/mcp.yaml` (via `chatbot.tools.mcp_config.McpConfig`) and, for
+each declared server, looks up a builder in the `_SERVER_TOOLSETS` registry
+that turns one `McpToolClient` into that server's `(read_tools,
+action_tools)`. `github_toolset` is the GitHub server's builder (read tool
+plus the three gated writes). The old, GitHub-hardcoded
+`build_live_read_tools`/`build_live_action_tools` functions are REMOVED. Tests
+inject `tests.helpers.FakeMcpClient` (a client-level double recording
+`call_tool` invocations) and an injectable `McpConfig` pointed at a `tmp_path`
+YAML fixture — fully offline; `McpClient` construction is lazy (no Docker
+spawn) and the default `DockerSandbox` construction never touches the Docker
 daemon.
 
 | Test name | What it checks | Type | Notes |
 |-----------|---------------|------|-------|
-| `test_live_read_tools_are_read_only` | `build_live_read_tools` returns exactly the GitHub read tool, `access_mode` READ. | unit | |
-| `test_live_action_tools_are_exactly_the_gated_writes` | `build_live_action_tools` returns exactly the three gated GitHub writes (branch/push/PR) — the sandbox is NOT in this set (K.1 revision moved it to the writer's own execution toolset) — all `access_mode` WRITE, all `ActionTool` and none an `ExecutionTool` (the dual-claim shape the loop refuses outright). | unit | row renamed to match the K.1 revision; previously catalogued under the pre-revision name |
-| `test_live_execution_tools_are_the_sandbox` | `build_live_execution_tools(sandbox=...)` returns exactly the given sandbox, one-tuple. | unit | previously missing from this registry (pre-existing gap, closed this pass) |
+| `test_github_read_tools_are_read_only` | `github_toolset` returns exactly the GitHub read tool, `access_mode` READ. | unit | renamed from `test_live_read_tools_are_read_only` — now exercises the per-server builder directly, not the old server-hardcoded function |
+| `test_github_action_tools_are_exactly_the_gated_writes` | `github_toolset` returns exactly the three gated GitHub writes (branch/push/PR) — the sandbox is NOT in this set (K.1 revision moved it to the writer's own execution toolset) — all `access_mode` WRITE, all `ActionTool` and none an `ExecutionTool` (the dual-claim shape the loop refuses outright). | unit | renamed from `test_live_action_tools_are_exactly_the_gated_writes` |
+| `test_build_live_tools_assembles_configured_servers` | `build_live_tools(config)` iterates every server named in the config and aggregates its read/action tools — exercised here with the `github` entry, returning the read tool plus the three gated writes. | unit | new — the config-driven assembler |
+| `test_build_live_tools_fails_fast_on_unregistered_server` | A server declared in config but absent from `_SERVER_TOOLSETS` raises `ValueError` ("no registered toolset") before spawning anything — a config/code mismatch is loud, not a silent no-op. | unit | new |
+| `test_build_live_tools_requires_env` | `build_live_tools` calls `require_env` per server, so a missing PAT raises `RuntimeError` naming the variable before any client is built. | unit | new |
+| `test_live_execution_tools_are_the_sandbox` | `build_live_execution_tools(sandbox=...)` returns exactly the given sandbox, one-tuple — unchanged, the sandbox is not an MCP server and is not part of this registration. | unit | |
 | `test_default_sandbox_is_constructed_offline` | Omitting the `sandbox` override still constructs a real `DockerSandbox` without touching the Docker daemon. | unit | |
 
 ---
@@ -712,6 +750,52 @@ write gate, and delegates to the block-4d specialists in dependency order via
 | `test_call_reads_user_skills_fresh_each_time` | A change to the backing store between calls is reflected without re-creating the SkillTool (no internal caching). | unit | Decision E |
 | `test_call_rejects_a_non_string_name` | Passing a non-string `name` (e.g. 7) returns an error containing "string". | unit | |
 | `test_preview_truncates_a_long_first_line_at_the_limit` | A first line longer than `_PREVIEW_MAX_CHARS` is truncated with "..." in the preview. | unit | |
+
+---
+
+## tests/unit/tools/test_mcp_config.py
+
+10 tests. Module under test: `chatbot.tools.mcp_config` (new, Phase 5 —
+config-driven MCP registration)
+
+`McpConfig` — the loader for `config/mcp.yaml`'s per-server CONNECTION specs
+(command/args/required_env only; no tool schemas), mirroring the
+`config/models.yaml` resolver pattern. Every test writes a fixture YAML into
+`tmp_path` and loads it via `McpConfig.from_file`; no MCP server is spawned.
+Covers the parse-error/degrade-cleanly edge cases found by python-reviewer
+during this pass (a present-but-null field must not raise a raw `TypeError`;
+a scalar where a list is expected must raise a clear, named `ValueError`).
+
+| Test name | What it checks | Type | Notes |
+|-----------|---------------|------|-------|
+| `test_server_names_lists_declared_servers` | `server_names()` returns every server key declared under `servers:`. | unit | |
+| `test_build_server_params_shape_and_env_passthrough` | `build_server_params(name)` returns an `mcp.StdioServerParameters` with `command`/`args` from the config and `env` set to a copy of the full process environment (so a `docker run -e VAR` picks up a secret from the daemon env without it ever landing on argv). | unit | |
+| `test_build_server_params_unknown_server_errors` | Requesting params for a server name absent from the config raises `ValueError` ("unknown MCP server"). | unit | |
+| `test_require_env_raises_and_names_only_the_variable` | `require_env(name)` raises `RuntimeError` naming the missing variable when a required env var is unset — the message never contains a `VAR=value` form (no secret leak). | unit | |
+| `test_require_env_passes_when_set` | `require_env(name)` does not raise once the required variable is set. | unit | |
+| `test_missing_servers_mapping_errors` | A config document with no `servers:` mapping raises `ValueError` ("no 'servers'"). | unit | |
+| `test_non_mapping_document_errors` | A YAML document that parses to a list (not a mapping) raises `ValueError` ("must be a mapping"). | unit | |
+| `test_missing_command_errors` | A server entry with no `command` field raises `ValueError` ("no 'command'") when building its params. | unit | |
+| `test_null_args_and_required_env_degrade_to_empty` | A present-but-null `args:`/`required_env:` field (valid YAML, parses to `None`) degrades to an empty list rather than raising a raw `TypeError`. | unit | regression test for a python-reviewer finding this pass |
+| `test_non_list_required_env_errors` | A bare string where `required_env` expects a list raises a clear `ValueError` ("must be a list") instead of silently iterating per-character. | unit | regression test for a python-reviewer finding this pass |
+
+---
+
+## tests/unit/tools/test_github_mcp.py
+
+2 tests. Module under test: `chatbot.tools.github_mcp` (Phase 5 — config-driven
+MCP registration)
+
+`build_github_mcp_client` now sources its connection spec from an injected
+`McpConfig` instead of the deleted `_IMAGE`/`_DOCKER_ARGS` constants, and its
+PAT check is `McpConfig.require_env("github")` in place of the old inline
+check. Both tests stay offline — `McpClient` construction is lazy, so no
+Docker subprocess is spawned.
+
+| Test name | What it checks | Type | Notes |
+|-----------|---------------|------|-------|
+| `test_build_github_client_requires_the_pat` | With the PAT env var unset, `build_github_mcp_client(config)` raises `RuntimeError` naming `GITHUB_PERSONAL_ACCESS_TOKEN`. | unit | |
+| `test_build_github_client_constructs_lazily_from_config` | With the PAT set, `build_github_mcp_client(config)` returns an `McpClient` built from the config's server params, with no Docker spawn yet (`server_version is None`). | unit | |
 
 ---
 
@@ -1180,7 +1264,7 @@ journey against an approved target repo, D12). PASSED live at build time.
 | Core -- ConversationAgent | test_conversation_agent.py | 7 | Single writer of state (PRD 6) |
 | Core -- ConversationStore | test_conversation_store.py | 5 | Persistence round-trip, path traversal defence |
 | Core -- Dispatcher | test_dispatcher.py | 2 | Strategy resolution by name |
-| Core -- Live tools | test_live_tools.py | 4 | Flagship read/action toolset wiring over an injected McpToolClient (FakeMcpClient in tests), offline-safe DockerSandbox construction (flagship groundwork; count corrected 3→4 at the Phase 5 MCP-SDK swap pass) |
+| Core -- Live tools | test_live_tools.py | 7 | Config-driven registration at the server level (Phase 5): build_live_tools assembles read/action tools per config/mcp.yaml server against the _SERVER_TOOLSETS registry, fails fast on an unregistered server, requires env per server; github_toolset's own read/action shape; offline-safe DockerSandbox construction (count 4→7 at the config-driven-MCP-registration pass) |
 | Core -- Pipeline | test_pipeline.py | 19 | Trace on every request, trace on failure, next_state (D1), route validation, classifier cost accumulation (D6), clarification + real deep-agent plan/execute dispatch (block 4e), explicit-ApprovalIntent approval + the no-intent footgun guard (D15) |
 | Core -- Registries | test_registries.py | 6 | Register/get/list, duplicate rejection |
 | Core -- Classifier | test_classifier.py | 15 | Two-question Haiku rubric, JSON parsing, sentinel on malformed output, token cost threading (D6) |
@@ -1206,6 +1290,8 @@ journey against an approved target repo, D12). PASSED live at build time.
 | Tools -- JiraSource | test_jira_source.py | 5 | Shared canned Jira data (Decision D14 "one source, two consumers"); agent-tool shape vs board shape; injected-source read |
 | Tools -- Real Jira | test_jira_real.py | 14 | RealJiraSource (Jira Cloud REST via httpx, offline via MockTransport): board/search parsing, missing-field defaults, error normalisation (HTTP/transport/bad-shape) to JiraError without leaking the token, malformed-entry skipping, build_jira_source's https-only + fully-configured-only real/stub selection (showcase preparation) |
 | Tools -- MCP client | test_mcp_client.py | 10 | Sync facade over the official `mcp` SDK (Phase 5 swap): lazy server_version, auto-init call_tool, tool-error without raise, self-heal on dead session, bad-command McpError, close+reuse rehandshake, drain-queue shutdown; extract_text_content unchanged |
+| Tools -- MCP config | test_mcp_config.py | 10 | Config-driven server connection specs (config/mcp.yaml, Phase 5): server_names, build_server_params shape + full-env passthrough, unknown-server error, require_env names-only-the-var + passes-when-set, missing 'servers', non-mapping document, missing 'command', null-fields-degrade-to-empty, non-list required_env errors |
+| Tools -- GitHub MCP factory | test_github_mcp.py | 2 | build_github_mcp_client sources its spec from an injected McpConfig (Phase 5): requires the PAT via require_env, constructs lazily with no Docker spawn |
 | Tools -- GitHub read | test_github_read_tool.py | 7 | READ ExternalDataTool over get_file_contents; schema, validation, MCP-error mapping, describe_access |
 | Tools -- GitHub write | test_github_write_tool.py | 7 | WRITE ActionTool over create_issue; schema, validation, MCP-error mapping, describe_action (Decision K) |
 | Tools -- GitHub flagship writes | test_github_flagship_write_tools.py | 17 cases (14 defs) | Branch/push/PR ActionTools completing the D12 gated write path; push_files path-guard + protected-branch refusal before any MCP call (flagship groundwork) |
@@ -1223,7 +1309,7 @@ journey against an approved target repo, D12). PASSED live at build time.
 | Web -- Chat | test_chat.py | 15 | `POST /api/chat` over the pipeline: fast turn (idle, no plan), deep turn (awaiting_input + plan card), plan-step field shape, explicit-intent approve resuming to idle, the free-text-during-a-pause footgun guard, suggest_changes returns a revised plan card, cancel to idle, plan-card version field, garbage-intent 422 (Decision D15), conversation-id boundary validation (traversal + length cap → 422), corrupt-plan-reload degrades instead of 500; `POST /api/chat/stream` SSE: fast-turn progress-then-result, deep-turn progress-then-result, unsafe-id rejection (D14-c) |
 | Web -- Server | test_server.py | 2 | Production uvicorn entrypoint (`build_web_app`): `live_external_tools` passes through to `build_pipeline`; the PAT loader runs only on the live-tools path, never on the offline default (showcase preparation) |
 | Integration -- GitHub MCP | test_github_mcp_integration.py | 1 | Live, read-only smoke test against the real github-mcp-server (Decision K.1); skipped unless Docker + PAT present |
-| **Total catalogued below** | **47 files** | **450+ rows** | See the coverage note at the top of this document — the verified actual suite total (via `pytest --collect-only`) is 505 unit + 5 integration + 4 e2e = 514 tests (509 when unit+e2e are combined; 508 offline, excluding the single live-gated `test_flagship_journey.py` case); the remaining gap is `test_trace.py`'s block-4a additions (58 actual tests, only 40 catalogued), `tests/unit/tools/test_sandbox.py` (block 4c — no section in this file at all yet), and `tests/e2e/test_flagship_journey.py` (flagship gating e2e — no section yet), not yet backfilled into this registry. |
+| **Total catalogued below** | **49 files** | **460+ rows** | See the coverage note at the top of this document — the verified actual suite total (via `pytest --collect-only`) is 523 offline (unit + e2e, excluding the single live-gated `test_flagship_journey.py` case; plus 5 integration); the remaining gap is `test_trace.py`'s block-4a additions (58 actual tests, only 40 catalogued), `tests/unit/tools/test_sandbox.py` (block 4c — no section in this file at all yet), and `tests/e2e/test_flagship_journey.py` (flagship gating e2e — no section yet), not yet backfilled into this registry. |
 
 ---
 

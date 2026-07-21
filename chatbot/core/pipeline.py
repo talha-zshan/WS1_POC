@@ -395,19 +395,18 @@ def build_pipeline(
     execution_tools: tuple[Tool, ...] = ()
     if live_external_tools:
         from chatbot.core.live_tools import (
-            build_live_action_tools,
             build_live_execution_tools,
-            build_live_read_tools,
+            build_live_tools,
         )
-        from chatbot.tools.github_mcp import build_github_mcp_client
 
-        # Deliberately not closed here: the client lives for the process's
-        # lifetime and its loop runs on a daemon thread (no block on exit). A
-        # per-request open/close would re-spawn the docker MCP server each call.
-        github_client = build_github_mcp_client()
-        for tool in build_live_read_tools(github_client):
+        # Server-agnostic: build_live_tools reads config/mcp.yaml and assembles
+        # read + action tools across every configured MCP server. The clients it
+        # spawns are deliberately not closed here — each lives for the process's
+        # lifetime on a daemon thread (no block on exit); a per-request open/close
+        # would re-spawn the docker MCP server on every call.
+        read_tools, action_tools = build_live_tools()
+        for tool in read_tools:
             tools.register(tool)
-        action_tools = build_live_action_tools(github_client)
         execution_tools = build_live_execution_tools()
 
     registry = StrategyRegistry()
