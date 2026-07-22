@@ -889,6 +889,50 @@ D16 — GitHub read tool returns metadata, not file text          DEFERRED 2026-
     seam.
   Revisit when: Phase 5 (deep agent depth) — needed for any specialist work
     that reads existing repo content rather than only writing new files.
+
+D17 — multi-provider LLM support                            DEFERRED 2026-07-22
+  What it is: a UI selector to switch the model provider between Claude,
+    Gemini, and OpenAI-compatible (incl. GitHub Models — Copilot proper is
+    an IDE product, editor-gated auth, not a general inference endpoint, so
+    the real target is GitHub Models at github.com/marketplace/models,
+    which is OpenAI-compatible). Human decided this is substantial enough to
+    be its own phase-worth of work; parked in Phase 6, not folded into
+    Phase 5. Tractable because `LLMClient` (`complete` / `complete_with_tools`
+    -> `LLMResult`/`LLMToolResult`) is already a narrow waist —
+    strategies/router/loops never talk to Anthropic directly, so a new
+    provider is an adapter, not a rewire. The real work is four buckets:
+    (1) per-provider `complete_with_tools` adapters translating WS1's tool
+    defs -> the provider's function-calling format and the provider's
+    tool-call response -> `LLMToolResult`, across differing message shapes
+    (e.g. Gemini's `contents`/`parts`, `role: model`, separate system
+    instruction), stop reasons, and JSON-schema dialects — the bulk of the
+    effort/bug risk; (2) `models.yaml`/`pricing.yaml` gain a provider
+    dimension, or the fail-fast pricing guard raises; (3) selector plumbing
+    — a UI dropdown -> chat request -> pipeline, needing a client
+    factory/registry (mirroring the Phase 5 config-driven MCP registration)
+    since the LLM client is currently constructed in TWO places
+    (`chatbot/core/pipeline.py::build_pipeline`, `chatbot/web/server.py`),
+    with per-provider API keys in settings and only configured providers
+    offered; the router classifier stays pinned to a fixed provider;
+    (4) parity testing of the react/deep tool loops on each provider.
+    Switching UX: allowed only at conversation IDLE (not BUSY/
+    AWAITING_INPUT) — WS1 re-sends the full transcript every turn (providers
+    are stateless; WS1 holds the memory), so a switch never loses context;
+    the IDLE gate exists only to avoid splitting one multi-step operation
+    (a paused plan authored by provider A, or an in-flight turn) across two
+    providers. Capability caveat: an adapter *working* is a different axis
+    from the deep agent planning/delegating as well on every model. Rough
+    effort: ~1 week for the first alternate provider + a working selector
+    end-to-end (2-4 days if OpenAI-compatible, e.g. GitHub Models); ~2-3
+    days per additional provider once the framework exists.
+  Still to decide: exact factory/registry shape; build order (Gemini vs.
+    GitHub Models first — GitHub Models is easiest).
+  Revisit when: Phase 6 (journeys & polish). Adjacency worth sequencing
+    together: a thin universal transient-retry layer at the `LLMClient`
+    seam (bounded retry on 429/5xx/timeout, benefiting all tiers), discussed
+    under Phase 5's failure recovery (PRD §8.1) and living at the same seam.
+    Full design detail: PHASE_PLAN.md's Phase 6 section and decision log,
+    2026-07-22 entry.
 ```
 
 ---
