@@ -22,15 +22,31 @@ STATUS:         IN_PROGRESS (Phase 4 — deep agent core — CLOSED 2026-07-20,
                 2026-07-22)
 WORKING ON:     nothing in progress right now
 NEXT STEP:      the remaining PRD steps: failure recovery (§8.1), capped
-                fix-and-verify (§9.3), one codified workflow (§5.4); and the
-                D16 GitHub read-tool file-content gap (§7 below). Plan
-                negotiation (PRD step 24) is ALREADY DONE — it was pulled
-                forward into Phase 4 as Decision D15 (see §6 K.1 below)
-                rather than built here. Note: an "adding an MCP server"
-                developer guide is deliberately still deferred — write it
-                once a real second server actually needs the wrapper
-                genericization, against whatever pattern that turns out to
-                require (YAGNI; see the 2026-07-21 note below).
+                fix-and-verify (§9.3), one codified workflow (§5.4 — this
+                also closes PRD §17.1 journey #4, deep-codified, folded in
+                by the 2026-07-22 Phase 6 re-scope below). Plan negotiation
+                (PRD step 24) is ALREADY DONE — it was pulled forward into
+                Phase 4 as Decision D15 (see §6 K.1 below) rather than built
+                here. FOLDED IN by the 2026-07-22 re-scope (small items that
+                were passive §7 deferrals, now active Phase 5 scope): the
+                GitHub read-tool file-content gap (D16 — now flagged low
+                priority, GitHub is test-only in this POC) and the fast-path
+                always-on user-skill prompt-bloat question (D13-bloat —
+                still deferred pending measurement, per YAGNI, but tracked
+                as active scope now rather than a passive deferral). PHASE-5
+                CLOSE-OUT (once the above land, also folded in by the
+                re-scope): an ARCHITECTURE.md final pass + a 30-minute
+                comprehension check; optionally (nice-to-have, not a
+                blocker) a deep-free research-and-report e2e and one
+                literal tests/integration/ test per routing path — the
+                flagship e2e already proves the deep tier end to end, so
+                these are not required. Full audit reasoning:
+                PHASE_PLAN.md's decision log, 2026-07-22 "Phase 6
+                RE-SCOPED" entry. Note: an "adding an MCP server" developer
+                guide is deliberately still deferred — write it once a real
+                second server actually needs the wrapper genericization,
+                against whatever pattern that turns out to require (YAGNI;
+                see the 2026-07-21 note below).
 BLOCKED ON:     nothing
 NOTE:           Phase 4 (deep agent core) CLOSED 2026-07-20, human-confirmed.
                 TRACE_SCHEMA.md frozen amendment (Decisions P4-B + K) is
@@ -279,7 +295,8 @@ PHASE DETAIL:   → read PHASE_PLAN.md § "Phase 5 — Deep agent depth"
 3  react path            COMPLETE
 4  deep agent core       COMPLETE
 5  deep agent depth      IN_PROGRESS   <- CURRENT
-6  journeys & polish     NOT_STARTED
+6  multi-provider LLM support   NOT_STARTED   (renamed 2026-07-22, was
+                                               "journeys & polish")
 ```
 
 ---
@@ -698,8 +715,11 @@ D13 — skill discovery index via `description` frontmatter  RESOLVED 2026-07-21
            them) in the same session. Full detail: PHASE_PLAN.md's Phase 5
            decision log, 2026-07-21 entries.
            The fast-specific user-skill-bloat question this decision was
-           originally grouped with (§7 below) is UNCHANGED and still deferred
-           — this resolution is the discovery-index half only.
+           originally grouped with is UNCHANGED and still deferred (pending
+           measurement, per YAGNI) — this resolution is the discovery-index
+           half only. That question (D13-bloat) moved from §7's passive
+           deferral list into Phase 5's active scope 2026-07-22 — see
+           PHASE_PLAN.md's Phase 5 section and CLAUDE.md §1.
 ```
 
 ---
@@ -813,31 +833,15 @@ D13 — RESOLVED 2026-07-21 (moved to §6 "Resolved decisions"). Was: skill
   DONE (see §6 above); the fast-specific user-skill-bloat half below remains
   UNCHANGED and still deferred.
 
-D13-bloat — fast user-skill bloat (the remaining, still-deferred half of D13)
-  What it is: fast injects ALL user-skill bodies
-    always-on (one LLM call, no tools), so its system-prompt cost scales with the user's
-    skill count. Lazy load CANNOT apply to fast — lazy load needs a discover-then-fetch
-    second step that fast structurally lacks (adding a fetch tool would turn fast into
-    react). Natural grain that bounds the problem: large procedural skills are
-    react/deep-shaped (already lazy + model-selected); the small always-relevant
-    personal-context skills fast actually needs are cheap to always-inject.
-  Agreed approach: ADD the `description` frontmatter index (small, additive — improves
-    react/deep discovery immediately and is the prerequisite for any future fast
-    selector). To be slotted in alongside/just before further react/deep user-skill
-    work — NOT part of block 4b. DEFER any fast-path cost reduction until fast prompts
-    are MEASURED to actually bloat (YAGNI); if/when measured, options are (a) status quo
-    bounded set, (b) code-side relevance selection at compose time using the
-    `description` field (keeps one call; a code proxy for relevance, weaker than
-    model-in-the-loop selection, and a miss is unrecoverable), or (c) let skill-heavy
-    requests route to react/deep where lazy load already works. D10 is UNCHANGED (router
-    stays skill-blind; model-in-the-loop selection preferred wherever a round-trip exists).
-  Revisit when: doing the next react/deep user-skill work (add the frontmatter then), or
-    when fast system prompts measurably bloat from large user-skill libraries.
-  Grouped in session 2026-07-06 with a new Phase 5 scope item, MCP client
-    genericization (config/registry-driven MCP tool registration, replacing
-    per-integration edits to pipeline.py/strategy.py) — both are the same
-    underlying refinement (config-driven capability registration instead of
-    hardcoded wiring). See PHASE_PLAN.md's Phase 5 section and decision log.
+D13-bloat — MOVED to Phase 5 active scope 2026-07-22 (was: passively
+  deferred here). Was/is: fast injects ALL user-skill bodies always-on (one
+  LLM call, no tools), so its system-prompt cost scales with the user's
+  skill count; lazy load structurally can't apply to fast (would need a
+  discover-then-fetch second step, turning fast into react). Still deferred
+  pending measurement (YAGNI) — now tracked as active Phase 5 scope rather
+  than a passive "come back to later" item, per the 2026-07-22 Phase 6
+  re-scope (small deferred items can be done in Phase 5). Full detail:
+  PHASE_PLAN.md's Phase 5 section ("What needs to happen").
 
 D14 — web UI: chat tab + JIRA board tab            DEFERRED 2026-07-05
   What it is: a thin web UI over the pipeline, two tabs.
@@ -875,64 +879,28 @@ D15 — RESOLVED 2026-07-20 (moved to §6 "Resolved decisions" via K.1's
   2026-07-20 revision note). Was: plan-approval needs a refine dialogue,
   not one-shot approve. Pulled forward from Phase 5 into Phase 4 and built.
 
-D16 — GitHub read tool returns metadata, not file text          DEFERRED 2026-07-20
-  What it is: chatbot/tools/github_read_tool.py (via the MCP get_file_contents
-    + extract_text_content) returns file METADATA/SHAs but NOT the file text
-    body, so a researcher/reviewer specialist cannot actually read repo docs.
-    Surfaced during the 2026-07-20 showcase demo — a "summarize the repo"
-    deliverable couldn't be verified, so the reviewer honestly blocked (the
-    honesty cascade working as designed, not a crash). Worked around in the
-    demo with a self-contained deliverable that didn't need to read existing
-    repo content; NOT a Phase-4 blocker.
-  Still to decide: how to fetch and surface actual file content (base64
-    decode + size cap? a different MCP call?) behind the same GitHubReadTool
-    seam.
-  Revisit when: Phase 5 (deep agent depth) — needed for any specialist work
-    that reads existing repo content rather than only writing new files.
+D16 — MOVED to Phase 5 active scope 2026-07-22 (was: DEFERRED 2026-07-20
+  here). Was/is: chatbot/tools/github_read_tool.py (via the MCP
+  get_file_contents + extract_text_content) returns file METADATA/SHAs but
+  NOT the file text body, so a researcher/reviewer specialist cannot
+  actually read repo docs. Surfaced during the 2026-07-20 showcase demo — a
+  "summarize the repo" deliverable couldn't be verified, so the reviewer
+  honestly blocked (the honesty cascade working as designed, not a crash).
+  NOW FLAGGED LOW PRIORITY (2026-07-22): GitHub is test-only in this POC, so
+  this only matters for specialist work that needs to read existing repo
+  content rather than only write new files. Full detail: PHASE_PLAN.md's
+  Phase 5 section ("What needs to happen").
 
-D17 — multi-provider LLM support                            DEFERRED 2026-07-22
-  What it is: a UI selector to switch the model provider between Claude,
-    Gemini, and OpenAI-compatible (incl. GitHub Models — Copilot proper is
-    an IDE product, editor-gated auth, not a general inference endpoint, so
-    the real target is GitHub Models at github.com/marketplace/models,
-    which is OpenAI-compatible). Human decided this is substantial enough to
-    be its own phase-worth of work; parked in Phase 6, not folded into
-    Phase 5. Tractable because `LLMClient` (`complete` / `complete_with_tools`
-    -> `LLMResult`/`LLMToolResult`) is already a narrow waist —
-    strategies/router/loops never talk to Anthropic directly, so a new
-    provider is an adapter, not a rewire. The real work is four buckets:
-    (1) per-provider `complete_with_tools` adapters translating WS1's tool
-    defs -> the provider's function-calling format and the provider's
-    tool-call response -> `LLMToolResult`, across differing message shapes
-    (e.g. Gemini's `contents`/`parts`, `role: model`, separate system
-    instruction), stop reasons, and JSON-schema dialects — the bulk of the
-    effort/bug risk; (2) `models.yaml`/`pricing.yaml` gain a provider
-    dimension, or the fail-fast pricing guard raises; (3) selector plumbing
-    — a UI dropdown -> chat request -> pipeline, needing a client
-    factory/registry (mirroring the Phase 5 config-driven MCP registration)
-    since the LLM client is currently constructed in TWO places
-    (`chatbot/core/pipeline.py::build_pipeline`, `chatbot/web/server.py`),
-    with per-provider API keys in settings and only configured providers
-    offered; the router classifier stays pinned to a fixed provider;
-    (4) parity testing of the react/deep tool loops on each provider.
-    Switching UX: allowed only at conversation IDLE (not BUSY/
-    AWAITING_INPUT) — WS1 re-sends the full transcript every turn (providers
-    are stateless; WS1 holds the memory), so a switch never loses context;
-    the IDLE gate exists only to avoid splitting one multi-step operation
-    (a paused plan authored by provider A, or an in-flight turn) across two
-    providers. Capability caveat: an adapter *working* is a different axis
-    from the deep agent planning/delegating as well on every model. Rough
-    effort: ~1 week for the first alternate provider + a working selector
-    end-to-end (2-4 days if OpenAI-compatible, e.g. GitHub Models); ~2-3
-    days per additional provider once the framework exists.
-  Still to decide: exact factory/registry shape; build order (Gemini vs.
-    GitHub Models first — GitHub Models is easiest).
-  Revisit when: Phase 6 (journeys & polish). Adjacency worth sequencing
-    together: a thin universal transient-retry layer at the `LLMClient`
-    seam (bounded retry on 429/5xx/timeout, benefiting all tiers), discussed
-    under Phase 5's failure recovery (PRD §8.1) and living at the same seam.
-    Full design detail: PHASE_PLAN.md's Phase 6 section and decision log,
-    2026-07-22 entry.
+D17 — RESOLVED/PROMOTED 2026-07-22: no longer a "come back to later" item —
+  it IS Phase 6 now. Phase 6 was renamed "Multi-provider LLM support" and
+  re-scoped entirely to this work (the old "Journeys & polish" scope was
+  found already satisfied; residuals folded into Phase 5 — see §2 above and
+  the PHASE_PLAN.md decision log's 2026-07-22 "Phase 6 RE-SCOPED" entry).
+  Full design detail (adapters, config, selector plumbing, parity testing,
+  the GitHub Copilot caveat, IDLE-only switching UX, capability caveat,
+  effort estimate) lives in PHASE_PLAN.md's Phase 6 section — not
+  duplicated here to avoid drift; still to decide there: exact
+  factory/registry shape, and build order (Gemini vs. GitHub Models first).
 ```
 
 ---

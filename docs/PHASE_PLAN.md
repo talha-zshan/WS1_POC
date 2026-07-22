@@ -47,8 +47,8 @@ against a known-good baseline.
 | 2 — Fast path | COMPLETE | Milestone 2a + 2b done (three-tier skills, user-skill ingest, 157 tests/98% cov); human-confirmed 2026-06-29 |
 | 3 — ReAct path | COMPLETE | Router classifier + react done; 233 tests/98% cov; H3/H4 frozen-doc reconciliation done; human-confirmed 2026-06-29 |
 | 4 — Deep agent core | COMPLETE | All blocks (4a–4e, flagship groundwork, gating e2e D12, D14 web UI, showcase prep) + the showcase run itself + D15 (plan-refinement dialogue, pulled forward from Phase 5) + full D4 invariant sweep + security-reviewer all done; 513 unit + 5 integration + 4 e2e tests (522 total, 516 offline), 8 frontend Vitest, ~95% coverage; human-confirmed 2026-07-20 |
-| 5 — Deep agent depth | IN_PROGRESS | Plan negotiation (PRD step 24) already done via D15 in Phase 4; MCP client genericization DONE in full (MCP-SDK swap + config-driven server-level registration); web-UI features landed (text attachments + user-skill authoring/D13, conversation persistence + reopen + recents sidebar — no DB, flat JSON already persists); 553 unit + 5 integration + 4 e2e tests (562 total; 556 offline) + 20 frontend Vitest; remaining scope: failure recovery, capped fix-and-verify, one codified workflow, GitHub read-tool file-content gap (D16) |
-| 6 — Journeys & polish | NOT_STARTED | |
+| 5 — Deep agent depth | IN_PROGRESS | Plan negotiation (PRD step 24) already done via D15 in Phase 4; MCP client genericization DONE in full (MCP-SDK swap + config-driven server-level registration); web-UI features landed (text attachments + user-skill authoring/D13, conversation persistence + reopen + recents sidebar — no DB, flat JSON already persists); 553 unit + 5 integration + 4 e2e tests (562 total; 556 offline) + 20 frontend Vitest; remaining scope: failure recovery, capped fix-and-verify, one codified workflow (also closes PRD §17.1 journey #4), GitHub read-tool file-content gap (D16, low priority), fast-path user-skill bloat (D13-bloat) — plus, folded in from the Phase 6 re-scope, Phase-5 close-out (ARCHITECTURE final pass, 30-min comprehension check, optional research-report e2e + integration-per-path test) |
+| 6 — Multi-provider LLM support | NOT_STARTED | RE-SCOPED 2026-07-22 from "Journeys & polish" — that scope was already satisfied (see decision log); Phase 6 is now entirely the multi-provider LLM work, residuals folded into Phase 5 |
 
 ---
 
@@ -624,7 +624,51 @@ ARCHITECTURE.md     full — you are extending the deep agent you built in Phase
 - codified workflow (§5.4): one simple read-only workflow in
   strategies/deep_agent/workflows/<name>/workflow.yaml; lead checks
   workflow registry before free-planning; plan_origin: codified; same
-  execution machinery, different plan source
+  execution machinery, different plan source. This ALSO closes PRD §17.1
+  journey #4 (DEEP, codified) — the only one of the four journeys not yet
+  demonstrated; it rides along with this item rather than needing a
+  separate build (folded in by the 2026-07-22 Phase 6 re-scope, decision
+  log below).
+- PHASE 6 RE-SCOPE FOLD-IN (2026-07-22): the old Phase 6 "journeys &
+  polish" acceptance criteria close out as part of THIS phase instead of a
+  separate one (full audit + reasoning: decision log below, "Phase 6
+  RE-SCOPED"):
+    (a) journey #4 — see the codified-workflow bullet above; the other
+        three (FAST, REACT, DEEP free) are already codified e2e
+        (tests/e2e/test_spine.py, test_react_journey.py,
+        test_flagship_journey.py).
+    (b) coverage ≥85% — ALREADY MET (~95%, see the Phase 4/5 test counts
+        in this section); nothing further needed.
+    (c) ARCHITECTURE.md final pass + the 30-minute-comprehension check —
+        PHASE-5 CLOSE-OUT items: before closing the phase, read
+        ARCHITECTURE.md critically (does it match the built system? can an
+        unfamiliar reader understand it in 30 minutes?) and fix drift.
+    (d) OPTIONAL Phase-5-tail (nice-to-have, NOT a blocker): a deep-FREE
+        research-and-report e2e (journey #3's literal PRD shape) and one
+        literal tests/integration/ test per routing path (fast/react/deep).
+        Judgment call, human-accepted: the flagship e2e
+        (test_flagship_journey.py — plan → approve → specialists → real
+        PR, live-validated twice) is sufficient evidence for the deep tier
+        including the deep-free case; each routing path is already covered
+        by the e2e journeys plus heavy units, so these are a
+        literal-test-per-PRD-line nicety, not a requirement.
+- D16 (folded in from CLAUDE.md §7, still active — see above): the GitHub
+  read-tool file-content gap. NOW FLAGGED LOW PRIORITY (2026-07-22):
+  GitHub is test-only in this POC (no production repo target beyond WS1's
+  own), so this only matters for specialist work that needs to read
+  existing repo content rather than only write new files.
+- D13-bloat (folded in from CLAUDE.md §7 into active Phase 5 scope,
+  2026-07-22 — was passively deferred, now tracked here): fast injects ALL
+  user-skill bodies always-on (one LLM call, no tools), so its
+  system-prompt cost scales with the user's skill count; lazy load
+  structurally cannot apply to fast (it would need a discover-then-fetch
+  second step, which would turn fast into react). Still DEFERRED pending
+  measurement (YAGNI) — options if/when fast prompts are measured to
+  actually bloat: (a) status quo bounded set, (b) code-side relevance
+  selection at compose time using the `description` field (D13, resolved),
+  or (c) let skill-heavy requests route to react/deep where lazy load
+  already works. Full original reasoning: CLAUDE.md §7's (former) D13-bloat
+  entry.
 - [SCOPE ADDITION, agreed in session 2026-07-06 — beyond the PRD's steps
   24-27 above] MCP client genericization: today adding a new MCP tool
   integration (e.g. Jira write, Bitbucket) means touching main code in
@@ -653,61 +697,53 @@ ARCHITECTURE.md     full — you are extending the deep agent you built in Phase
 **Done:** plan negotiation (§5.3) — see the "removed from this section" note above; it landed in Phase 4 as Decision D15. MCP client genericization — BOTH sub-steps complete: (1) MCP-SDK swap (see decision log below) — the hand-rolled stdio/JSON-RPC client is retired in favour of the official `mcp` SDK behind a sync facade; (2) config-driven MCP tool registration at the server level (see decision log entry "config-driven MCP registration — minimal") — `config/mcp.yaml` + `tools/mcp_config.py` + `core/live_tools.py`'s `_SERVER_TOOLSETS`/`build_live_tools`; no strategy, trace schema, plan store, or gate logic changed either time. Web-UI feature (2026-07-21): text attachments (react no longer refuses them — folded into the conversation as user messages) and user-skill authoring (a new Skills tab: inline form + `.md` import, both routing through `skills/ingest.py`'s write path, still outside the trace) — see decision log entries above. This feature also RESOLVED D13 (skill discovery `description` frontmatter, agent-generated at authoring time when blank, replacing the scraped-first-line preview). Web-UI feature (2026-07-22): conversation persistence + reopen + a recents sidebar — see the decision log entry below ("conversation persistence + recents sidebar") for full detail. No database added; the flat-JSON conversation store already persisted everything needed, this only surfaces it read-only.
 **Working:** —
 **Broken / in progress:** —
-**Next step:** failure recovery (§8.1), capped fix-and-verify (§9.3), one codified workflow (§5.4), and the GitHub read-tool file-content gap (D16, 2026-07-20 item, above).
+**Next step:** failure recovery (§8.1), capped fix-and-verify (§9.3), one codified workflow (§5.4 — also closes journey #4), the GitHub read-tool file-content gap (D16, now low priority — GitHub is test-only), and D13-bloat (fast-path user-skill prompt cost, folded in from CLAUDE.md §7, still deferred pending measurement). Then Phase-5 close-out (folded in from the Phase 6 re-scope): an ARCHITECTURE.md final pass + 30-minute comprehension check, and optionally (nice-to-have, not a blocker) a deep-free research-report e2e + one literal integration-per-path test. Full reasoning: decision log below, "Phase 6 RE-SCOPED" (2026-07-22).
 
 ---
 
-## Phase 6 — Journeys & polish
+## Phase 6 — Multi-provider LLM support
 
-**Goal:** all four E2E journeys pass; coverage ≥ 85%; ARCHITECTURE.md final;
-30-minute comprehension verified.
+**Goal:** a UI selector switches the model provider between Claude, Gemini,
+and OpenAI-compatible (incl. GitHub Models) behind WS1's existing `LLMClient`
+seam, with no rewiring of strategies/router/loops.
 
 **Status:** NOT_STARTED
 
-**PRD build-order steps:** 28 (integration tests), 29 (e2e journeys), 30 (architecture doc)
+**RE-SCOPE (2026-07-22):** this phase was originally "Journeys & polish" (PRD
+build-order steps 28 integration tests, 29 e2e journeys, 30 architecture doc).
+An audit found that scope essentially already satisfied by what Phases 3–5
+built and tested — see the decision log entry "Phase 6 RE-SCOPED" below for
+the full reasoning. Phase 6 is now re-scoped ENTIRELY to the multi-provider
+LLM work below (previously parked here as an "additional scope item"; now
+promoted to the phase's actual content). The old journeys/polish acceptance
+criteria fold into Phase 5's close-out instead — see Phase 5's "What needs to
+happen" section above.
+
+**PRD build-order steps:** none of the PRD's numbered steps cover this
+directly — it is a scope addition beyond PRD steps 1-30, agreed 2026-07-06/
+2026-07-22 (see decision log). Steps 28-30 (integration tests, e2e journeys,
+architecture doc) are considered satisfied per the re-scope audit and are not
+carried forward here.
 
 **PHASE-START READ (first session of this phase):**
 ```
-PRD §17.1           the four journeys — exactly what must pass
-PRD §17             build order — confirm nothing was missed
-TRACE_SCHEMA.md     skim §6 invariants — e2e tests assert against these
-ARCHITECTURE.md     full — you are about to finalise this; read it critically.
-                    does it match the built system? can someone unfamiliar
-                    understand it in 30 minutes? fix what's wrong.
+ARCHITECTURE.md          full — orients you on the built system this phase
+                         extends
+chatbot/models/client.py the narrow waist this phase adapts: LLMClient
+                         Protocol (complete / complete_with_tools ->
+                         LLMResult / LLMToolResult)
+config/models.yaml,
+config/pricing.yaml      the current single-provider shape you are adding a
+                         provider dimension to
+PHASE_PLAN.md            decision log, 2026-07-22 entries ("Phase 6 scope
+                         item ADDED" + "Phase 6 RE-SCOPED") — full design
+                         shape and re-scope reasoning
 ```
 
-**The four journeys (PRD §17.1):**
-```
-1. FAST       "Why am I getting this error?"
-              inline error, pure reasoning, no tools, complete trace
-2. REACT      "What's the status of ticket FOO-123?"
-              tool loop: fetch ticket → follow links → answer
-3. DEEP free  "Research how our services handle retries, write a comparison"
-              free-planned: plan → confirm → specialists → synthesis
-4. DEEP cod.  "Summarise open FOO tickets, draft a Confluence update"
-              codified workflow, plan_origin: codified
-(optional 5)  test-repo: "read repo, run tests, report" — sandbox demo
-```
+**Scope: multi-provider LLM support**
 
-**What needs to happen:**
-```
-- tests/integration/: one test per routing path (fast, react, deep)
-- tests/e2e/: one test per journey — runs the full pipeline, asserts
-  the trace is complete and correct, asserts actions_taken == []
-- coverage pass: run coverage, identify gaps, fill to ≥ 85%
-- ARCHITECTURE.md: final pass — does it reflect the built system?
-  can someone unfamiliar understand it in 30 minutes?
-- commit: "Phase 6 complete — WS1 POC done"
-```
-
-**Additional scope item (added 2026-07-22): multi-provider LLM support**
-
-Human decision: substantial enough to be its own phase-worth of work — parked
-here rather than folded into an existing Phase 5 item. Scope: a UI selector to
-switch the model provider between Claude, Gemini, and OpenAI-compatible
-(incl. GitHub Models — see caveat below). Design shape from the discussion
-that raised this, recorded here so a future planner doesn't have to re-derive
-it:
+Design shape from the discussion that raised this, recorded here so a future
+planner doesn't have to re-derive it:
 
 ```
 why tractable    LLMClient Protocol (complete / complete_with_tools ->
@@ -776,7 +812,8 @@ adjacency to note   a thin universal transient-retry layer at the
 **Done:** —
 **Working:** —
 **Broken / in progress:** —
-**Next step:** blocked on Phase 5
+**Next step:** blocked on Phase 5 close (human confirms Phase 5 before this
+phase starts)
 
 ---
 
@@ -857,6 +894,7 @@ adjacency to note   a thin universal transient-retry layer at the
 | 2026-07-21 (Phase 5) | config-driven MCP registration — minimal (second, final sub-step of the 2026-07-06 MCP-client-genericization scope addition): live MCP tool registration is now config-driven at the SERVER level. New `config/mcp.yaml` holds one entry per stdio MCP server — CONNECTION spec only (command, args including the digest-pinned `github-mcp-server` image, `required_env`) — no tool schemas. New `chatbot/tools/mcp_config.py`'s `McpConfig` loads it, mirroring the `models.yaml` resolver pattern: `from_file(path)`, `server_names()`, `build_server_params(name) -> mcp.StdioServerParameters` (`env=dict(os.environ)`), `require_env(name)` (fail-fast, names only the missing variable, never a value). `chatbot/tools/github_mcp.py`'s `build_github_mcp_client` now sources its spec from `McpConfig` instead of the deleted `_IMAGE`/`_DOCKER_ARGS` constants; `require_env("github")` replaces the old inline PAT check. `chatbot/core/live_tools.py` rewritten: a per-server `github_toolset(client) -> (read_tools, action_tools)` plus a `_SERVER_TOOLSETS` registry (server name → toolset builder); `build_live_tools(config=None)` iterates `server_names()`, builds a lazy client per configured server, and aggregates — raising `ValueError` (before any spawn) if a configured server has no registered toolset, so a config/code mismatch fails loudly. The old `build_live_read_tools`/`build_live_action_tools` functions are REMOVED. `chatbot/core/pipeline.py`'s `live_external_tools` block is now server-agnostic (`read_tools, action_tools = build_live_tools()`), no GitHub-specific import. The GitHub tool WRAPPER classes (`github_read_tool.py`, `github_write_tool.py`) are UNCHANGED — deliberately: only the connection is genericized, not the wrappers. DECISION: genericize only the connection spec + registration; keep tool wrappers hand-written; a universal wrapper, a `list_tools()`-driven discovery mechanism, and a config DSL for access-mode/guard declarations are explicitly OUT of scope — deferred until a real second MCP server exists, since that abstraction can't be designed well from a single example (YAGNI). KEY PROPERTIES (unchanged, confirmed by reviews): the offline default (`live_external_tools=False`) still registers no MCP tools and spawns nothing (`actions_taken == []` holds); the three GitHub writes are still `AccessMode.WRITE` `ActionTool`s behind the plan-approval write gate (Decision K); trace ownership intact (wrappers execute in-process, build their own records). Adding a new MCP server going forward is: a `config/mcp.yaml` entry + one line in `_SERVER_TOOLSETS` + that server's hand-written wrapper classes — no `pipeline.py` edit. FORWARD NOTE (security review): `build_server_params` forwards the FULL process env (`env=dict(os.environ)`) to EVERY configured server — matches the prior single-server behavior (not a regression) but means a future second server would also receive the GitHub PAT; per-server env scoping is worth reconsidering once server #2 lands. Reviews: security-reviewer CLEAN (PAT still off-argv/name-only, digest pin preserved byte-for-byte in the YAML, `require_env` leaks no value, config file holds no secret); ws1-invariants CLEAN (offline `actions_taken==[]`, write gating, trace ownership, fail-fast all preserved); python-reviewer flagged one Warning (a present-but-null config field, e.g. bare `args:`, raised a raw `TypeError` instead of degrading cleanly) — fixed, with added coverage for missing-command / non-mapping-document / non-list-field cases. Tests: `test_live_tools.py` now 7 tests (was 4 in the "flagship groundwork" pass) — `github_toolset` read/action, `build_live_tools` assembles-configured-servers / fails-fast-on-unregistered-server / requires-env, plus the two unchanged sandbox execution-tool tests; two new files, `test_mcp_config.py` (10 tests) and `test_github_mcp.py` (2 tests). Offline suite: 523 offline; ruff + mypy --strict clean. Live-validated read-only against the real `github-mcp-server` (`build_live_tools` assembled the tools and read a public file through the real server); the pytest-marked live integration test was not separately re-run this session. This closes the MCP-client-genericization scope item in full — both sub-steps (MCP-SDK swap, then this) are now done. | Replaces per-integration hardcoded wiring in `pipeline.py` with a config entry + a registry line, without over-building an abstraction from a single example server (YAGNI) — the 2026-07-06 scope addition's stated goal. CLAUDE.md §1/§6/§7 (D13 grouping note). |
 | 2026-07-22 (Phase 5) | Conversation persistence + reopen + recents sidebar (web UI): NO DATABASE ADDED. `chatbot/core/conversation_store.py`'s flat-JSON store already persisted the full `{role, content}` history, state, and `pending_plan_id` per conversation — this feature only surfaces what already existed, read-only. New `ConversationStore.list_ids_by_recency()` is a directory scan over `data/conversations/*.json` sorted by file mtime descending (a conversation's file is rewritten every turn, so mtime tracks last activity). New `chatbot/web/conversations.py`: `ConversationService` + `GET /api/conversations` (recents: id, first-user-message preview capped at 80 chars, message_count, newest-first) and `GET /api/conversations/{id}` (full message history + state + `pending_plan_id`, and — for a conversation paused `AWAITING_INPUT` — the resolved plan card + `awaiting_approval`, so Decision D15's approve/refine/cancel dialogue is reachable after a reopen, not just live). A PURE CONSUMER: never writes conversation or plan state (single-writer rule, PRD §6/§7, preserved). Wired via `web/app.py`'s new optional `conversation_service` param and `web/server.py`, which now constructs ONE shared `ConversationStore` and ONE shared `PlanStore` used by BOTH `ChatService` (the writer) and the new `ConversationService` (the reader) — this sharing is why a reopened paused conversation resolves the SAME plan a live turn would; two separate stores pointed at the same directory would also work but the shared-instance wiring makes the single-writer intent explicit at the call site. `chat.py`'s private `_plan_view` helper is renamed to public `plan_view` and reused by both modules rather than duplicated. ROBUSTNESS HARDENING (from python-reviewer, see residuals entry below): `ConversationStore._deserialise` now raises a single `ValueError` on any malformed record (missing/wrong-shape keys) instead of letting a raw `KeyError`/`TypeError` escape, so both `ConversationService` and the pre-existing `ChatService` reload path can catch "unreadable conversation" uniformly; `save()` is now atomic (write to a `.tmp` file, then `Path.replace()`) so a crash mid-write can never leave a torn file for a later reader to choke on. `list_conversations` skips a corrupt file (logged, not raised) rather than 500ing the whole recents list; `get_conversation` degrades a corrupt file to 404. Frontend: `App.tsx` rewritten to a Claude-Desktop-style left rail — nav (Chat/Jira/Skills) + a "+ New chat" button + a "Recents" conversation list — with conversation identity LIFTED to `App` (`activeId` state) instead of living inside `ChatTab`; a brand-new unsent conversation gets a client-generated id (`` `chat-${Date.now()}` ``). `ChatTab` is now driven by a `conversationId` prop: an effect (guarded by an `active` cleanup flag against a stale response after a fast tab-switch) loads that conversation's history via `GET /api/conversations/{id}` on open, restores the plan card when the loaded conversation is `awaiting_approval`, and a new `onTurnComplete` callback lets `App` refresh the recents list after every turn (so a brand-new conversation's first turn makes it appear in the sidebar, and an existing one's preview/position updates). KEY PROPERTY: the PRD §14 flat-JSON store remains the source of truth; a database stays a FUTURE option, worth adding only if/when cross-conversation search, multi-user access, or scale ever require it — not needed for this feature. ACCEPTED POC RESIDUALS: the recents list reads every conversation file on each call (no pagination, no index — fine for a single local user; would need paging before any multi-user/shared deployment); the client-generated new-conversation id has a theoretical millisecond-collision window (single-user, negligible). Reviews: ws1-invariants + security-reviewer CLEAN (single-writer preserved via the shared-store wiring; conversation-id path traversal double-guarded by the pre-existing `validate_identifier`; no trace/pipeline changes; the no-pagination residual is the one LOW note, accepted). python-reviewer initially Block on three findings, all fixed: a CRITICAL (`list_conversations` 500ing on a wrong-shape conversation file — fixed by the `_deserialise` `ValueError` + atomic-save hardening above) and two HIGH (`get_conversation` had no corruption handling — now 404; reopening a paused conversation dropped the plan card entirely — now resolved via the shared `PlanStore`), each with a regression test. Tests: new `tests/unit/web/test_conversations.py` (9 tests) covers the recents list (empty, recency order + preview + count, no-user-message preview fallback, malformed-file-skipped) and the single-conversation get (full history, plan resolution on a paused conversation, corrupt-file → 404, unknown-id → 404, invalid-id → 422); `tests/unit/core/test_conversation_store.py` unchanged at 5 tests (the new `list_ids_by_recency`/atomic-save/malformed-record behaviour is exercised indirectly through `test_conversations.py` rather than added there directly — a gap worth a direct unit test later, not blocking). Frontend: `ChatTab.test.tsx` gains 2 tests (10 total) — loads an existing conversation's history on open, and restores the plan card + Approve button when reopening a paused conversation; frontend suite now 20 Vitest total (4 files: `ChatTab.test.tsx` 10, `SkillsTab.test.tsx` 4, `TypewriterText.test.tsx` 2, `BoardTab.test.tsx` 4). Verified via `.venv/bin/python -m pytest --collect-only -q` per directory (not grep, per the standing counting lesson): 553 unit + 5 integration + 4 e2e (562 total); 556 offline (excluding the 6 live/infra-gated cases — 4 `test_sandbox_integration.py` Docker cases, 1 `test_github_mcp_integration.py` live-MCP case, 1 `test_flagship_journey.py` live-stack case — the standard "offline" figure this doc reports regardless of what happens to be available in the verifying environment); ruff + mypy --strict clean; frontend build + tsc clean. | Surfacing already-persisted conversations (recents + reopen) is a pure UI/read-path feature — no new durable state, so no database is justified yet (YAGNI); the single-writer and D15 approval-gate guarantees are preserved by construction (the new service only ever reads). CLAUDE.md §1. |
 | 2026-07-22 | Phase 6 scope item ADDED: multi-provider LLM support — a UI selector to switch the model provider between Claude, Gemini, and OpenAI-compatible (incl. GitHub Models). Human decided this is substantial enough to be its own phase-worth of work; parked in Phase 6 rather than folded into Phase 5. Full design shape recorded in the Phase 6 section above: four work buckets (per-provider `complete_with_tools` adapters — the bulk + the risk; `models.yaml`/`pricing.yaml` gain a provider dimension; selector plumbing via a client factory/registry, since the LLM client is currently constructed in two places — `pipeline.py::build_pipeline` and `web/server.py`; parity testing of the react/deep tool loops per provider); the GitHub Copilot caveat (Copilot proper is IDE-gated, not a general inference endpoint — the real target is GitHub Models); and the IDLE-only switching-UX rule (transcript resend already makes providers stateless-safe across a switch — the gate exists only to avoid splitting one multi-step operation across two providers, not to preserve context). | `LLMClient` is already a narrow waist that strategies/router/loops depend on exclusively, so a new provider is an adapter, not a rewire — but the per-provider tool-loop translation work (differing message shapes, stop reasons, JSON-schema dialects) is real and risk-bearing enough, on top of config/selector/parity work, to warrant its own phase rather than a Phase-5 add-on. CLAUDE.md §7 D17. |
+| 2026-07-22 | Phase 6 RE-SCOPED (human decision, backed by audit): renamed "Journeys & polish" → "Multi-provider LLM support". The multi-provider work above — until now an "additional scope item" parked inside the old Phase 6 — is promoted to be the phase's entire content; the old journeys/polish acceptance criteria fold into Phase 5's close instead. AUDIT FINDINGS: (a) PRD §17.1's four journeys — FAST (`tests/e2e/test_spine.py`) and REACT (`test_react_journey.py`) are codified e2e; the DEEP tier is proven end-to-end by the flagship e2e (`test_flagship_journey.py` — plan → approve → specialists → real PR, live-validated twice); the DEEP-CODIFIED journey (#4, `plan_origin: codified`) is the only one not built, AND it is blocked on §5.4 (the codified workflow), which is already a Phase 5 item — so it belongs in Phase 5, not a separate phase; (b) coverage is already ~95% against Phase 6's original ≥85% target; (c) the literal "integration test per routing path" (`tests/integration/` per fast/react/deep) was not built as specced, but each path is covered by the e2e journeys plus heavy units — the intent is met; (d) ARCHITECTURE.md final pass + the 30-minute comprehension check are close-out polish (continuous doc work), not phase-worthy content on their own; (e) judgment call, human-accepted: the flagship deep e2e is treated as sufficient evidence for the deep-FREE journey (#3) too — a separate research-and-report e2e is an optional Phase-5-tail item, not a blocker. CHANGES: Phase 6 renamed everywhere it's referenced (status-overview table, phase section header, CLAUDE.md §2); Phase 5's "What needs to happen" / "Next step" gained the folded-in close-out items (journey #4 rides with §5.4; coverage note; ARCHITECTURE final pass + 30-min check; optional research-report e2e + integration-per-path test); D16 (GitHub read-tool file-content gap) and D13-bloat (fast-path always-on user-skill prompt bloat) move from CLAUDE.md §7's passive "come back to later" list into Phase 5's active scope (human: small deferred items can be done in Phase 5) — D16 additionally flagged low-priority since GitHub is test-only in this POC. | Keeping the old Phase 6 as a separate phase would be busywork over already-satisfied scope; the one real gap (journey #4) has a real dependency (§5.4) already inside Phase 5, so tacking a whole phase onto it is the wrong grain — folding it into Phase 5's close is the natural seam. Multi-provider LLM support is substantial, independent, genuinely net-new work, so it earns the phase slot instead. CLAUDE.md §1/§2/§7. |
 
 ---
 
