@@ -37,12 +37,29 @@ class ConversationStore:
             return existing
         return Conversation(conversation_id=conversation_id)
 
+    def list_ids_by_recency(self) -> list[str]:
+        """Persisted conversation ids, most-recently-modified first.
+
+        Read-only directory scan for the UI's recents list; a missing store dir
+        is simply empty. Ordering is by file mtime (a conversation's file is
+        rewritten every turn, so mtime tracks last activity)."""
+        if not self._dir.exists():
+            return []
+        files = [p for p in self._dir.glob("*.json") if p.is_file()]
+        files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+        return [p.stem for p in files]
+
     def save(self, conversation: Conversation) -> None:
         self._dir.mkdir(parents=True, exist_ok=True)
-        self._path(conversation.conversation_id).write_text(
+        path = self._path(conversation.conversation_id)
+        # Write to a temp file then atomically rename, so a crash mid-write can
+        # never leave a torn (half-written) file that a later read would choke on.
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(
             json.dumps(self._serialise(conversation), indent=2, ensure_ascii=False),
             encoding="utf-8",
         )
+        tmp.replace(path)
 
     @staticmethod
     def _serialise(conversation: Conversation) -> dict[str, Any]:
@@ -58,13 +75,19 @@ class ConversationStore:
 
     @staticmethod
     def _deserialise(data: dict[str, Any]) -> Conversation:
-        return Conversation(
-            conversation_id=data["conversation_id"],
-            state=ConversationState(data["state"]),
-            history=tuple(
-                Message(role=m["role"], content=m["content"])
-                for m in data["history"]
-            ),
-            pending_plan_id=data.get("pending_plan_id"),
-            active_strategy=data.get("active_strategy"),
-        )
+        # A valid-JSON-but-wrong-shape file (partial write, hand-edit, schema
+        # drift) must fail as a single ValueError, not a raw KeyError/TypeError,
+        # so readers can catch "unreadable conversation" uniformly.
+        try:
+            return Conversation(
+                conversation_id=data["conversation_id"],
+                state=ConversationState(data["state"]),
+                history=tuple(
+                    Message(role=m["role"], content=m["content"])
+                    for m in data["history"]
+                ),
+                pending_plan_id=data.get("pending_plan_id"),
+                active_strategy=data.get("active_strategy"),
+            )
+        except (KeyError, TypeError) as exc:
+            raise ValueError(f"malformed conversation record: {exc}") from exc

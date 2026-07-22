@@ -24,6 +24,7 @@ from chatbot.tools.jira_real import build_jira_source
 from chatbot.tracing.schema import Principal
 from chatbot.web.app import create_app
 from chatbot.web.chat import ChatService
+from chatbot.web.conversations import ConversationService
 from chatbot.web.skills import SkillService
 from config.settings import ROOT_DIR, settings
 
@@ -64,11 +65,19 @@ def build_web_app() -> FastAPI:
         live_external_tools=settings.live_external_tools,
         jira_source=jira_source,
     )
+    # One conversation store + one plan store, shared by the chat turn (writer)
+    # and the read-only recents/history projection (so a reopened paused
+    # conversation resolves the same plan the live turn would).
+    conversation_store = ConversationStore(settings.conversations_dir)
+    plan_store = PlanStore(settings.plans_dir)
     chat_service = ChatService(
         pipeline=pipeline,
-        conversation_store=ConversationStore(settings.conversations_dir),
-        plan_store=PlanStore(settings.plans_dir),
+        conversation_store=conversation_store,
+        plan_store=plan_store,
         principal=_DEMO_PRINCIPAL,
+    )
+    conversation_service = ConversationService(
+        store=conversation_store, plan_store=plan_store
     )
     # Skill authoring writes into the SAME local user-skill store the pipeline
     # reads, for the SAME demo user — so a skill added in the UI shapes the
@@ -91,6 +100,7 @@ def build_web_app() -> FastAPI:
         chat_service=chat_service,
         jira_source=jira_source,
         skill_service=skill_service,
+        conversation_service=conversation_service,
     )
 
 

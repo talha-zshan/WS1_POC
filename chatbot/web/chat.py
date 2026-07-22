@@ -135,7 +135,7 @@ class ChatResponse(BaseModel):
     awaiting_approval: bool
 
 
-def _plan_view(plan: StoredPlan) -> PlanView:
+def plan_view(plan: StoredPlan) -> PlanView:
     return PlanView(
         plan_id=plan.plan_id,
         summary=plan.summary,
@@ -222,7 +222,7 @@ class ChatService:
             conversation_id=conversation_id,
             state=state.value,
             pending_plan_id=pending_plan_id,
-            plan=_plan_view(plan) if plan else None,
+            plan=plan_view(plan) if plan else None,
             awaiting_approval=awaiting,
         )
 

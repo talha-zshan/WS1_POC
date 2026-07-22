@@ -223,6 +223,38 @@
 > `test_trace.py`'s block-4a additions, `test_sandbox.py` (block 4c), and
 > `test_flagship_journey.py` (flagship gating e2e) — none were touched by
 > this diff-scoped pass.
+>
+> **Coverage note (2026-07-22, Phase 5 — conversation persistence + recents
+> sidebar):** the verified current suite total is 553 unit + 5 integration +
+> 4 e2e (562 total; 557 when unit+e2e are combined; 556 offline, excluding
+> the 6 live/infra-gated cases — 4 in `test_sandbox_integration.py`
+> (`requires_docker`), 1 in `test_github_mcp_integration.py`
+> (`requires_github_mcp`), 1 `test_flagship_journey.py` (`requires_live_
+> stack`) — the figure this document reports regardless of what the
+> verifying environment happens to have available), confirmed via
+> `.venv/bin/python -m pytest --collect-only -q` per directory (not a raw
+> grep count). One new file is fully catalogued below:
+> `tests/unit/web/test_conversations.py` (new, 9 tests — the
+> `ConversationService` behind `GET /api/conversations[/{id}]`).
+> `tests/unit/core/test_conversation_store.py` is UNCHANGED at 5 tests — the
+> new `list_ids_by_recency`, atomic `save()`, and malformed-record-raises-
+> `ValueError` behaviour this feature added to `ConversationStore` is only
+> exercised indirectly, through `test_conversations.py`'s web-layer tests;
+> no direct unit test was added to `test_conversation_store.py` itself. Worth
+> a direct backfill later (not blocking — the behaviour IS covered, just not
+> at the layer a reader would expect it). Frontend `ChatTab.test.tsx` gained
+> 2 tests (10 total; 20 Vitest total across the frontend suite) but, as with
+> prior Phase 5 web-UI passes, frontend tests are not catalogued in this
+> Python-focused registry. While touching the summary table this pass, two
+> pre-existing staleness bugs (unrelated to this feature) were also fixed:
+> the "Web -- Chat" row said 15 tests (the 2026-07-21 attachment tests were
+> added to the file's own section but never reflected in the summary table)
+> — corrected to 18; and "Web -- Skills" (`test_skills.py`, 13 tests) had no
+> summary-table row at all despite a full section existing since 2026-07-21
+> — added. The three-file known gap from prior passes is UNCHANGED —
+> `test_trace.py`'s block-4a additions, `test_sandbox.py` (block 4c), and
+> `test_flagship_journey.py` (flagship gating e2e) — none were touched by
+> this diff-scoped pass.
 
 ---
 
@@ -1046,6 +1078,31 @@ dialogue; Phase 5 added 3 tests for text attachments)
 
 ---
 
+## tests/unit/web/test_conversations.py
+
+9 tests. Module under test: `chatbot.web.conversations` (Phase 5 — new file,
+conversation persistence + reopen)
+
+`ConversationService` behind `GET /api/conversations` and
+`GET /api/conversations/{id}`, exercised through a `TestClient` over
+`create_app(conversation_service=...)`. Fully offline — a `ConversationStore` +
+`PlanStore` seeded directly over `tmp_path`; a pure read projection, never
+writes.
+
+| Test name | What it checks | Type | Notes |
+|-----------|---------------|------|-------|
+| `test_empty_store_lists_nothing` | `GET /api/conversations` on an empty store returns `{"conversations": []}`. | unit | |
+| `test_list_orders_by_recency_with_preview_and_count` | Two saved conversations are returned newest-first (by file mtime), each with the first user message as `preview` and the correct `message_count`. | unit | |
+| `test_preview_falls_back_when_no_user_message` | A conversation with only an assistant turn (no user message) shows `preview` as `"New conversation"` rather than empty. | unit | |
+| `test_list_skips_a_malformed_file_instead_of_500` | A valid-JSON-but-wrong-shape conversation file alongside a good one is skipped (logged), not a 500 — the good conversation still lists. | unit | regression |
+| `test_get_returns_the_full_history` | `GET /api/conversations/{id}` on an idle conversation returns the full `{role, content}` history, `state`, `plan: null`, `awaiting_approval: false`. | unit | |
+| `test_get_resolves_the_plan_for_a_paused_conversation` | A conversation `AWAITING_INPUT` with a `pending_plan_id` resolves the matching `StoredPlan` into a plan card (`awaiting_approval: true`), the same shape `POST /api/chat` returns live (Decision D15). | unit | D15 |
+| `test_get_corrupt_conversation_degrades_to_404` | A malformed conversation file degrades to 404 rather than a raw 500. | unit | regression |
+| `test_get_unknown_conversation_is_404` | An id with no persisted file returns 404 (a brand-new, unsent conversation). | unit | |
+| `test_get_invalid_id_is_422` | An id that fails `validate_identifier` (e.g. contains a dot) is rejected 422 at the boundary before reaching the store. | unit | Security |
+
+---
+
 ## tests/unit/web/test_server.py
 
 2 tests. Module under test: `chatbot.web.server` (showcase preparation — new
@@ -1350,7 +1407,7 @@ journey against an approved target repo, D12). PASSED live at build time.
 |------|-------|-------|----------------------|
 | Core -- Conversation | test_conversation.py | 5 | Immutability of Conversation record |
 | Core -- ConversationAgent | test_conversation_agent.py | 7 | Single writer of state (PRD 6) |
-| Core -- ConversationStore | test_conversation_store.py | 5 | Persistence round-trip, path traversal defence |
+| Core -- ConversationStore | test_conversation_store.py | 5 | Persistence round-trip, path traversal defence (recency-listing/atomic-save/malformed-record hardening added Phase 5, exercised indirectly via test_conversations.py — see coverage note) |
 | Core -- Dispatcher | test_dispatcher.py | 2 | Strategy resolution by name |
 | Core -- Live tools | test_live_tools.py | 7 | Config-driven registration at the server level (Phase 5): build_live_tools assembles read/action tools per config/mcp.yaml server against the _SERVER_TOOLSETS registry, fails fast on an unregistered server, requires env per server; github_toolset's own read/action shape; offline-safe DockerSandbox construction (count 4→7 at the config-driven-MCP-registration pass) |
 | Core -- Pipeline | test_pipeline.py | 19 | Trace on every request, trace on failure, next_state (D1), route validation, classifier cost accumulation (D6), clarification + real deep-agent plan/execute dispatch (block 4e), explicit-ApprovalIntent approval + the no-intent footgun guard (D15) |
@@ -1394,10 +1451,12 @@ journey against an approved target repo, D12). PASSED live at build time.
 | E2E -- Spine | test_spine.py | 2 | Full pipeline acceptance, WS1 boundary invariant, Phase 2 llm_call + cost + skills; Phase 3 two-model cost breakdown |
 | E2E -- React Journey | test_react_journey.py | 1 | Full react acceptance: classifier routes, loop runs tool, trace complete, D10 user_skills empty, D6 two-model cost, actions_taken == [] |
 | Web -- Jira board | test_jira_board.py | 7 | Read-only `GET /api/jira/board`: status-column grouping, fixed column order, issue payload shape, empty columns present, no pipeline/LLM/trace involvement, a JiraError from a real source becomes a 502, default-source fallback |
-| Web -- Chat | test_chat.py | 15 | `POST /api/chat` over the pipeline: fast turn (idle, no plan), deep turn (awaiting_input + plan card), plan-step field shape, explicit-intent approve resuming to idle, the free-text-during-a-pause footgun guard, suggest_changes returns a revised plan card, cancel to idle, plan-card version field, garbage-intent 422 (Decision D15), conversation-id boundary validation (traversal + length cap → 422), corrupt-plan-reload degrades instead of 500; `POST /api/chat/stream` SSE: fast-turn progress-then-result, deep-turn progress-then-result, unsafe-id rejection (D14-c) |
+| Web -- Chat | test_chat.py | 18 | `POST /api/chat` over the pipeline: fast turn (idle, no plan), deep turn (awaiting_input + plan card), plan-step field shape, explicit-intent approve resuming to idle, the free-text-during-a-pause footgun guard, suggest_changes returns a revised plan card, cancel to idle, plan-card version field, garbage-intent 422 (Decision D15), conversation-id boundary validation (traversal + length cap → 422), corrupt-plan-reload degrades instead of 500, text-attachment metadata/enrichment/count-cap (Phase 5); `POST /api/chat/stream` SSE: fast-turn progress-then-result, deep-turn progress-then-result, unsafe-id rejection (D14-c) |
+| Web -- Conversations | test_conversations.py | 9 | Read-only `GET /api/conversations[/{id}]` projection (Phase 5, no DB): recency-ordered recents list with preview/count, malformed-file skipped not 500, full history + paused-plan-card resolution (D15), corrupt-file → 404, unknown-id → 404, invalid-id → 422 |
 | Web -- Server | test_server.py | 2 | Production uvicorn entrypoint (`build_web_app`): `live_external_tools` passes through to `build_pipeline`; the PAT loader runs only on the live-tools path, never on the offline default (showcase preparation) |
+| Web -- Skills | test_skills.py | 13 | `SkillService`/router behind `GET/POST/DELETE /api/skills` + `POST /api/skills/import` (Phase 5): add/list/remove round-trip, agent-generated description on omission (D13), unsafe-name 422, atomic multi-file import (in-batch and against-store name collisions both 409 before any write), >5-file 422, malformed-file 422, emoji/non-BMP description round-trip, import atomicity when description generation fails partway |
 | Integration -- GitHub MCP | test_github_mcp_integration.py | 1 | Live, read-only smoke test against the real github-mcp-server (Decision K.1); skipped unless Docker + PAT present |
-| **Total catalogued below** | **49 files** | **460+ rows** | See the coverage note at the top of this document — the verified actual suite total (via `pytest --collect-only`) is 523 offline (unit + e2e, excluding the single live-gated `test_flagship_journey.py` case; plus 5 integration); the remaining gap is `test_trace.py`'s block-4a additions (58 actual tests, only 40 catalogued), `tests/unit/tools/test_sandbox.py` (block 4c — no section in this file at all yet), and `tests/e2e/test_flagship_journey.py` (flagship gating e2e — no section yet), not yet backfilled into this registry. |
+| **Total catalogued below** | **52 files** | **480+ rows** | See the coverage note at the top of this document — the verified actual suite total (via `pytest --collect-only`) is 556 offline (unit + e2e, excluding the 6 live/infra-gated cases; plus 5 integration), 562 total; the remaining gap is `test_trace.py`'s block-4a additions (58 actual tests, only 40 catalogued), `tests/unit/tools/test_sandbox.py` (block 4c — no section in this file at all yet), and `tests/e2e/test_flagship_journey.py` (flagship gating e2e — no section yet), not yet backfilled into this registry. |
 
 ---
 

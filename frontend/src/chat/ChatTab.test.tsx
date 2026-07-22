@@ -66,12 +66,18 @@ function progress(kind: string, extra: object = {}): object {
   return { type: "progress", kind, ...extra };
 }
 
-// Queue one streamed response per fetch call.
+// Queue one streamed response per chat POST. The mount's conversation-history
+// GET is answered with a 404 so the conversation starts empty (new conversation).
 function mockStreams(...framesPerCall: object[][]): void {
   const queue = [...framesPerCall];
   vi.stubGlobal(
     "fetch",
-    vi.fn(async () => sseResponse(queue.shift()!)),
+    vi.fn(async (url: string) => {
+      if (String(url).includes("/api/conversations/")) {
+        return new Response("null", { status: 404 });
+      }
+      return sseResponse(queue.shift()!);
+    }),
   );
 }
 
@@ -86,7 +92,7 @@ function fetchBody(index = -1): { message: string; intent?: string } {
 test("streams a fast turn and shows the assistant reply", async () => {
   mockStreams([progress("thinking"), result(fastReply("because it was empty"))]);
   const user = userEvent.setup();
-  render(<ChatTab />);
+  render(<ChatTab conversationId="c-1" />);
 
   await user.type(screen.getByLabelText("Message"), "why the error?");
   await user.click(screen.getByRole("button", { name: "Send" }));
@@ -98,7 +104,7 @@ test("streams a fast turn and shows the assistant reply", async () => {
 test("renders progress milestones then a plan card on a deep pause", async () => {
   mockStreams([progress("plan_proposed"), result(deepPause())]);
   const user = userEvent.setup();
-  render(<ChatTab />);
+  render(<ChatTab conversationId="c-1" />);
 
   await user.type(screen.getByLabelText("Message"), "plan a migration");
   await user.click(screen.getByRole("button", { name: "Send" }));
@@ -121,7 +127,7 @@ test("approving sends the approve intent and clears the plan card", async () => 
     [result(fastReply("Done — migration complete."))],
   );
   const user = userEvent.setup();
-  render(<ChatTab />);
+  render(<ChatTab conversationId="c-1" />);
 
   await user.type(screen.getByLabelText("Message"), "plan a migration");
   await user.click(screen.getByRole("button", { name: "Send" }));
@@ -146,7 +152,7 @@ test("free text during a pause refines the plan — it never approves", async ()
     [progress("plan_revised"), result(deepPause())],
   );
   const user = userEvent.setup();
-  render(<ChatTab />);
+  render(<ChatTab conversationId="c-1" />);
 
   await user.type(screen.getByLabelText("Message"), "plan a migration");
   await user.click(screen.getByRole("button", { name: "Send" }));
@@ -167,7 +173,7 @@ test("Ask a question sends the ask intent and keeps the plan", async () => {
     [result(deepPause())],
   );
   const user = userEvent.setup();
-  render(<ChatTab />);
+  render(<ChatTab conversationId="c-1" />);
 
   await user.type(screen.getByLabelText("Message"), "plan a migration");
   await user.click(screen.getByRole("button", { name: "Send" }));
@@ -186,7 +192,7 @@ test("cancel discards the plan and returns to idle", async () => {
     [result(fastReply("Okay, I've discarded that plan."))],
   );
   const user = userEvent.setup();
-  render(<ChatTab />);
+  render(<ChatTab conversationId="c-1" />);
 
   await user.type(screen.getByLabelText("Message"), "plan a migration");
   await user.click(screen.getByRole("button", { name: "Send" }));
@@ -205,16 +211,86 @@ test("cancel discards the plan and returns to idle", async () => {
 
 test("a handoff message prefills the composer", async () => {
   mockStreams([result(fastReply("ok"))]);
-  render(<ChatTab handoff={'Regarding FOO-1 — "a bug" (http://x/FOO-1): '} />);
+  render(<ChatTab conversationId="c-1" handoff={'Regarding FOO-1 — "a bug" (http://x/FOO-1): '} />);
 
   const input = screen.getByLabelText("Message") as HTMLInputElement;
   await waitFor(() => expect(input.value).toContain("FOO-1"));
 });
 
+test("loads an existing conversation's history when opened", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => {
+      if (String(url).includes("/api/conversations/")) {
+        return new Response(
+          JSON.stringify({
+            conversation_id: "c-9",
+            state: "idle",
+            pending_plan_id: null,
+            plan: null,
+            awaiting_approval: false,
+            messages: [
+              { role: "user", content: "earlier question" },
+              { role: "assistant", content: "earlier answer" },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return sseResponse([]);
+    }),
+  );
+  render(<ChatTab conversationId="c-9" />);
+
+  expect(await screen.findByText("earlier question")).toBeInTheDocument();
+  expect(await screen.findByText("earlier answer")).toBeInTheDocument();
+});
+
+test("reopening a paused conversation restores the plan card", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => {
+      if (String(url).includes("/api/conversations/")) {
+        return new Response(
+          JSON.stringify({
+            conversation_id: "c-paused",
+            state: "awaiting_input",
+            pending_plan_id: "plan-1",
+            awaiting_approval: true,
+            plan: {
+              plan_id: "plan-1",
+              summary: "migrate the service",
+              status: "proposed",
+              version: 1,
+              steps: [
+                {
+                  id: 1,
+                  agent: "researcher",
+                  task: "read the repo",
+                  required: true,
+                  depends_on: [],
+                },
+              ],
+            },
+            messages: [{ role: "user", content: "plan it" }],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return sseResponse([]);
+    }),
+  );
+  render(<ChatTab conversationId="c-paused" />);
+
+  expect(await screen.findByText("Proposed plan")).toBeInTheDocument();
+  expect(screen.getByText(/migrate the service/)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /approve/i })).toBeInTheDocument();
+});
+
 test("attaches a text file and includes it in the send request", async () => {
   mockStreams([result(fastReply("The log shows a timeout."))]);
   const user = userEvent.setup();
-  const { container } = render(<ChatTab />);
+  const { container } = render(<ChatTab conversationId="c-1" />);
 
   const fileInput = container.querySelector(
     'input[type="file"]',

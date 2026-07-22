@@ -15,8 +15,11 @@ STATUS:         IN_PROGRESS (Phase 4 — deep agent core — CLOSED 2026-07-20,
                 human-confirmed; Phase 5 started same day: MCP-client
                 genericization is now DONE IN FULL — the MCP-SDK swap, then
                 config-driven MCP tool registration at the server level,
-                2026-07-21 — and a web-UI feature (text attachments +
-                user-skill authoring, D13 resolved) also landed 2026-07-21)
+                2026-07-21 — a web-UI feature (text attachments +
+                user-skill authoring, D13 resolved) also landed 2026-07-21,
+                and a further web-UI feature (conversation persistence +
+                reopen + a recents sidebar, no database added) landed
+                2026-07-22)
 WORKING ON:     nothing in progress right now
 NEXT STEP:      the remaining PRD steps: failure recovery (§8.1), capped
                 fix-and-verify (§9.3), one codified workflow (§5.4); and the
@@ -215,6 +218,53 @@ NOTE:           Phase 4 (deep agent core) CLOSED 2026-07-20, human-confirmed.
                 flagship e2e); ruff + mypy --strict clean; frontend build +
                 18 Vitest (5 new) green. Full detail: PHASE_PLAN.md's Phase
                 5 decision log.
+
+                CONVERSATION PERSISTENCE + RECENTS SIDEBAR (2026-07-22): a
+                further web-UI feature. NO DATABASE ADDED — core/
+                conversation_store.py's flat-JSON store already persisted the
+                full history/state/pending_plan_id per conversation; this
+                only surfaces it read-only. New ConversationStore.
+                list_ids_by_recency() (mtime-desc directory scan) + new
+                web/conversations.py's ConversationService: GET /api/
+                conversations (recents: id, first-user-message preview,
+                message_count) and GET /api/conversations/{id} (full history
+                + state + pending_plan_id, and — for a paused conversation —
+                the resolved plan card + awaiting_approval, so D15's
+                approve/refine/cancel dialogue is reachable after a reopen).
+                web/server.py now shares ONE ConversationStore + ONE
+                PlanStore between ChatService (writer) and
+                ConversationService (reader), which is why a reopened paused
+                conversation resolves the same plan a live turn would.
+                chat.py's private _plan_view is renamed to public plan_view
+                and reused. Hardening (from python-reviewer): _deserialise
+                now raises one ValueError on a malformed record instead of a
+                raw KeyError (list skips it, get degrades to 404); save() is
+                now atomic (temp file + rename). Frontend: App.tsx rewritten
+                to a Claude-Desktop-style left rail (nav + New chat +
+                Recents list), conversation identity lifted to App
+                (activeId); ChatTab now takes a conversationId prop, loads
+                that conversation's history on open (restoring the plan card
+                if paused, guarded against a stale response by an `active`
+                cleanup flag), and calls onTurnComplete to refresh recents
+                after each turn. Reviews: ws1-invariants + security-reviewer
+                CLEAN (single-writer preserved; path traversal double-guarded
+                by validate_identifier; one LOW note — no pagination,
+                accepted); python-reviewer Block then CLEAN after fixing one
+                CRITICAL (list 500ing on a corrupt file) and two HIGH (get
+                had no corruption handling; reopening a paused conversation
+                dropped the plan card). New tests/unit/web/
+                test_conversations.py (9 tests); test_conversation_store.py
+                unchanged (5 tests — the new list/atomic-save/malformed-
+                record behaviour is exercised indirectly through
+                test_conversations.py, not directly — a gap worth a direct
+                unit test later, not blocking); frontend ChatTab.test.tsx +2
+                (10 total, 20 Vitest total). 553 unit + 5 integration + 4
+                e2e (562 total); 556 offline (excluding the 6 live/infra-
+                gated cases: 4 Docker sandbox-integration, 1 live-MCP
+                integration, 1 live-stack flagship e2e); ruff + mypy
+                --strict clean; frontend build + tsc clean. Full detail:
+                PHASE_PLAN.md's Phase 5 decision log
+                ("conversation persistence + recents sidebar").
 PHASE DETAIL:   → read PHASE_PLAN.md § "Phase 5 — Deep agent depth"
 ```
 

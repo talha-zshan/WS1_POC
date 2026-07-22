@@ -218,3 +218,40 @@ async function errorDetail(response: Response): Promise<string> {
     return text;
   }
 }
+
+// --- conversations (recents + reopen) ------------------------------------
+
+export interface ConversationSummary {
+  id: string;
+  preview: string;
+  message_count: number;
+}
+
+export interface ConversationDetail {
+  conversation_id: string;
+  state: string;
+  pending_plan_id: string | null;
+  messages: { role: "user" | "assistant"; content: string }[];
+  // resolved when reopening a paused conversation, so the plan card + D15
+  // actions are reachable on reopen (mirrors ChatResponse).
+  plan: PlanView | null;
+  awaiting_approval: boolean;
+}
+
+export function fetchConversations(): Promise<{
+  conversations: ConversationSummary[];
+}> {
+  return getJson<{ conversations: ConversationSummary[] }>("/conversations");
+}
+
+// null when the id isn't persisted yet (a brand-new, unsent conversation).
+export async function fetchConversation(
+  id: string,
+): Promise<ConversationDetail | null> {
+  const response = await fetch(`${API_BASE}/conversations/${encodeURIComponent(id)}`);
+  if (response.status === 404) return null;
+  if (!response.ok) {
+    throw new Error(`conversation failed: ${response.status}`);
+  }
+  return (await response.json()) as ConversationDetail;
+}
