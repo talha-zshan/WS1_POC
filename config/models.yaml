@@ -12,8 +12,8 @@ strategies:
   react:
     default: claude-sonnet-4-6         # tool loop — mid tier
   deep_agent:
-    default: claude-opus-4-6           # planning + synthesis — top tier
-    # agents:                          # per-agent override slot (populate later)
-    #   researcher: claude-sonnet-4-6
-    #   writer:     claude-sonnet-4-6
-    #   reviewer:   claude-sonnet-4-6
+    default: claude-opus-4-8           # lead: planning + synthesis — top tier
+    agents:                            # per-agent overrides (Decision C)
+      researcher: claude-sonnet-4-6    # tool-capable worker — mid tier
+      writer:     claude-sonnet-4-6
+      reviewer:   claude-sonnet-4-6

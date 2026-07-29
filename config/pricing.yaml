@@ -2,7 +2,7 @@
 # Per-million-token rates (USD). Bump `version` whenever a rate changes; the
 # value is recorded as `cost.pricing_table_version` in every trace so a cost is
 # always reproducible against the table that produced it.
-version: "2026-06-23"
+version: "2026-06-29"
 
 models:
   claude-sonnet-4-6:
@@ -12,5 +12,11 @@ models:
     input_per_mtok: 1.00
     output_per_mtok: 5.00
   claude-opus-4-6:
+    input_per_mtok: 5.00
+    output_per_mtok: 25.00
+  # POC placeholder — mirrors opus-4-6 until real opus-4-8 rates are confirmed.
+  # deep_agent lead runs on opus-4-8 (models.yaml); without this entry the
+  # fail-fast pricing guard raises the moment a deep-agent request runs.
+  claude-opus-4-8:
     input_per_mtok: 5.00
     output_per_mtok: 25.00
