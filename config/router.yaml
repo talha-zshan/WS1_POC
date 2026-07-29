@@ -1,0 +1,38 @@
+# WS1 router config — the classifier's per-route SHAPE grounding (Decision J).
+#
+# These descriptions are supplementary grounding for the cheap router model:
+# they help it answer the Q1/Q2 rubric, they do NOT replace it. The rubric
+# itself (the two questions) and the JSON output contract stay in code
+# (chatbot/core/classifier.py) — the questions ARE Decision J, and the output
+# format is coupled to the parser. What lives here is the tunable copy: one
+# shape description per route, which is per-route data and reads better as a
+# table than as a string literal.
+#
+# TWO RULES when editing these (both load-bearing):
+#   1. SHAPE / INTENT ONLY — never a tool or capability inventory. The router is
+#      deliberately skill- and tool-blind (Decision D10): it classifies the shape
+#      of the work, not which tier happens to hold the right tools. Naming
+#      capabilities here would also mean re-editing this file every time a tier
+#      gains one.
+#   2. The keys must be exactly the routes the classifier knows (fast, react,
+#      deep) — a missing or unknown key is a fail-fast config error, not a
+#      silently degraded prompt.
+#
+# Measured, not assumed (docs/design/router-strategy-grounding.md): on the
+# 30-case labelled set in demos/eval_router_grounding.py, adding this grounding
+# took the classifier from 27-28/30 to 30/30 across three runs, fixing
+# react -> deep over-routing. Re-run that harness after editing.
+
+version: "2026-07-29"
+
+strategy_shapes:
+  fast: >-
+    answered from what you already know — one reply, nothing to look up,
+    nothing changed.
+  react: >-
+    the answer depends on something outside this conversation, but getting it
+    is a short direct errand — look, report back, done.
+  deep: >-
+    substantial multi-step work whose approach is worth agreeing before it
+    starts — enough moving parts that the user would want to see the intended
+    steps and say yes first.

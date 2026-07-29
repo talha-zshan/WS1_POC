@@ -7,11 +7,18 @@ router can fall back to asking for clarification.
 """
 from __future__ import annotations
 
+import pytest
+
 from chatbot.core.classifier import (
     LOW_CONFIDENCE_THRESHOLD,
+    ROUTE_ORDER,
+    ROUTER_SYSTEM_PREFIX,
     ClassifierResult,
     RouteClassifier,
+    build_rubric,
+    default_rubric,
 )
+from chatbot.core.router_config import RouterConfig
 from tests.helpers import FakeLLMClient
 
 _MODEL = "claude-haiku-4-5-20251001"
@@ -138,3 +145,46 @@ def test_confidence_is_clamped_to_unit_interval() -> None:
         '{"route": "fast", "confidence": 1.7, "reason": "overconfident"}'
     ).classify("q")
     assert out.confidence == 1.0
+
+
+# --- rubric composition (strategy-shape grounding, config/router.yaml) -----
+
+
+def test_default_rubric_carries_the_questions_and_the_configured_shapes() -> None:
+    rubric = default_rubric()
+    assert ROUTER_SYSTEM_PREFIX in rubric
+    assert "Q1." in rubric and "Q2." in rubric  # grounding augments, never replaces
+    for route, shape in RouterConfig.from_file().strategy_shapes.items():
+        assert f"- {route}: {shape}" in rubric
+
+
+def test_shapes_render_in_canonical_order_so_the_prompt_is_stable() -> None:
+    # A set's iteration order would make the system prompt (and the audit hash
+    # of what the classifier was told) vary between runs.
+    rubric = build_rubric({r: f"shape-{r}" for r in reversed(ROUTE_ORDER)})
+    positions = [rubric.index(f"- {route}: ") for route in ROUTE_ORDER]
+    assert positions == sorted(positions)
+
+
+def test_an_empty_shape_mapping_yields_the_ungrounded_baseline_rubric() -> None:
+    rubric = build_rubric({})
+    assert "Q1." in rubric and "For grounding" not in rubric
+
+
+def test_shapes_that_do_not_cover_every_route_fail_fast() -> None:
+    # A typo'd or missing key must not silently ship a degraded prompt.
+    with pytest.raises(ValueError, match="exactly"):
+        build_rubric({"fast": "a", "react": "b"})
+    with pytest.raises(ValueError, match="exactly"):
+        build_rubric({"fast": "a", "react": "b", "deep": "c", "extra": "d"})
+
+
+def test_the_classifier_sends_the_configured_rubric_by_default() -> None:
+    client = FakeLLMClient(text='{"route": "fast", "confidence": 0.9, "reason": "x"}')
+    RouteClassifier(llm_client=client, model_id=_MODEL).classify("q")
+    assert client.calls[0]["system"] == default_rubric()
+
+
+def test_a_blank_shape_fails_fast_rather_than_dangling_in_the_prompt() -> None:
+    with pytest.raises(ValueError, match="blank"):
+        build_rubric({"fast": "a", "react": "   ", "deep": "c"})
