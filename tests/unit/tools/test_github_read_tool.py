@@ -10,11 +10,31 @@ from __future__ import annotations
 
 from typing import Any
 
-from chatbot.tools.github_read_tool import GitHubReadTool
+from chatbot.tools.github_read_tool import MAX_CONTENT_CHARS, GitHubReadTool
 from chatbot.tools.interface import AccessMode, ExternalDataTool
 from tests.helpers import FakeMcpClient
 
-_OK = {"content": [{"type": "text", "text": "print('hi')\n"}], "isError": False}
+# The real github-mcp-server answers a FILE read with TWO blocks: a text block
+# carrying only metadata, and an embedded RESOURCE block carrying the body
+# (verified live against github-mcp-server v1.5.0 — Decision D16).
+_FILE_METADATA = "successfully downloaded text file (SHA: abc123)"
+_OK = {
+    "content": [
+        {"type": "text", "text": _FILE_METADATA},
+        {
+            "type": "resource",
+            "resource": {
+                "uri": "repo://o/r/contents/main.py",
+                "mimeType": "text/plain; charset=utf-8",
+                "text": "print('hi')\n",
+            },
+        },
+    ],
+    "isError": False,
+}
+# A DIRECTORY read has no resource block — the listing IS the text block.
+_DIR_LISTING = '[{"type":"file","name":"main.py","path":"main.py"}]'
+_OK_DIR = {"content": [{"type": "text", "text": _DIR_LISTING}], "isError": False}
 
 
 def _tool(tool_result: dict[str, Any]) -> tuple[GitHubReadTool, FakeMcpClient]:
@@ -37,15 +57,82 @@ def test_input_schema_requires_owner_repo_path() -> None:
     assert set(schema["required"]) == {"owner", "repo", "path"}
 
 
-def test_call_invokes_get_file_contents_and_returns_text() -> None:
+def test_call_invokes_get_file_contents_and_returns_the_file_body() -> None:
     tool, client = _tool(_OK)
     out = tool.call({"owner": "o", "repo": "r", "path": "main.py"})
 
     assert client.calls == [
         ("get_file_contents", {"owner": "o", "repo": "r", "path": "main.py"})
     ]
+    # The BODY, not the "successfully downloaded" metadata line (D16).
     assert out["content"] == "print('hi')\n"
+    assert out["truncated"] is False
     assert "error" not in out
+
+
+def test_call_returns_a_directory_listing_from_the_text_block() -> None:
+    tool, _ = _tool(_OK_DIR)
+    out = tool.call({"owner": "o", "repo": "r", "path": "."})
+    assert out["content"] == _DIR_LISTING
+    assert "error" not in out
+
+
+def test_call_truncates_an_oversized_file_body_and_flags_it() -> None:
+    body = "x" * (MAX_CONTENT_CHARS + 500)
+    tool, _ = _tool(
+        {
+            "content": [
+                {"type": "text", "text": _FILE_METADATA},
+                {"type": "resource", "resource": {"uri": "u", "text": body}},
+            ],
+            "isError": False,
+        }
+    )
+    out = tool.call({"owner": "o", "repo": "r", "path": "big.txt"})
+    assert len(out["content"]) == MAX_CONTENT_CHARS
+    assert out["truncated"] is True
+
+
+def test_call_returns_an_empty_body_for_a_genuinely_empty_file() -> None:
+    # A 0-byte file is a legitimate answer, not a failure: it must come back as
+    # empty content — not as the "successfully downloaded" status line, and not
+    # as the binary error (both of which an empty body could be confused for).
+    tool, _ = _tool(
+        {
+            "content": [
+                {"type": "text", "text": _FILE_METADATA},
+                {"type": "resource", "resource": {"uri": "u", "text": ""}},
+            ],
+            "isError": False,
+        }
+    )
+    out = tool.call({"owner": "o", "repo": "r", "path": "empty.txt"})
+    assert "error" not in out
+    assert out["content"] == ""
+
+
+def test_call_reports_a_binary_file_it_cannot_render_as_text() -> None:
+    tool, _ = _tool(
+        {
+            "content": [
+                {"type": "text", "text": "successfully downloaded binary file"},
+                {
+                    "type": "resource",
+                    "resource": {
+                        "uri": "repo://o/r/contents/logo.png",
+                        "mimeType": "image/png",
+                        "blob": "iVBORw0KGgo=",
+                    },
+                },
+            ],
+            "isError": False,
+        }
+    )
+    out = tool.call({"owner": "o", "repo": "r", "path": "logo.png"})
+    # No usable text: say so plainly rather than hand back base64 noise or a
+    # silently-empty body the specialist would misread as "the file is empty".
+    assert "error" in out
+    assert "binary" in out["error"].lower()
 
 
 def test_call_forwards_optional_ref() -> None:

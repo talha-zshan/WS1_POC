@@ -15,12 +15,41 @@ from __future__ import annotations
 from typing import Any
 
 from chatbot.tools.interface import AccessMode
-from chatbot.tools.mcp_client import McpError, McpToolClient, extract_text_content
+from chatbot.tools.mcp_client import (
+    McpError,
+    McpToolClient,
+    extract_resource_text,
+    extract_text_content,
+)
 from chatbot.tracing.schema import ExternalDataAccess
 
 _NAME = "github_get_file_contents"
 _SYSTEM = "github"
 _MCP_TOOL = "get_file_contents"
+
+# A file body goes straight into the model's context (the react loop feeds the
+# whole observation back as JSON), so an unbounded repo file would be an
+# unbounded prompt. Generous, but a real ceiling — and truncation is always
+# flagged rather than silent.
+MAX_CONTENT_CHARS = 100_000
+
+
+def _resource_blocks(result: dict[str, Any]) -> list[dict[str, Any]]:
+    """The inner resource mappings of the result's embedded resource blocks.
+
+    Their presence is what distinguishes a FILE read from a directory listing;
+    whether they carry ``text`` is what distinguishes a text file from a binary.
+    """
+    blocks = result.get("content")
+    if not isinstance(blocks, list):
+        return []
+    return [
+        block["resource"]
+        for block in blocks
+        if isinstance(block, dict)
+        and block.get("type") == "resource"
+        and isinstance(block.get("resource"), dict)
+    ]
 
 
 class GitHubReadTool:
@@ -36,7 +65,8 @@ class GitHubReadTool:
         return (
             "Read a file or directory from a GitHub repository. Provide the repo "
             "owner, name, and the path to read; optionally a git ref (branch, tag, "
-            "or commit SHA). Returns the file contents (or directory listing)."
+            "or commit SHA). Returns the file's text (or a directory listing); a "
+            "very large file comes back truncated, flagged by 'truncated': true."
         )
 
     @property
@@ -91,11 +121,35 @@ class GitHubReadTool:
         text = extract_text_content(result)
         if result.get("isError"):
             return {"error": text or "github read failed"}
+
+        # A FILE comes back as a status line in the text blocks plus the body in
+        # an embedded resource; a DIRECTORY listing is the text block itself
+        # (there is no resource). Returning the status line as if it were the
+        # file's content is Decision D16's bug.
+        resources = _resource_blocks(result)
+        if not resources:
+            content = text  # a directory listing IS the text block
+        elif any(isinstance(res.get("text"), str) for res in resources):
+            # A text file. Its body is authoritative even when EMPTY: a 0-byte
+            # file is a legitimate answer, so this must not fall back to the
+            # status line, nor be mistaken for the binary case below.
+            content = extract_resource_text(result)
+        else:
+            # A resource carrying no text is a binary blob: say so rather than
+            # hand back base64 noise or an empty string read as "it's empty".
+            return {
+                "error": (
+                    f"{arguments['path']} is a binary file; its contents cannot "
+                    "be read as text"
+                )
+            }
+        truncated = len(content) > MAX_CONTENT_CHARS
         return {
             "owner": arguments["owner"],
             "repo": arguments["repo"],
             "path": arguments["path"],
-            "content": text,
+            "content": content[:MAX_CONTENT_CHARS],
+            "truncated": truncated,
         }
 
     def describe_access(

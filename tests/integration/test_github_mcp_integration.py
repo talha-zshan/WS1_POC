@@ -44,7 +44,11 @@ def test_real_github_read_of_a_public_file() -> None:
             {"owner": "octocat", "repo": "Hello-World", "path": "README"}
         )
         assert "error" not in out, out
-        assert out["content"]
+        # The FILE BODY, not the server's "successfully downloaded" status line
+        # — the D16 regression guard. The server returns the body in an embedded
+        # resource block, which the units can only assert against a fixture.
+        assert "Hello World" in out["content"], out["content"][:200]
+        assert out["truncated"] is False
         # the handshake ran as a side effect of the first call_tool
         assert client.server_version is not None
     finally:

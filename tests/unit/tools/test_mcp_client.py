@@ -15,6 +15,7 @@ responsibility, so it is no longer tested here.
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 import textwrap
 from concurrent.futures import Future
@@ -23,7 +24,12 @@ from pathlib import Path
 import pytest
 from mcp import StdioServerParameters
 
-from chatbot.tools.mcp_client import McpClient, McpError, extract_text_content
+from chatbot.tools.mcp_client import (
+    McpClient,
+    McpError,
+    extract_resource_text,
+    extract_text_content,
+)
 
 # A minimal MCP server: one echo tool and one tool that raises (to exercise the
 # server-reported tool-error path, which returns isError rather than raising).
@@ -185,3 +191,56 @@ def test_extract_text_content_is_empty_for_missing_or_bad_content() -> None:
     assert extract_text_content({}) == ""
     assert extract_text_content({"content": "not-a-list"}) == ""
     assert extract_text_content({"content": [{"type": "text", "text": 3}]}) == ""
+
+
+def test_extract_text_content_ignores_embedded_resource_bodies() -> None:
+    # The two extractors are deliberately separate: a caller that wants the
+    # server's message must not silently receive a whole file body as well.
+    result = {
+        "content": [
+            {"type": "text", "text": "downloaded"},
+            {"type": "resource", "resource": {"uri": "u", "text": "BODY"}},
+        ]
+    }
+    assert extract_text_content(result) == "downloaded"
+
+
+# --- extract_resource_text (embedded-resource bodies; Decision D16) -------
+
+
+def test_extract_resource_text_concatenates_embedded_resource_bodies() -> None:
+    result = {
+        "content": [
+            {"type": "text", "text": "metadata only"},
+            {"type": "resource", "resource": {"uri": "a", "text": "one\n"}},
+            {"type": "resource", "resource": {"uri": "b", "text": "two\n"}},
+        ]
+    }
+    assert extract_resource_text(result) == "one\ntwo\n"
+
+
+def test_extract_resource_text_is_empty_for_missing_or_bad_content() -> None:
+    assert extract_resource_text({}) == ""
+    assert extract_resource_text({"content": "not-a-list"}) == ""
+    assert extract_resource_text({"content": [{"type": "text", "text": "x"}]}) == ""
+    # a binary (blob) resource carries no text — not renderable, so not returned
+    assert (
+        extract_resource_text(
+            {"content": [{"type": "resource", "resource": {"blob": "AAA="}}]}
+        )
+        == ""
+    )
+    # a malformed resource field must degrade, never raise
+    assert (
+        extract_resource_text({"content": [{"type": "resource", "resource": "nope"}]})
+        == ""
+    )
+
+
+def test_a_result_dict_is_plain_json_serialisable(
+    server_params: StdioServerParameters,
+) -> None:
+    # The SDK's typed models (e.g. AnyUrl on a resource uri) must be dumped to
+    # JSON-native values: the react loop blobs whole tool results into the trace.
+    with _client(server_params) as client:
+        json.dumps(client.call_tool("echo", {"text": "x"}))

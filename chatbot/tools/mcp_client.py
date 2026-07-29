@@ -99,10 +99,15 @@ def _result_to_dict(result: CallToolResult) -> dict[str, Any]:
 
     ``by_alias=True`` yields ``isError`` (not ``is_error``) and text blocks as
     ``{"type": "text", "text": ...}`` — exactly what :func:`extract_text_content`
-    and the read/write tools already expect.
+    and the read/write tools already expect. ``mode="json"`` keeps every value
+    JSON-native (an embedded resource's ``uri`` is a pydantic ``AnyUrl``, which
+    would otherwise reach the react loop's ``json.dumps`` of the observation as a
+    non-serialisable object).
     """
     return {
-        "content": [block.model_dump(by_alias=True) for block in result.content],
+        "content": [
+            block.model_dump(by_alias=True, mode="json") for block in result.content
+        ],
         "isError": bool(result.isError),
     }
 
@@ -121,6 +126,35 @@ def extract_text_content(result: dict[str, Any]) -> str:
         for block in blocks
         if isinstance(block, dict) and isinstance(block.get("text"), str)
     ]
+    return "".join(parts)
+
+
+def extract_resource_text(result: dict[str, Any]) -> str:
+    """Concatenate the text of an MCP result's EMBEDDED RESOURCE blocks.
+
+    A server may answer with the payload itself in an ``EmbeddedResource``
+    (``{"type": "resource", "resource": {"uri": ..., "text": ...}}``) and leave
+    only a status line in the plain text blocks — which is exactly how the
+    github-mcp-server returns a file (Decision D16). This is the counterpart to
+    :func:`extract_text_content`, kept separate so a caller that wants the
+    server's *message* never silently receives a whole file body as well.
+
+    Binary resources carry ``blob`` (base64) rather than ``text``; they have no
+    renderable text and are skipped. Note that an empty return is AMBIGUOUS — it
+    means either "no text-carrying resource" or "a resource whose text is
+    genuinely empty". A caller that must tell those apart (a 0-byte file is not
+    a binary file) has to inspect the blocks itself.
+    """
+    blocks = result.get("content")
+    if not isinstance(blocks, list):
+        return ""
+    parts = []
+    for block in blocks:
+        if not isinstance(block, dict):
+            continue
+        resource = block.get("resource")
+        if isinstance(resource, dict) and isinstance(resource.get("text"), str):
+            parts.append(resource["text"])
     return "".join(parts)
 
 
