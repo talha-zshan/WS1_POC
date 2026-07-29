@@ -8,9 +8,14 @@ it, and opens a REAL pull request on a NEW branch of talha-zshan/WS1_POC.
 The human merging (or closing) that PR is the second gate on top of the
 plan-approval gate (Decision K + D12).
 
-Marked ``integration`` and skipped unless Docker is up AND a PAT is available,
-so the default suite stays offline. Each run costs real API money and leaves a
-real branch + PR behind — run deliberately, then merge or close the PR.
+OPT-IN ONLY: ``WS1_RUN_FLAGSHIP_E2E=1`` (plus Docker and a PAT). Each run costs
+real API money and leaves a real branch + PR behind, so having Docker and a
+``.env`` — which every dev machine here does — must NOT be enough to trigger it.
+Run it deliberately::
+
+    WS1_RUN_FLAGSHIP_E2E=1 uv run pytest tests/e2e/test_flagship_journey.py
+
+then merge or close the PR it opens.
 
 POC secret posture (Decision K: secret management waived): the PAT may live in
 the repo's ``.env``; ``_load_pat_from_dotenv`` lifts it into the process env for
@@ -52,7 +57,16 @@ def _load_pat_from_dotenv() -> None:
         os.environ[GITHUB_PAT_ENV] = value
 
 
+# This run costs real API money and leaves a real branch + PR behind, so it
+# needs an EXPLICIT opt-in — not merely a machine that happens to have Docker and
+# a .env, which is every dev machine here. Without this, a plain `pytest` opens a
+# pull request as a side effect (it did, five times, on 2026-07-29).
+_OPT_IN_ENV = "WS1_RUN_FLAGSHIP_E2E"
+
+
 def _ready() -> bool:
+    if os.environ.get(_OPT_IN_ENV) != "1":
+        return False
     _load_pat_from_dotenv()
     if not os.environ.get(GITHUB_PAT_ENV):
         return False
@@ -66,7 +80,10 @@ def _ready() -> bool:
 
 requires_live_stack = pytest.mark.skipif(
     not _ready(),
-    reason="needs Docker + GITHUB_PERSONAL_ACCESS_TOKEN (env or .env)",
+    reason=(
+        f"opt-in only: set {_OPT_IN_ENV}=1 (plus Docker and a PAT). "
+        "This run opens a REAL pull request and spends real API money."
+    ),
 )
 
 
