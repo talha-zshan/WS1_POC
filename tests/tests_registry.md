@@ -59,6 +59,28 @@
 > files: `test_trace.py`'s block-4a additions, `test_sandbox.py` (block 4c),
 > and `test_flagship_journey.py` (flagship gating e2e).
 >
+> **Coverage note (2026-07-29, Phase 5 close-out session):** the verified
+> current suite total is 575 unit + 5 integration + 4 e2e (584 total; 582
+> offline, 2 skipped — the live-gated GitHub MCP integration test and the
+> now-opt-in flagship e2e), 97% coverage, ruff clean, `mypy chatbot` +
+> `demos/eval_router_grounding.py` clean (75 source files), all confirmed via
+> `pytest --collect-only -q` (per directory) and a full `pytest -q` run — not
+> estimated. Four sections below are updated for this session's two fixes:
+> `test_classifier.py` (15 → 21; +6 for `build_rubric`/config-driven router
+> grounding), `test_mcp_client.py` (10 → 14; +4 for `extract_resource_text`
+> and JSON-serialisable result dicts), `test_github_read_tool.py` (7 → 11;
+> +4 for the D16 file-body fix — directory-vs-file-vs-binary classification,
+> truncation, genuinely-empty-file), and `test_github_mcp_integration.py`
+> (still 1 test, strengthened to assert real body content rather than mere
+> truthiness — the D16 regression guard). One new file is fully catalogued:
+> `tests/unit/core/test_router_config.py` (new, 8 tests, `RouterConfig`
+> loader). `tests/e2e/test_flagship_journey.py` gained an opt-in-env gate
+> (`WS1_RUN_FLAGSHIP_E2E=1`) fixing a real defect (it was running, and
+> opening real PRs, on any machine with Docker + a `.env`) — still 1 test,
+> no catalogued section to update (pre-existing gap, unchanged). The
+> remaining known gap is unchanged: `test_trace.py`'s block-4a additions and
+> `test_sandbox.py` (block 4c) are still not fully catalogued.
+>
 > **Coverage note (2026-07-06, block D14-b):** the verified current suite
 > total is 475 unit + 5 integration + 4 e2e (484 total; 479 when unit+e2e are
 > combined — 478 when the single live-gated `test_flagship_journey.py` case is
@@ -447,7 +469,9 @@ see below)
 
 ## tests/unit/core/test_classifier.py
 
-15 tests. Module under test: `chatbot.core.classifier` (Phase 3 — new file)
+21 tests. Module under test: `chatbot.core.classifier` (Phase 3 — new file;
++6 tests Phase 5 close-out for `build_rubric`/config-driven router-strategy
+grounding — see `docs/design/router-strategy-grounding.md`)
 
 | Test name | What it checks | Type | Notes |
 |-----------|---------------|------|-------|
@@ -466,6 +490,12 @@ see below)
 | `test_unknown_route_value_yields_a_zero_confidence_sentinel` | An unrecognised route string (not fast/react/deep) produces a zero-confidence sentinel. | unit | |
 | `test_non_numeric_confidence_yields_a_zero_confidence_sentinel` | A string confidence value (e.g. `"high"`) produces a zero-confidence sentinel. | unit | |
 | `test_confidence_is_clamped_to_unit_interval` | A confidence value above 1.0 is clamped to 1.0 rather than propagating an out-of-range value. | unit | |
+| `test_default_rubric_carries_the_questions_and_the_configured_shapes` | `default_rubric()` includes both Decision J's Q1/Q2 text and the shape descriptions loaded from `config/router.yaml`. | unit | Router-strategy-grounding |
+| `test_shapes_render_in_canonical_order_so_the_prompt_is_stable` | `build_rubric` renders the three shapes in the fixed `ROUTE_ORDER`, not mapping-iteration order, so the prompt (and its audit hash) is deterministic. | unit | Router-strategy-grounding |
+| `test_an_empty_shape_mapping_yields_the_ungrounded_baseline_rubric` | `build_rubric({})` returns Decision J's original Q1/Q2-only rubric — the legal baseline the grounding is measured against (`demos/eval_router_grounding.py`). | unit | Router-strategy-grounding |
+| `test_shapes_that_do_not_cover_every_route_fail_fast` | A shape mapping missing or adding a route raises ValueError rather than shipping a degraded prompt. | unit | Router-strategy-grounding |
+| `test_the_classifier_sends_the_configured_rubric_by_default` | `RouteClassifier` with no injected `rubric` sends `default_rubric()`'s system prompt. | unit | Router-strategy-grounding |
+| `test_a_blank_shape_fails_fast_rather_than_dangling_in_the_prompt` | A shape value that is empty or whitespace-only raises ValueError instead of rendering a dangling `"- fast: "` line. | unit | Router-strategy-grounding |
 
 ---
 
@@ -484,6 +514,30 @@ see below)
 | `test_low_confidence_routes_to_clarification` | A classifier result below the confidence threshold is converted to a clarification decision: route_label="clarification", low_confidence_action="clarify", strategy_name=None. | unit | Decision J |
 | `test_low_confidence_deep_route_clarifies_rather_than_recording_deep` | When confidence is low, the confidence guard fires before the deep guard — a low-confidence "deep" becomes clarification, not an under-construction deep record. | unit | Decision J |
 | `test_classifier_token_usage_is_carried_on_the_decision` | The RouteDecision carries `classifier_input_tokens` and `classifier_output_tokens` so the pipeline can accumulate the Haiku cost. | unit | D6 |
+
+---
+
+## tests/unit/core/test_router_config.py
+
+8 tests. Module under test: `chatbot.core.router_config` (new file, Phase 5
+close-out — router-strategy-grounding refinement to Decision J)
+
+`RouterConfig` loads `config/router.yaml`'s per-route shape descriptions that
+`chatbot.core.classifier.build_rubric` composes into the classifier's system
+prompt. Deliberately knows nothing about which route names are valid (the
+classifier owns that vocabulary and checks coverage) — this module only
+loads and type-checks the mapping.
+
+| Test name | What it checks | Type | Notes |
+|-----------|---------------|------|-------|
+| `test_loads_a_shape_per_route` | `RouterConfig.from_file` loads a route → shape-description mapping from a YAML file. | unit | |
+| `test_a_folded_block_becomes_one_flat_line` | A YAML folded scalar (`>-`) collapses to one whitespace-normalised line, not a string with embedded newlines. | unit | |
+| `test_the_shipped_config_is_loadable` | `config/router.yaml` itself loads cleanly via `RouterConfig.from_file()` with no path argument. | unit | |
+| `test_strategy_shapes_are_copied_so_a_caller_cannot_mutate_the_config` | `strategy_shapes` returns a copy; mutating the returned dict does not affect the loaded config. | unit | Immutability |
+| `test_a_missing_strategy_shapes_block_is_a_named_error` | A YAML document with no `strategy_shapes` key raises a named ValueError. | unit | |
+| `test_a_non_mapping_document_is_a_named_error` | A YAML document that is not a mapping (e.g. a bare list) raises a named ValueError. | unit | |
+| `test_a_null_or_non_string_shape_is_a_named_error` | A present-but-null or non-string shape value (e.g. `fast:` with nothing after it) raises a named ValueError rather than silently degrading to an empty prompt line. | unit | |
+| `test_a_non_string_route_key_is_a_named_error` | A non-string route key (e.g. YAML's bareword `yes` parsing to the boolean `True`) raises a named ValueError naming the layer, rather than deferring to the classifier's coverage check and losing the bad key. | unit | |
 
 ---
 
@@ -866,8 +920,9 @@ Docker subprocess is spawned.
 
 ## tests/unit/tools/test_mcp_client.py
 
-10 tests. Module under test: `chatbot.tools.mcp_client` (block 4b; REWRITTEN
-Phase 5 — MCP-SDK swap)
+14 tests. Module under test: `chatbot.tools.mcp_client` (block 4b; REWRITTEN
+Phase 5 — MCP-SDK swap; +4 tests Phase 5 close-out for `extract_resource_text`
+and JSON-serialisable result dicts, D16)
 
 **Phase 5, MCP-SDK swap (2026-07-20-ish):** `McpClient` is now a synchronous
 facade over the official `mcp` Python SDK's `ClientSession`
@@ -893,14 +948,17 @@ plus keeps the `extract_text_content` unit tests as-is.
 | `test_a_bad_server_command_raises_mcp_error` | An unspawnable server command surfaces `McpError` rather than hanging the caller. | unit | |
 | `test_extract_text_content_concatenates_text_blocks` | `extract_text_content` concatenates `text`-type content blocks, ignoring non-text blocks (e.g. `image`). | unit | unchanged from the pre-rewrite client |
 | `test_extract_text_content_is_empty_for_missing_or_bad_content` | Missing, non-list, or non-string-text content all yield `""` rather than raising. | unit | unchanged from the pre-rewrite client |
+| `test_extract_text_content_ignores_embedded_resource_bodies` | `extract_text_content` does not fold an embedded resource's `text` into its result — a caller wanting the server's status-line message never silently gets the file body too. | unit | D16 |
+| `test_extract_resource_text_concatenates_embedded_resource_bodies` | `extract_resource_text` concatenates `resource.text` across embedded-resource blocks — the github-mcp-server's actual file-body channel. | unit | D16 |
+| `test_extract_resource_text_is_empty_for_missing_or_bad_content` | Missing content, a binary resource (`blob`, no `text`), or no resource block at all all yield `""` from `extract_resource_text`. | unit | D16 |
+| `test_a_result_dict_is_plain_json_serialisable` | `_result_to_dict`'s output round-trips through `json.dumps` even when a block carries a pydantic `AnyUrl` (an embedded resource's `uri`), which `model_dump(mode="json")` renders as a plain string. | unit | D16, react-loop `json.dumps` safety |
 
 ---
 
 ## tests/unit/tools/test_github_read_tool.py
 
-7 tests. Module under test: `chatbot.tools.github_read_tool` (block 4b;
-header count corrected from a stale "8" this pass — see
-`pytest --collect-only`)
+11 tests. Module under test: `chatbot.tools.github_read_tool` (block 4b;
++4 tests Phase 5 close-out for the D16 file-body fix)
 
 `GitHubReadTool` — a READ `ExternalDataTool` over WS1's MCP client, wrapping the
 github-mcp-server's `get_file_contents`. Since the Phase 5 MCP-SDK swap, tests
@@ -908,11 +966,23 @@ inject `tests.helpers.FakeMcpClient` (the narrow `call_tool` surface) at the
 client level rather than scripting a fake JSON-RPC transport — same
 assertions, simpler doubles; no subprocess, no network either way.
 
+**D16 fix (2026-07-29):** the github-mcp-server answers a file read with a
+plain text block carrying only a status line PLUS an embedded resource block
+carrying the actual body; a directory listing has no resource block. The tool
+now classifies on resource presence/text-key rather than truthiness, so a
+genuinely empty (0-byte) file is distinguished from a binary file rather than
+both collapsing to the old bug (the status line returned as if it were the
+file's content).
+
 | Test name | What it checks | Type | Notes |
 |-----------|---------------|------|-------|
 | `test_is_a_read_external_data_tool` | The tool satisfies `ExternalDataTool`, `access_mode` is `AccessMode.READ`, `tool_type` is "mcp", `source` is "github". | unit | |
 | `test_input_schema_requires_owner_repo_path` | The JSON schema requires `owner`, `repo`, and `path`. | unit | |
-| `test_call_invokes_get_file_contents_and_returns_text` | `call` sends a `get_file_contents` `tools/call` with the right arguments and returns the file's text content. | unit | |
+| `test_call_invokes_get_file_contents_and_returns_the_file_body` | `call` sends a `get_file_contents` `tools/call` and returns the embedded resource's text as the file body — not the status-line text block (the D16 regression case). | unit | D16 |
+| `test_call_returns_a_directory_listing_from_the_text_block` | With no resource block in the result, `content` is the plain text block itself (a directory listing). | unit | D16 |
+| `test_call_truncates_an_oversized_file_body_and_flags_it` | A body over `MAX_CONTENT_CHARS` is truncated to the cap and `truncated: true` is set. | unit | D16 |
+| `test_call_returns_an_empty_body_for_a_genuinely_empty_file` | A resource carrying `text: ""` returns `content: ""` (an authoritative empty body), not a binary-file error and not the status line. | unit | D16 |
+| `test_call_reports_a_binary_file_it_cannot_render_as_text` | A resource with no `text` key (only `blob`) returns an explicit `{"error": ...}` naming the path as binary, rather than base64 noise or a silent empty string. | unit | D16 |
 | `test_call_forwards_optional_ref` | An optional `ref` (branch/commit) param is forwarded to the MCP call. | unit | |
 | `test_call_validates_required_params_without_calling_the_server` | A missing required param (`path`) returns an error without making a `tools/call`. | unit | |
 | `test_call_maps_an_mcp_tool_error_to_a_correctable_error` | An MCP-level tool error (`isError: True`) is mapped to a `{"error": ...}` result the caller can act on. | unit | |
@@ -1353,16 +1423,18 @@ not yet catalogued here; pending a Phase-4 backfill pass). Module under test:
 
 ## tests/integration/test_github_mcp_integration.py
 
-1 test. Type: integration. (block 4b — new file)
+1 test. Type: integration. (block 4b — new file; strengthened Phase 5
+close-out for D16)
 
 Marked `integration`, skipped unless Docker is running AND
 `GITHUB_PERSONAL_ACCESS_TOKEN` is set — the default suite stays offline. READ-ONLY
 (never creates an issue; the write tool's live exercise belongs to the flagship
-journey against an approved target repo, D12). PASSED live at build time.
+journey against an approved target repo, D12). PASSED live at build time, and
+again this session against the D16 fix.
 
 | Test name | What it checks | Type | Notes |
 |-----------|---------------|------|-------|
-| `test_real_github_read_of_a_public_file` | `build_github_mcp_client()` + `GitHubReadTool` read `octocat/Hello-World`'s `README` through the real, locally-spawned `github-mcp-server`: the handshake completes as a side effect of the first call (`server_version` goes from `None` to set), and non-empty file content is returned with no `error` key. | integration | Decision K.1 |
+| `test_real_github_read_of_a_public_file` | `build_github_mcp_client()` + `GitHubReadTool` read `octocat/Hello-World`'s `README` through the real, locally-spawned `github-mcp-server`: the handshake completes as a side effect of the first call (`server_version` goes from `None` to set), and the response contains the actual body text ("Hello World") — not merely a non-empty string, which would have passed even on the pre-D16 bug (the status line is also non-empty). | integration | Decision K.1, D16 regression guard |
 
 ---
 
@@ -1412,8 +1484,9 @@ journey against an approved target repo, D12). PASSED live at build time.
 | Core -- Live tools | test_live_tools.py | 7 | Config-driven registration at the server level (Phase 5): build_live_tools assembles read/action tools per config/mcp.yaml server against the _SERVER_TOOLSETS registry, fails fast on an unregistered server, requires env per server; github_toolset's own read/action shape; offline-safe DockerSandbox construction (count 4→7 at the config-driven-MCP-registration pass) |
 | Core -- Pipeline | test_pipeline.py | 19 | Trace on every request, trace on failure, next_state (D1), route validation, classifier cost accumulation (D6), clarification + real deep-agent plan/execute dispatch (block 4e), explicit-ApprovalIntent approval + the no-intent footgun guard (D15) |
 | Core -- Registries | test_registries.py | 6 | Register/get/list, duplicate rejection |
-| Core -- Classifier | test_classifier.py | 15 | Two-question Haiku rubric, JSON parsing, sentinel on malformed output, token cost threading (D6) |
+| Core -- Classifier | test_classifier.py | 21 | Two-question Haiku rubric, JSON parsing, sentinel on malformed output, token cost threading (D6); config-driven shape grounding (`build_rubric`) — coverage/blank fail-fast, canonical order, empty-mapping baseline, injected-rubric default |
 | Core -- Router | test_router.py | 9 | State-gated routing, AWAITING_INPUT continuation (D1), deterministic attachment pre-check (J), low-confidence clarification (J), deep recorded but not dispatched |
+| Core -- Router config | test_router_config.py | 8 | `config/router.yaml` per-route shape loader: folded-scalar normalisation, immutable copy, named errors for missing/non-mapping/null/non-string-key config |
 | Core -- State | test_state.py | 8 cases | Phase-to-state projection, recoverable vs terminal failure |
 | Models -- Resolver | test_resolver.py | 6 | Three-level resolution (agent/strategy/system), fail-fast, from_file |
 | Models -- Pricing | test_pricing.py | 4 | Per-million-token math, model breakdown, fail-fast, from_file |
@@ -1434,10 +1507,10 @@ journey against an approved target repo, D12). PASSED live at build time.
 | Tools -- JiraStub | test_jira_stub.py | 6 | Canned read tool, schema requires jql, stable issue shape, JiraError from an injected source becomes a correctable observation, stub flag reflects source provenance |
 | Tools -- JiraSource | test_jira_source.py | 5 | Shared canned Jira data (Decision D14 "one source, two consumers"); agent-tool shape vs board shape; injected-source read |
 | Tools -- Real Jira | test_jira_real.py | 14 | RealJiraSource (Jira Cloud REST via httpx, offline via MockTransport): board/search parsing, missing-field defaults, error normalisation (HTTP/transport/bad-shape) to JiraError without leaking the token, malformed-entry skipping, build_jira_source's https-only + fully-configured-only real/stub selection (showcase preparation) |
-| Tools -- MCP client | test_mcp_client.py | 10 | Sync facade over the official `mcp` SDK (Phase 5 swap): lazy server_version, auto-init call_tool, tool-error without raise, self-heal on dead session, bad-command McpError, close+reuse rehandshake, drain-queue shutdown; extract_text_content unchanged |
+| Tools -- MCP client | test_mcp_client.py | 14 | Sync facade over the official `mcp` SDK (Phase 5 swap): lazy server_version, auto-init call_tool, tool-error without raise, self-heal on dead session, bad-command McpError, close+reuse rehandshake, drain-queue shutdown; extract_text_content unchanged; extract_resource_text + JSON-serialisable result dicts (D16) |
 | Tools -- MCP config | test_mcp_config.py | 10 | Config-driven server connection specs (config/mcp.yaml, Phase 5): server_names, build_server_params shape + full-env passthrough, unknown-server error, require_env names-only-the-var + passes-when-set, missing 'servers', non-mapping document, missing 'command', null-fields-degrade-to-empty, non-list required_env errors |
 | Tools -- GitHub MCP factory | test_github_mcp.py | 2 | build_github_mcp_client sources its spec from an injected McpConfig (Phase 5): requires the PAT via require_env, constructs lazily with no Docker spawn |
-| Tools -- GitHub read | test_github_read_tool.py | 7 | READ ExternalDataTool over get_file_contents; schema, validation, MCP-error mapping, describe_access |
+| Tools -- GitHub read | test_github_read_tool.py | 11 | READ ExternalDataTool over get_file_contents; schema, validation, MCP-error mapping, describe_access; D16 file-body fix — directory-vs-file-vs-binary classification, truncation, genuinely-empty-file |
 | Tools -- GitHub write | test_github_write_tool.py | 7 | WRITE ActionTool over create_issue; schema, validation, MCP-error mapping, describe_action (Decision K) |
 | Tools -- GitHub flagship writes | test_github_flagship_write_tools.py | 17 cases (14 defs) | Branch/push/PR ActionTools completing the D12 gated write path; push_files path-guard + protected-branch refusal before any MCP call (flagship groundwork) |
 | Tracing -- Hashing | test_hashing.py | 7 | SHA-256 determinism, key-order independence |
@@ -1455,8 +1528,8 @@ journey against an approved target repo, D12). PASSED live at build time.
 | Web -- Conversations | test_conversations.py | 9 | Read-only `GET /api/conversations[/{id}]` projection (Phase 5, no DB): recency-ordered recents list with preview/count, malformed-file skipped not 500, full history + paused-plan-card resolution (D15), corrupt-file → 404, unknown-id → 404, invalid-id → 422 |
 | Web -- Server | test_server.py | 2 | Production uvicorn entrypoint (`build_web_app`): `live_external_tools` passes through to `build_pipeline`; the PAT loader runs only on the live-tools path, never on the offline default (showcase preparation) |
 | Web -- Skills | test_skills.py | 13 | `SkillService`/router behind `GET/POST/DELETE /api/skills` + `POST /api/skills/import` (Phase 5): add/list/remove round-trip, agent-generated description on omission (D13), unsafe-name 422, atomic multi-file import (in-batch and against-store name collisions both 409 before any write), >5-file 422, malformed-file 422, emoji/non-BMP description round-trip, import atomicity when description generation fails partway |
-| Integration -- GitHub MCP | test_github_mcp_integration.py | 1 | Live, read-only smoke test against the real github-mcp-server (Decision K.1); skipped unless Docker + PAT present |
-| **Total catalogued below** | **52 files** | **480+ rows** | See the coverage note at the top of this document — the verified actual suite total (via `pytest --collect-only`) is 556 offline (unit + e2e, excluding the 6 live/infra-gated cases; plus 5 integration), 562 total; the remaining gap is `test_trace.py`'s block-4a additions (58 actual tests, only 40 catalogued), `tests/unit/tools/test_sandbox.py` (block 4c — no section in this file at all yet), and `tests/e2e/test_flagship_journey.py` (flagship gating e2e — no section yet), not yet backfilled into this registry. |
+| Integration -- GitHub MCP | test_github_mcp_integration.py | 1 | Live, read-only smoke test against the real github-mcp-server (Decision K.1); skipped unless Docker + PAT present; strengthened to assert real body content (D16 regression guard) |
+| **Total catalogued below** | **53 files** | **500+ rows** | See the coverage note at the top of this document — the verified actual suite total (via `pytest --collect-only`) is 582 offline (unit + e2e, excluding the 2 skipped live/opt-in cases; plus 5 integration; +4 Docker sandbox-integration when Docker is up), 584 total; the remaining gap is `test_trace.py`'s block-4a additions (58 actual tests, only 40 catalogued), `tests/unit/tools/test_sandbox.py` (block 4c — no section in this file at all yet), and `tests/e2e/test_flagship_journey.py` (flagship gating e2e — no section yet), not yet backfilled into this registry. |
 
 ---
 

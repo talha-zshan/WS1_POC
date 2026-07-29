@@ -46,11 +46,16 @@
 > conversation store — no database added — behind a new recents sidebar
 > (`frontend/src/App.tsx`, a Claude-Desktop-style left rail) that lists past
 > conversations and reopens one, restoring its history and, if paused, its
-> plan card (§10/§12 below). Still not built: failure
-> recovery, capped fix-and-verify, one codified workflow, and D16 (GitHub
-> read tool returning file text, not just metadata). Update when a
-> component differs from what is described, or when a pending section can be
-> filled in.
+> plan card (§10/§12 below). Two further Phase 5 items have since landed:
+> the router classifier's system prompt is now **composed** — Decision J's
+> Q1/Q2 questions stay in code, augmented by per-route SHAPE descriptions
+> loaded from a new `config/router.yaml` (§2/§10 below); this was measured,
+> not assumed (`demos/eval_router_grounding.py` scores a labelled set with
+> and without the grounding). And the GitHub read tool now returns a file's
+> actual **body**, not just its metadata, closing Decision D16 (§10 below).
+> Still not built: failure recovery, capped fix-and-verify, and one codified
+> workflow. Update when a component differs from what is described, or when
+> a pending section can be filled in.
 
 ---
 
@@ -59,9 +64,11 @@
 A Python chatbot that routes each request to one of three execution strategies —
 a fast single-call answer, a tool-using ReAct loop, or a multi-step deep agent
 that plans, confirms with the user, and executes through specialist sub-agents.
-It reads from external systems and runs code in a sealed sandbox, but never
-changes anything real — it produces suggestions a human applies. Every request
-emits one tamper-evident trace. It is a proof-of-concept foundation, not a
+It reads from external systems and runs code in a sealed sandbox; the fast and
+react strategies never write to anything real, and the deep agent writes only
+under a plan the user has explicitly approved (Decision K) — a human merging
+its resulting PR is a second gate on top of that approval. Every request emits
+one tamper-evident trace. It is a proof-of-concept foundation, not a
 production system.
 
 ---
@@ -116,6 +123,16 @@ cheap Haiku call that answers two yes/no questions. Low confidence on either
 question produces a clarification request rather than a misroute. The classifier
 is **skill-blind** (Decision D10) — it sees only the work-shape of the request.
 Its token cost is accumulated into the same trace as the strategy's cost (D6).
+The classifier's system prompt is **composed**, not one fixed string: Decision
+J's Q1/Q2 procedure stays in `core/classifier.py` (the questions and the output
+format are the decision itself), while a supplementary SHAPE description for
+each route — grounding copy, not a tool/capability inventory — is data, loaded
+from `config/router.yaml` by `core/router_config.py`'s `RouterConfig`. This was
+measured, not assumed: `demos/eval_router_grounding.py` scores a 30-case
+labelled set with and without the grounding against the real classifier model
+(baseline 27-28/30, grounded 30/30 across four runs, fixing react→deep
+over-routing) — a routing rubric is tunable copy, and this harness is how a
+future edit to `router.yaml` gets checked rather than assumed to help.
 
 ---
 
@@ -439,9 +456,12 @@ also untraced, like the rest of the authoring path (see the Web UI paragraph
 below and `PHASE_PLAN.md`'s decision log for the accepted POC-scope residuals).
 
 **Models** (`models/resolver.py`) — static, config-driven, three-level
-resolution: agent → strategy → system default. Only the strategy level is
-populated now; the resolver walks all three so per-agent is a later config edit.
-No runtime model selection.
+resolution: agent → strategy → system default. `config/models.yaml` populates
+both levels for the deep agent: the lead runs on the top-tier `strategies.
+deep_agent.default`, while `strategies.deep_agent.agents` overrides the
+researcher/writer/reviewer specialists down to the mid tier (Decision P4-C) —
+every other strategy (fast, react) still resolves from its strategy default
+only. No runtime model selection.
 
 **Tools** (`tools/`) — one base interface (`name`, `input_schema`, `call`,
 `access_mode`). Every tool declares its access mode; the trace builder enforces
@@ -458,7 +478,9 @@ subtype `access_mode="write"` is legal on. POC tools: `JiraSearchIssuesStub`
 accessor for react/deep), `DockerSandbox` (block 4c — implements
 `ExecutionTool`; Docker `--network none`, resource caps, PRD §8.2 outcome
 classification, `sandbox/Dockerfile` premade image), and the GitHub MCP tools
-— `GitHubReadTool` (`ExternalDataTool`, reads file contents; block 4b) and four
+— `GitHubReadTool` (`ExternalDataTool`, reads a file's actual body — not just
+its metadata, Decision D16, resolved Phase 5; see `mcp_client.py` below —
+block 4b) and four
 `ActionTool`s gated per §9: `GitHubWriteTool` (opens an issue; block 4b), and
 the flagship-groundwork trio `GitHubCreateBranchTool`, `GitHubPushFilesTool`,
 and `GitHubCreatePullRequestTool` — the writes the D12 gating journey needs.
@@ -516,6 +538,21 @@ public surface is unchanged for callers: `call_tool(name, args) -> dict`,
 `extract_text_content`. A new `McpToolClient` Protocol (`call_tool` +
 `server_version` only) is the narrow seam the GitHub read/write tools now
 depend on — mirroring the `JiraSource` Protocol seam below.
+
+An MCP result's `content` can carry more than plain text blocks: the
+github-mcp-server answers `get_file_contents` with a status-line text block
+*plus* the file body in a separate embedded-resource block — `mcp_client.py`'s
+existing `extract_text_content` only ever read the former, so `GitHubReadTool`
+was handing specialists metadata about a file, never what was actually in it
+(Decision D16). A new `extract_resource_text` reads the resource block instead
+(distinct from `extract_text_content` on purpose, so a caller wanting the
+server's message never silently also gets a whole file body); a resource with
+no text (a binary blob, base64-encoded) is reported as an explicit error
+rather than an empty string a specialist could misread as "the file is
+empty". `GitHubReadTool` now prefers the resource body, falling back to the
+text block only for a directory listing (which has no resource), and
+truncates past `MAX_CONTENT_CHARS` (flagged via `truncated: true`) since the
+body now flows straight into a specialist's prompt.
 
 Each stdio server's *connection* spec — command, args (including the
 digest-pinned `github-mcp-server` image), `required_env` — is now data, not
