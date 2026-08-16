@@ -24,7 +24,9 @@ NEXT STEP:      Block 6a — grant the writer specialist read tools. Today
                 read-tool fix, already landed in Phase 5), and the smallest
                 and most independent piece of the phase. Full plan (6a-6g),
                 the recorded deviation from the design doc's §16 build
-                order, and the PROPOSED-not-decided §13 network boundary:
+                order, and the RESOLVED §13 network boundary (three scoped
+                profiles; the middle verify splits into an install step
+                with registry network and a test step with none):
                 PHASE_PLAN.md's Phase 6 section. Phase-start read list is
                 there too; the design is
                 docs/design/repo-workspace-git-agent.md.

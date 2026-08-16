@@ -570,15 +570,46 @@ before build.
 
 ---
 
-## 13. Edge to resolve early (sub-question, not a blocker)
+## 13. The network boundary — RESOLVED 2026-08-17
 
-Where exactly the network boundary sits during the MIDDLE verify step: the
-workspace persists the whole time, but network should be TRANSIENT/scoped —
-open only for the git bookends, ideally `network="none"` for the writer's
-middle verify. BUT if verifying the change needs to fetch dependencies
-(e.g. `pip install`), that middle step needs SOME scoped network (a package
-registry allowlist). Flag "persistent workspace, transient scoped network"
-and note the dependency-fetch wrinkle as the first thing to nail down.
+Original question: where exactly the network boundary sits during the
+MIDDLE verify step. The workspace persists the whole time, but network
+should be TRANSIENT/scoped — open only for the git bookends, ideally
+`network="none"` for the writer's middle verify. BUT if verifying the
+change needs to fetch dependencies (e.g. `pip install`, `uv sync`), that
+middle step needs SOME scoped network (a package registry allowlist).
+
+**Decided:** "persistent workspace, transient scoped network", with three
+named profiles and a SPLIT middle.
+
+| Profile | Scope | Applies to |
+|---|---|---|
+| `"none"` | no network | default; the writer's edit work, the reviewer's reads, and the TEST step — unchanged from today's sandbox |
+| `git-remote` | the ONE forge host | the git agent's bookends only (clone / fetch / push) |
+| `package-registry` | the dependency registries | the INSTALL step only |
+
+**The split:** the middle verify becomes TWO `execution_events` rather than
+one — an INSTALL step running only the package manager under
+`package-registry`, then a TEST step running the repo's own code under
+`"none"`.
+
+**Why:** the workspace exists for real-tree verification (§3), which needs
+real dependencies, which must be fetched. But granting the whole middle
+registry network would put arbitrary repo code and network reach in the
+same execution — precisely what today's `network: none` invariant buys
+(TRACE_SCHEMA.md:376: the limits and `network: none` "are what make a
+security reviewer comfortable"). Splitting keeps those two things from ever
+coinciding. Two events with different scopes also read honestly in the
+trace: an auditor sees exactly which step had reach.
+
+**Residual, recorded honestly:** this is a REDUCTION, not an elimination.
+Package installs execute arbitrary code themselves (`setup.py`, npm
+`postinstall`), so "only the package manager runs with network" is not a
+hard guarantee — a materially smaller blast radius, not a sealed one.
+
+**Constrains block 6b:** the trace representation must carry the ALLOWLIST
+in the `network` field from day one, so narrowing or adding a profile later
+is a config change and not a second frozen-schema amendment.
 
 ---
 
@@ -690,12 +721,6 @@ Two differences in the recorded plan, both deliberate:
 - **the schema amendment moves from fifth to second (block 6b).** The git
   toolset and git agent both emit execution events; building them against
   an invariant known to be about to change means writing the tests twice.
-- **the network boundary (§13, item 1 above) is PROPOSED, not decided.**
-  The proposal: "persistent workspace, transient scoped network", with
-  three named profiles — `"none"` (the default, and the writer's middle
-  verify step, unchanged from today), a git-remote profile allowlisted to
-  the one forge host, and a package-registry profile for dependency fetch;
-  with the trace representation carrying the host allowlist in the
-  `network` field from day one, so adding the third profile later is a
-  config change rather than a second frozen-schema amendment. To be settled
-  at 6b/6c build time.
+- **the network boundary (§13, item 1 above) is now RESOLVED** —
+  2026-08-17, three scoped profiles with the middle verify split into an
+  install step and a test step. See §13, which is no longer an open edge.
