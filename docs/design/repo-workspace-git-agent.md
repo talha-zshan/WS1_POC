@@ -16,11 +16,16 @@
 > relationship, the two OPEN decisions, the staged-adoption/capability
 > framing) is UNCHANGED.
 >
-> **BUILD IS GATED:** OPEN D-git-2 below (the frozen scoped-network
-> TRACE_SCHEMA amendment) is this phase's ENTRY GATE and requires explicit
-> human sign-off before any build work starts; OPEN D-git-1 also remains
-> pending (§12). This document is the phase's design detail — PHASE_PLAN.md's
-> Phase 6 section points here rather than duplicating it.
+> **ENTRY GATE CLEARED 2026-08-17.** Both §12 decisions are resolved by the
+> human: D-git-2 (the frozen scoped-network TRACE_SCHEMA amendment) is
+> SIGNED OFF, and D-git-1 is RESOLVED BY REMOVAL — see §12 for both, and
+> PHASE_PLAN.md's decision log for the full reasoning. The D-git-1 removal
+> AMENDED this document's design content: §6, §7 and §9 changed, and §16's
+> build order was rewritten to match the recorded 6a-6g plan. The frozen
+> TRACE_SCHEMA.md itself is still untouched — that amendment lands
+> atomically at build block 6b, the same convention as Decisions P4-B and K.
+> This document is the phase's design detail — PHASE_PLAN.md's Phase 6
+> section points here rather than duplicating it.
 
 **Working title:** Repo-workspace + adaptive git agent.
 
@@ -342,11 +347,18 @@ persistent warm agent would not save those tokens anyway.)
 - Invoked at the two bookends, when the lead's plan delegates to it; it
   RE-ATTACHES to the workspace each time. Stateless between invocations —
   the SESSION persists, not the agent.
-- **System-prompt posture:** you are a git mechanic; run the ops; on a
-  rejected push, `fetch` + `pull --rebase` and retry ONCE; on a real
+- **System-prompt posture:** you are a git mechanic; run the ops; on a real
   content conflict, `merge --abort`/`reset` to leave the tree clean and
   report failure HONESTLY; never force-push, never delete, never touch a
   protected branch.
+  **AMENDED 2026-08-17 (D-git-1 resolved by removal, §12):** this posture
+  previously also read "on a rejected push, `fetch` + `pull --rebase` and
+  retry ONCE". That line is REMOVED. With new-branch-only push ENFORCED
+  (§9), a push creating a branch absent from the remote cannot be rejected
+  as non-fast-forward, so the rebase-retry had no case left to serve except
+  the one it must NOT serve — silently reconciling divergence that the
+  human merge gate (D12) already owns. The git agent is correspondingly
+  simpler: clone, commit, push, and fail honestly if any of them fails.
 
 ---
 
@@ -366,6 +378,12 @@ Key consequences: ONLY push is a gated write — consistent with "only the
 thing that mutates the remote is gated," the same line the existing
 `github_push_files`/`create_pull_request` tools already follow. Two
 categories need network. Everything else is local and free.
+
+**Note (2026-08-17, D-git-1):** `fetch` and `pull --rebase` KEEP their
+network-read classification above even though §6's posture no longer
+mandates a rebase-retry. Classifying them costs nothing, and leaving them
+in place means the toolset does not need reshaping if a later phase has a
+legitimate use for them.
 
 ---
 
@@ -422,16 +440,30 @@ setup/teardown steps; it does not mean the lead performs them.
 
 ## 9. Core concept 6 — safety bounds
 
-- No delete, no force-push, new-branch-only push (reuse the existing
-  `_PROTECTED_PUSH_BRANCHES` guard). Everything additive and
+- No delete, no force-push, new-branch-only push. Everything additive and
   reversible-by-deletion.
-- Conflict handling has a SAFE subset and a DANGEROUS subset:
-  - DO the safe subset — remote advanced WITHOUT overlapping your changes
-    -> `fetch` + `pull --rebase` + retry once.
-  - DO NOT do the dangerous subset — auto-resolving overlapping content
-    conflicts (an agent editing conflict markers can silently produce a
-    wrong merge) -> instead abort cleanly and fail honestly. Matches the
-    Phase 4/5 honest-failure-over-silent-recovery posture.
+  **AMENDED 2026-08-17 (D-git-1, §12):** new-branch-only must be genuinely
+  ENFORCED, not merely intended. This bullet previously said "reuse the
+  existing `_PROTECTED_PUSH_BRANCHES` guard" — but that guard
+  (`chatbot/tools/github_write_tool.py:316`) only blocks `main`/`master`,
+  so it permits pushing to an existing feature branch and does NOT
+  implement new-branch-only. Block 6f tightens it: genuinely-new-branch
+  only, unique generated branch names, and honest failure on a branch-name
+  COLLISION (the one remaining case where a new-branch push can still be
+  rejected — a re-run of the same plan, or a deterministic name) rather
+  than rebasing around it.
+- Conflict handling: DO NOT auto-resolve content conflicts. An agent
+  editing conflict markers can silently produce a wrong merge -> abort
+  cleanly and fail honestly. Matches the Phase 4/5
+  honest-failure-over-silent-recovery posture.
+  **AMENDED 2026-08-17 (D-git-1, §12):** this bullet previously paired the
+  above with a SAFE subset — "remote advanced WITHOUT overlapping your
+  changes -> `fetch` + `pull --rebase` + retry once". That safe subset is
+  REMOVED along with §6's matching posture line. Under enforced
+  new-branch-only push there is no rejection to recover from; where the
+  base HAS moved incompatibly, the pull request surfaces the conflict to
+  the human merge gate D12 already established, which is a better place to
+  resolve it than inside an agent loop.
 
 ---
 
@@ -465,30 +497,59 @@ retained API-read-tools mode of the same specialist.)
 
 ---
 
-## 12. Open decisions — require human sign-off
+## 12. Open decisions — RESOLVED 2026-08-17 (entry gate cleared)
 
 > These follow the same convention as WS1's other frozen-schema /
 > gate-affecting resolutions (see CLAUDE.md §6, Decisions P4-B, K, K.1):
-> not to be decided by an agent unilaterally at build time. Both apply only
-> when a plan engages the git capability — Stage 0 (§3) requires no
+> not to be decided by an agent unilaterally at build time. Both applied
+> only when a plan engages the git capability — Stage 0 (§3) required no
 > sign-off beyond the existing D16 item, and plans that never engage git
-> never trigger either of these. **D-git-2 is this phase's (Phase 6's)
-> ENTRY GATE** — build should not start on the workspace/git capability
-> until it is resolved (see the top status banner).
+> never triggered either. **Both are now resolved by the human**, clearing
+> Phase 6's entry gate (see the top status banner). Full reasoning for each
+> is in PHASE_PLAN.md's decision log, 2026-08-17 entries; summarised below.
 
-**OPEN D-git-1 — "reviewed == pushed" weakened by rebase-at-push.**
-Issue: the reviewer approves diff D against base B0, but if the git agent
-rebases onto B1 at push time, what LANDS is not exactly what was reviewed.
-Options:
-  (a) re-run the reviewer after ANY rebase, before allowing the push
-      [safer, preserves the review gate];
-  (b) accept as a POC residual and RECORD the rebase in the trace
-      [simpler].
-Recommendation leans (a) if the review gate matters, (b) if simplicity
-wins. Must be decided consciously before build.
+**RESOLVED BY REMOVAL — D-git-1, "reviewed == pushed" weakened by
+rebase-at-push (2026-08-17).**
+Issue as originally posed: the reviewer approves diff D against base B0,
+but if the git agent rebases onto B1 at push time, what LANDS is not
+exactly what was reviewed. The two options offered were (a) re-run the
+reviewer after ANY rebase before allowing the push, or (b) accept as a POC
+residual and RECORD the rebase in the trace.
+**Decided: NEITHER. The question dissolves.** New-branch-only push is
+already decided — Decision D12 (CLAUDE.md §6) and §9 of this document — and
+a push that CREATES a branch absent from the remote cannot be rejected as
+non-fast-forward. The remote advancing on the base branch is therefore
+irrelevant to whether that push succeeds; no rejection means no rebase, and
+what lands is exactly the diff the reviewer approved against the base it
+was reviewed against. "reviewed == pushed" HOLDS rather than being
+weakened-and-accepted. What made this look unavoidable was that the guard
+did not enforce the decision that already existed (§9); the fix is to
+enforce it (block 6f), not to compensate downstream.
+Where the base HAS moved incompatibly, the pull request surfaces the
+conflict to the human who was already the merge gate under D12 — resolved
+in a UI built for exactly that, optionally handed to another session. The
+rebase machinery was solving a problem the human merge gate already owns.
+Consequent amendments applied to this document: §6 (posture line removed),
+§9 (safe subset removed; new-branch-only recorded as enforced), §7
+(fetch/pull keep their classification, unmandated).
+**RE-OPEN TRIGGER:** if a future phase ever allows pushing to an EXISTING
+branch — Phase 7's failure-recovery re-pushing after a fix is the plausible
+one — this question returns and must be re-decided.
 
-**OPEN D-git-2 — FROZEN TRACE_SCHEMA amendment for "execute with scoped
-network."** Issue: unavoidable — clone/pull/push need network, but
+**SIGNED OFF — D-git-2, FROZEN TRACE_SCHEMA amendment for "execute with
+scoped network" (2026-08-17).** Explicit human sign-off, the same bar as
+Decisions P4-B and K. The amendment is NOT applied at sign-off time — it
+lands ATOMICALLY at build block 6b, exactly as P4-B's and K's frozen-file
+changes did.
+IMPLEMENTATION NOTE recorded at sign-off: the amendment is materially
+SMALLER than the issue statement below implies. `ResourceLimits.network` is
+ALREADY a plain `str` field (`chatbot/tracing/schema.py:215`), so there is
+NO dataclass shape change. The sites that actually hard-code `"none"` are
+`docs/TRACE_SCHEMA.md:431` (invariant 4), its prose at `:376`, the
+capability table at `:42`, the constructor guard at
+`chatbot/tools/sandbox.py:145`, and CLAUDE.md §7's D4 item-2. This is why
+the build plan can safely pull the amendment forward to block 6b.
+Original issue statement, retained for the record: unavoidable — clone/pull/push need network, but
 `execution_events` currently hard-codes `network="none"` (the D4 item-2
 invariant, CLAUDE.md §7). Needs the same explicit human sign-off as the
 P4-B / Decision K frozen amendments. Must define the trace representation
@@ -611,12 +672,30 @@ fix + the writer's read-tool grant) are independent and cheaper, and remain
 a candidate to ship first as a build-order head start — that is a
 sequencing choice, not a substitute for the steps below.
 
+**SUPERSEDED 2026-08-17** by the recorded 6a-6g build plan in
+PHASE_PLAN.md's Phase 6 section — read that as authoritative; it is not
+duplicated here. The original suggestion was:
+
 ```
 1. Decide the network boundary (§13).
 2. Build the workspace session + lifecycle (guaranteed teardown) — the
    riskiest part.
 3. The git toolset (three access classes, §7).
 4. The git agent on top (§6).
-5. The TRACE_SCHEMA scoped-network amendment (§12, OPEN D-git-2) + the
+5. The TRACE_SCHEMA scoped-network amendment (§12, D-git-2) + the
    reviewer-before-push validation rule (§10).
 ```
+
+Two differences in the recorded plan, both deliberate:
+- **the schema amendment moves from fifth to second (block 6b).** The git
+  toolset and git agent both emit execution events; building them against
+  an invariant known to be about to change means writing the tests twice.
+- **the network boundary (§13, item 1 above) is PROPOSED, not decided.**
+  The proposal: "persistent workspace, transient scoped network", with
+  three named profiles — `"none"` (the default, and the writer's middle
+  verify step, unchanged from today), a git-remote profile allowlisted to
+  the one forge host, and a package-registry profile for dependency fetch;
+  with the trace representation carrying the host allowlist in the
+  `network` field from day one, so adding the third profile later is a
+  config change rather than a second frozen-schema amendment. To be settled
+  at 6b/6c build time.

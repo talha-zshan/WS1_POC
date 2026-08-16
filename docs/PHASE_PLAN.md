@@ -760,9 +760,12 @@ build/verify environment) and a conditional git-operations capability
 real repo — composable capabilities the lead plans for and delegates, not
 a fixed workflow.
 
-**Status:** NOT_STARTED — CURRENT PHASE (Phase 5 CLOSED 2026-07-29,
-human-confirmed). Gated on human sign-off for OPEN D-git-1 and OPEN D-git-2
-before any build work starts.
+**Status:** NOT_STARTED (build) — CURRENT PHASE (Phase 5 CLOSED 2026-07-29,
+human-confirmed). **ENTRY GATE CLEARED 2026-08-17** — the human resolved
+both D-git-1 and D-git-2 (see the ENTRY GATE block below and the decision
+log). The build plan is recorded below; no build work has started. Claude
+Code never self-promotes — this phase moves to IN_PROGRESS when block 6a
+actually begins.
 
 **RESTRUCTURED (2026-07-29, user-directed):** this phase was "Multi-provider
 LLM support" (re-scoped into Phase 6 on 2026-07-22 — see the decision log
@@ -811,29 +814,92 @@ delete, no force-push, safe-vs-dangerous conflict handling); a plan-
 validation rule (a reviewer must sit upstream of any git push step); and
 its relationship to Decision K.1's writer/lead split.
 
-**ENTRY GATE — requires explicit human sign-off before build starts:**
+**ENTRY GATE — CLEARED 2026-08-17 (both resolved by the human):**
 ```
-OPEN D-git-1   "reviewed == pushed" weakened by rebase-at-push — whether a
-               rebase at push time requires re-running the reviewer before
-               the push is allowed, or is accepted as a recorded residual.
+D-git-1   RESOLVED BY REMOVAL 2026-08-17. Not decided as (a) or (b) — the
+          question dissolves once new-branch-only push is ENFORCED. Drops
+          the rebase-retry from the git agent's posture. Re-opens if a
+          future phase ever pushes to an EXISTING branch. Decision log.
 
-OPEN D-git-2   FROZEN TRACE_SCHEMA amendment for "execute with scoped
-               network" — execution_events currently hard-codes
-               network="none" (D4 item-2, CLAUDE.md §7); this phase's git
-               capability needs a scoped-network representation. Same
-               sign-off bar as Decisions P4-B / K. THIS IS THE PHASE'S
-               ENTRY GATE: build should not start on the workspace/git
-               capability until this is resolved.
+D-git-2   SIGNED OFF 2026-08-17. Explicit human sign-off, same bar as
+          Decisions P4-B / K. The FROZEN TRACE_SCHEMA.md amendment itself
+          lands ATOMICALLY at build block 6b — not applied at sign-off
+          time, exactly as P4-B and K were handled. Decision log.
 ```
-Full detail on both: `docs/design/repo-workspace-git-agent.md` §12.
+Full detail on both: the decision log below, and
+`docs/design/repo-workspace-git-agent.md` §12.
+
+**BUILD PLAN (recorded 2026-08-17, not started):**
+```
+6a  Stage 0 remainder. Design §3 lists two Stage-0 items; item 1 (the D16
+    read-tool fix) ALREADY LANDED in Phase 5, so only item 2 remains:
+    grant the writer specialist read tools. Today
+    strategies/deep_agent/strategy.py:712 passes only
+    tools=self._execution_tools to build_writer. Small, independent,
+    ships first.
+
+6b  The D-git-2 amendment, applied ATOMICALLY (like P4-B). Three
+    TRACE_SCHEMA.md sites — invariant 4 (:431), its prose (:376), the
+    capability table (:42) — plus the tools/sandbox.py:145 constructor
+    guard becoming network-profile-aware, plus CLAUDE.md §7's D4 item-2.
+    SMALLER than the design doc implies: ResourceLimits.network is
+    ALREADY a plain `str` (tracing/schema.py:215), so there is NO
+    dataclass shape change.
+
+6c  The workspace session (design §4). Executor-owned context manager,
+    guaranteed teardown in a `finally`, serial-not-parallel access.
+    Design §16 flags this as the riskiest part — it is the piece that
+    breaks the stateless-isolated-specialist model.
+
+6d  The git toolset (design §7). The three access classes; only push
+    carries AccessMode.WRITE.
+
+6e  The git agent (design §6). build_git_agent, PLAN_AGENT_ROSTER gains
+    "git", the _specialist_for branch, and the planning prompt
+    (_TEAM_AND_JSON_CONTRACT in deep_agent/planning.py) describing
+    workspace and git as composable capabilities. SMALLER than
+    originally designed because of the D-git-1 removal — no rebase-retry
+    logic to build or test.
+
+6f  Plan validation + the push guard. The reviewer-before-push rule
+    (design §10): validation/plan.py's _review_gate_findings already
+    walks the dependency chain for lead steps and is already
+    parameterised by action_agent/review_agent, so the push rule
+    generalises existing machinery rather than adding new. PLUS the
+    D-git-1 consequent work: tighten the push guard from
+    protected-branch-only to genuinely-new-branch-only, generate unique
+    branch names, and fail honestly on a branch-name collision rather
+    than rebasing (collision is the one remaining case where a
+    new-branch push can still be rejected).
+
+6g  E2E against a real repo.
+```
+
+**DEVIATION from design §16's suggested build order — recorded reason:**
+§16 puts the TRACE_SCHEMA amendment fifth. This plan does it second (6b),
+because the git toolset (6d) and git agent (6e) both emit execution events;
+building them against an invariant known to be about to change means
+writing the tests twice.
+
+**§13 network boundary — PROPOSED, not resolved.** Design §16's build-order
+item 1 is "decide the network boundary". The proposal on the table:
+"persistent workspace, transient scoped network", with three named profiles
+— `"none"` (the default, and the writer's middle verify step, unchanged
+from today), a git-remote profile allowlisted to the one forge host, and a
+package-registry profile for dependency fetch. The trace representation
+should carry the host allowlist in the `network` field from day one, so
+adding the third profile later is a config change rather than a second
+frozen-schema amendment. NOT yet confirmed by the human — to be settled at
+6b/6c build time. Driving wrinkle (design §13): real-tree verification of
+WS1's own repo needs `uv sync`, which needs network; this will bite on the
+first live target.
 
 **Done:** —
 **Working:** —
 **Broken / in progress:** —
-**Next step:** Phase 5 has closed (human-confirmed 2026-07-29), so this
-phase is now CURRENT. Still blocked on human sign-off on OPEN D-git-1 and
-OPEN D-git-2 — D-git-2 specifically gates any build work on the git
-capability. No build work starts until both are resolved.
+**Next step:** the entry gate is CLEARED and the build plan above is
+recorded. Next is block 6a (the writer read-tool grant) — the smallest,
+most independent piece, and the only Stage-0 item still outstanding.
 
 ---
 
@@ -1122,6 +1188,8 @@ this work.
 | 2026-07-29 (Phase 5 close-out) | Phase 5 close-out session reviews and verified state. All three standing reviews run: python-reviewer BLOCK → all findings fixed (HIGH: an empty/0-byte text file was misclassified as binary because `extract_resource_text` returned `""` for both "no text-carrying resource" and "a resource whose text is genuinely empty" — fixed by classifying on resource/text-key presence rather than truthiness, with a regression test, `test_call_returns_an_empty_body_for_a_genuinely_empty_file`; MEDIUM: `Optional` + `__post_init__` + `assert` instead of `field(default_factory=Counter)` in the eval harness; LOW×2: non-string YAML route keys silently coerced, `build_rubric` not validating non-empty values — both fixed). security-reviewer: 0 CRITICAL, 1 HIGH (the D16 prompt-injection surface, mitigated — see the hardening entry above), several accepted POC-scope LOW notes (peak memory before truncation; the trace blob store now also holds third-party repo content, extending the already-accepted D8 residual to a new content class; `config/router.yaml` is trusted like code today and would become a real injection vector only if ever exposed to a lower-trust editor, e.g. a future admin UI). ws1-invariants: PASS, all 13 invariants + all four D4 sub-items hold; confirmed the router stays skill/tool-blind, Q1/Q2 remains primary, the read tool is still `AccessMode.READ` and cannot open the write gate, trace ownership is intact, `actions_taken == []` still holds for fast/react and offline pipelines, and the routing trace block is unchanged in shape. ws1-invariants also flagged a PRE-EXISTING doc inaccuracy, fixed this session: `docs/ARCHITECTURE.md` §1 still said WS1 "never changes anything real," which Decision K (gated writes, Phase 4) invalidated — corrected to say the deep agent writes only under a human-approved plan, with a human merge as a second gate. VERIFIED (not estimated) test/lint state: 584 tests collected (575 unit + 5 integration + 4 e2e); offline default `pytest -q` run (no live opt-ins) is 582 passed + 2 skipped (the live-gated GitHub MCP integration test, and the now-opt-in flagship e2e); 97% coverage (`pytest --cov=chatbot`); ruff clean; `mypy chatbot demos/eval_router_grounding.py` clean (75 source files, per this project's `mypy chatbot`-only convention — `demos/chat.py`, an older unrelated demo script, has one pre-existing untyped-parameter error outside that convention's scope, not touched this session). Also committed this session: two Phase-4 leftovers already described by Decision P4-C (`config/models.yaml`'s `deep_agent.agents` per-agent overrides; `config/pricing.yaml`'s `claude-opus-4-8` placeholder, version bumped to 2026-06-29) — no behaviour change, just landing what P4-C already decided. | Closes out Phase 5's active scope with verified, not claimed, numbers — consistent with the project's standing "verify via `pytest --collect-only`, not grep" convention and the general house rule of stating what is built, not what is hoped. CLAUDE.md §1. |
 | 2026-07-29 (Phase 5 close) | Stray-PR housekeeping resolved: the five pull requests (talha-zshan/WS1_POC #9-#13) opened by the flagship-e2e gating defect (see the entry above, "flagship e2e was not actually gated") have been CLOSED and their branches DELETED, at the human's explicit instruction. This was the last outstanding item blocking Phase 5's close. Three older PRs were deliberately left untouched, as they predate this session and are unrelated to the gating defect: #5 and #6 (the FOO-101 showcase PRs from the Phase 4 showcase run — #6 is referenced elsewhere in these docs as validating the Jira-ticket-to-PR flow) and #8 (a flagship e2e PR from 2026-07-22, opened under the same test before the defect was caught, but predating this session's cleanup instruction so left as-is). | Recorded so a future reader does not find five open, stale PRs and wonder whether they were forgotten or deliberately preserved — they were the former, now cleaned up; the three older ones are the latter, deliberately kept. CLAUDE.md §1. |
 | 2026-07-29 (Phase 5 close) | Phase 5 CLOSED — human-confirmed. Every active Phase 5 scope item was already done as of the close-out session above; with the stray-PR housekeeping also resolved (entry directly above), nothing remained outstanding, and the human confirmed phase close (CLAUDE.md §5/§8 — Claude Code never self-promotes a phase). Per §8's phase-COMPLETE end-of-session instructions: PHASE_PLAN.md's Phase 5 status block and the phase-status-overview table row updated to COMPLETE; Phase 6 ("Repo-workspace + adaptive git agent") marked as the new CURRENT phase, still NOT_STARTED and still gated on human sign-off for OPEN D-git-1 and OPEN D-git-2 (unchanged by this close — Phase 6 does not start merely because Phase 5 closed); CLAUDE.md §1 rewritten for the new phase (Phase 5's long build narrative compressed to a short closed-phase summary, matching how Phase 4's was compressed at its own close) and §2 updated (5 → COMPLETE, 6 → CURRENT). No component, design decision, or TRACE_SCHEMA.md content changed in this session — this was a phase-transition and housekeeping pass only. | Marks the phase boundary explicitly so the next session's CLAUDE.md §1 read reflects reality (Phase 6, gated, not started) rather than a stale "awaiting confirmation" state. CLAUDE.md §1/§2/§5/§8. |
+| 2026-08-17 (Phase 6 gate) | **D-git-2 SIGNED OFF** — the FROZEN TRACE_SCHEMA amendment for scoped-network execution events is approved by the human, the same explicit sign-off bar as Decisions P4-B and K. Phase 6's ENTRY GATE is therefore cleared on this item. The amendment itself is NOT applied at sign-off time: it lands ATOMICALLY at build block 6b, exactly as P4-B's and K's frozen-file changes did. IMPLEMENTATION NOTE recorded at sign-off, because it is materially smaller than `docs/design/repo-workspace-git-agent.md` §12 implies: `ResourceLimits.network` is ALREADY a plain `str` field (`chatbot/tracing/schema.py:215`), so there is NO dataclass shape change. What actually hard-codes `"none"` is five places — `docs/TRACE_SCHEMA.md:431` (invariant 4, "every execution event has `network: none`"), its prose at `:376`, the capability table at `:42`, the constructor guard at `chatbot/tools/sandbox.py:145` that raises unless network is `"none"`, and the D4 item-2 entry in CLAUDE.md §7. The "ran code but changed nothing real" boundary stays machine-checkable as §12 requires: clone/pull are network-read-no-mutation, and only push produces a linked `ActionTaken`. | Unavoidable for the git capability — clone/pull/push need network, and `execution_events` currently forbids it outright. Same frozen-schema sign-off convention as P4-B/K: recorded on decision, applied on build. The size finding matters for planning: it moves the amendment from "risky frozen-shape surgery" to "invariant + guard change", which is why the build plan can safely pull it forward to 6b. `docs/design/repo-workspace-git-agent.md` §12; CLAUDE.md §6/§7. |
+| 2026-08-17 (Phase 6 gate) | **D-git-1 RESOLVED BY REMOVAL** — the "reviewed == pushed weakened by rebase-at-push" question is resolved by neither option (a) (re-run the reviewer after any rebase) nor option (b) (accept as a recorded residual). It DISSOLVES once new-branch-only push is actually ENFORCED. WS1 pushing only to NEW branches is already decided in two places — Decision D12 (CLAUDE.md §6, "writes to a NEW branch and opens a PR against it") and design §9 ("new-branch-only push") — but the existing guard `_PROTECTED_PUSH_BRANCHES` (`chatbot/tools/github_write_tool.py:316`) only blocks `main`/`master`, so it does NOT enforce that decision. A push that CREATES a branch absent from the remote cannot be rejected as non-fast-forward, so the remote advancing on the base branch is irrelevant to whether that push succeeds; no rejection means no rebase, and what lands is exactly the diff the reviewer approved against the base it was reviewed against. "reviewed == pushed" therefore HOLDS rather than being weakened-and-accepted. CONSEQUENT CHANGES (applied to the design doc this session): design §6 DROPS the git agent's system-prompt line "on a rejected push, `fetch` + `pull --rebase` and retry ONCE"; design §9 loses the conflict-handling "safe subset" that went with it (the "DO NOT auto-resolve overlapping conflicts / abort and fail honestly" half STAYS) and records new-branch-only as ENFORCED rather than merely intended; design §7 KEEPS `fetch`/`pull --rebase` classified as ungated network-read ops — they are simply no longer mandated by the prompt. Branch-name COLLISION (a re-run of the same plan, a deterministic branch name) is the one remaining case where a new-branch push can still be rejected; it is handled in code at block 6f by unique branch names + honest failure, never by rebasing. **RE-OPEN TRIGGER:** if a future phase ever allows pushing to an EXISTING branch — Phase 7's failure-recovery re-pushing after a fix is the plausible one — this question returns and must be re-decided. | If the base HAS moved in a genuinely colliding way, the pull request surfaces the conflict to the human who was already the merge gate under D12 — resolved by a human in a UI built for exactly that, optionally handed to another session. The rebase machinery was solving a problem the human merge gate already owns. Removing it also makes the git agent SIMPLER (clone, commit, push, fail honestly), which matches WS1's established honest-failure-over-silent-recovery posture better than a retry loop did, and shrinks blocks 6d/6e. Every implementable form of option (a) fought the architecture: re-review inside the git agent's loop needs a specialist to invoke a specialist (nothing in WS1 does this, and the trace has no nesting semantics); abort-and-re-plan discards the ephemeral per-execution workspace (design §4) and so redoes the writer's entire edit to recover from a race; executor-orchestrated conditional re-review needs a conditional step in a static plan DAG. `docs/design/repo-workspace-git-agent.md` §6/§7/§9/§12; CLAUDE.md §6. |
 
 ---
 
@@ -1171,6 +1239,7 @@ this work.
 | 2026-07-29 (USER-DIRECTED, second re-plan same day) | 5→7/8 (re-plan, no code) | Second user-directed phase-plan restructuring the same session, on top of the Phase 6/7 restructuring above. No code changed; Phase 5 status UNCHANGED (IN_PROGRESS, still CURRENT; not a phase promotion, not self-promoted). (1) Codified workflow (PRD §5.4) DESCOPED from Phase 5 entirely — redundant given Phase 6's capability-first expanded deep route; residual value (deterministic LLM-call-free repeatability) recorded as a post-POC optimization, not lost. CONSEQUENCE: PRD §17.1 journey #4 (deep-codified) is no longer closed by Phase 5 — accepted residual gap. (2) NEW Phase 7 "Failure recovery" created; PRD §8.1 (failure recovery) and §9.3 (capped fix-and-verify) MOVED here out of Phase 5, sequenced to depend on / come after Phase 6 (recovery logic needs to know Phase 6's actual new failure modes — clone fails, push rejected, merge conflict, workspace teardown — first). The CLAUDE.md §4 "hard cap in CODE" invariant is UNCHANGED; only the BUILD of §9.3 moved. (3) "Multi-provider LLM support" RENUMBERED from Phase 7 to Phase 8 to make room for the new Phase 7; design detail fully PRESERVED throughout. Updated: PHASE_PLAN.md (status-overview table, Phase 5 goal/PRD-steps/what-needs-to-happen/next-step, the new Phase 7 section, the renumbered Phase 8 section, the decision log — see the two entries directly above), CLAUDE.md (§2 phases-at-a-glance, §1 Phase 5 scope, §7 D17). | Phase 5 remaining scope, now much smaller: D16 (low priority), D13-bloat (deferred, pending measurement), the router-strategy-grounding refinement (test, don't assume), then Phase-5 close-out (ARCHITECTURE.md pass + comprehension check). Phase 5 is near close-out. Phase 6 (repo-workspace + git-agent) still waits on Phase 5 close AND D-git-1/D-git-2 sign-off; Phase 7 (failure recovery) additionally waits on Phase 6. |
 | 2026-07-29 (Phase 5 close-out session) | 5 (close-out) | Closed out every remaining active Phase 5 scope item — see the five decision-log entries directly above for full detail. (1) D16 RESOLVED: the GitHub read tool now returns the real file body (root cause: an unread embedded-resource content block; live-verified against a real repo, and against `octocat/Hello-World`). (2) Router-strategy-grounding BUILT, MEASURED, KEPT: config-driven per-route shape descriptions (`config/router.yaml`, `chatbot/core/router_config.py`) took the classifier from 90-93.3% to 100% on a 30-case labelled set across four runs against real Haiku (`demos/eval_router_grounding.py`); design doc updated to IMPLEMENTED/VALIDATED. (3) D13-bloat RESOLVED BY MEASUREMENT: status quo kept, no code change, revisit trigger recorded (~25 skills or ~10k tokens of user-skill body). (4) Prompt-injection hardening added to both strategy-tier skill fragments (1.0.0 → 1.1.0), prompted by the D16 security review. (5) Fixed a real gating defect: the flagship e2e was running on any Docker+`.env` machine, opening 5 real PRs (#9-#13) before being caught — now requires `WS1_RUN_FLAGSHIP_E2E=1`. (6) ARCHITECTURE.md final pass: fixed one stale §1 claim ("never changes anything real") that Decision K had already invalidated. All three standing reviews run (python-reviewer BLOCK→fixed; security-reviewer 0 CRITICAL/1 HIGH→mitigated; ws1-invariants PASS). Verified (not estimated): 584 tests collected (575 unit + 5 integration + 4 e2e), 582 passed + 2 skipped offline, 97% coverage, ruff clean, `mypy chatbot` + the new demo harness clean (75 files). Also committed two Phase-4 leftovers (Decision P4-C's `models.yaml`/`pricing.yaml` entries, no behaviour change). `tests/tests_registry.md` updated for every test file touched this session (test_classifier.py, test_mcp_client.py, test_github_read_tool.py, test_github_mcp_integration.py, new test_router_config.py). | Every active Phase 5 scope item is now done. What remained was purely procedural: the human's confirmation to close Phase 5 (CLAUDE.md §5 — Claude Code never self-promotes) and a housekeeping decision on the five stray flagship-e2e PRs (#9-#13) — both resolved in the phase-close session immediately below (PRs closed + branches deleted; phase confirmed closed). Standing accepted residual, unchanged: PRD §17.1 journey #4 has no build path after the codified-workflow descope. |
 | 2026-07-29 (Phase 5 close) | 5→6 (phase transition, no code) | Human confirmed Phase 5 (deep agent depth) COMPLETE. Phase 5 CLOSED. Resolved the one outstanding loose end: the five stray pull requests (talha-zshan/WS1_POC #9-#13) that the flagship-e2e gating defect opened earlier this session have been CLOSED and their branches DELETED, at the human's instruction — see the decision log entries directly above ("Stray-PR housekeeping resolved", "Phase 5 CLOSED — human-confirmed") for full detail, including the three older PRs (#5, #6, #8) deliberately left untouched as they predate this session. Applied CLAUDE.md §8's phase-COMPLETE end-of-session instructions: CLAUDE.md §1 rewritten for Phase 6 (Phase 5's build narrative compressed to a short closed summary, matching Phase 4's compression at its own close) and §2 updated (5 → COMPLETE, 6 → CURRENT); this file's Phase 5 status block, "Next step" line, and phase-status-overview table row updated to COMPLETE; the Phase 6 section's status/"Next step" updated to record it is now the current phase (still NOT_STARTED, still gated on OPEN D-git-1/D-git-2 sign-off — this transition does not itself satisfy that gate). No component, design decision, or TRACE_SCHEMA.md content touched — a phase-transition and housekeeping pass only. | Phase 6 (repo-workspace + adaptive git agent) is next, but build work is BLOCKED until the human signs off OPEN D-git-1 and OPEN D-git-2 (docs/design/repo-workspace-git-agent.md §12). |
+| 2026-08-17 | 6 (gate + plan, no code) | Phase 6 ENTRY GATE CLEARED; build plan recorded. No code written. **D-git-2 SIGNED OFF** by the human (frozen TRACE_SCHEMA scoped-network amendment; applied atomically at block 6b, not now — the P4-B/K convention). Grounding the sign-off in the code surfaced that the amendment is materially smaller than the design doc implied: `ResourceLimits.network` is already a plain `str`, so no dataclass shape change — the real sites are TRACE_SCHEMA.md :431/:376/:42, the `sandbox.py:145` guard, and CLAUDE.md §7's D4 item-2. **D-git-1 RESOLVED BY REMOVAL** rather than by picking option (a) or (b): the human observed that new-branch-only push is already decided (D12 + design §9), so a push creating a branch absent from the remote cannot be rejected, no rebase occurs, and "reviewed == pushed" simply holds; where the base HAS moved incompatibly, the PR surfaces the conflict to the human merge gate that D12 already established. Design doc amended accordingly — §6 drops the rebase-retry from the git agent's posture, §9 drops the matching "safe subset" and records new-branch-only as ENFORCED, §7 keeps fetch/pull classified but unmandated, §12 marks both decisions resolved, the status banner records the gate cleared, and §16's build order was rewritten to the 6a-6g plan. Build plan 6a-6g written into this file's Phase 6 section, including the recorded deviation from §16 (the schema amendment moves from fifth to second, because 6d/6e both emit execution events and would otherwise be tested twice) and the §13 network boundary recorded as PROPOSED, not resolved — the human has not confirmed the three-profile shape. Also revised CLAUDE.md §4's documentation rule at the human's direction: decision/design records that emerge from a session's discussion are now written BY THE MAIN SESSION (it holds the context; a cold doc-keeper re-reads every .md to reconstruct what it was just told, and nuance is lost in the briefing), while doc-keeper retains documenting COMPLETED IMPLEMENTATION, where the code is the source of truth and a fresh reader is an asset. TRACE_SCHEMA.md deliberately untouched. | Block 6a — grant the writer specialist read tools (`strategy.py:712` passes only `self._execution_tools`); the last outstanding Stage-0 item, small and independent. |
 
 ---
 

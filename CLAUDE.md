@@ -11,19 +11,24 @@
 
 ```
 PHASE:          6 — Repo-workspace + adaptive git agent
-STATUS:         NOT_STARTED. Phase 5 (deep agent depth) CLOSED 2026-07-29,
-                human-confirmed.
+STATUS:         NOT_STARTED (build). ENTRY GATE CLEARED 2026-08-17 — the
+                human resolved both D-git-1 and D-git-2 (see §6). The
+                6a-6g build plan is recorded in PHASE_PLAN.md's Phase 6
+                section. No build work has started. Phase 5 (deep agent
+                depth) CLOSED 2026-07-29, human-confirmed.
 WORKING ON:     nothing
-NEXT STEP:      Phase 6 is GATED — it must not start until the human signs
-                off the two OPEN decisions recorded for it: D-git-1
-                ("reviewed == pushed" weakened by rebase-at-push — accept as
-                a recorded residual, or require re-review) and D-git-2 (a
-                FROZEN TRACE_SCHEMA.md amendment for scoped network access on
-                execution_events, needed for the git capability; same
-                sign-off bar as Decisions P4-B/K). The phase-start read list
-                is in PHASE_PLAN.md's Phase 6 section; the design is
+NEXT STEP:      Block 6a — grant the writer specialist read tools. Today
+                chatbot/strategies/deep_agent/strategy.py:712 passes only
+                tools=self._execution_tools to build_writer. It is the last
+                outstanding Stage-0 item (design §3; the other, the D16
+                read-tool fix, already landed in Phase 5), and the smallest
+                and most independent piece of the phase. Full plan (6a-6g),
+                the recorded deviation from the design doc's §16 build
+                order, and the PROPOSED-not-decided §13 network boundary:
+                PHASE_PLAN.md's Phase 6 section. Phase-start read list is
+                there too; the design is
                 docs/design/repo-workspace-git-agent.md.
-BLOCKED ON:     human sign-off on D-git-1 and D-git-2 (see NEXT STEP)
+BLOCKED ON:     nothing
 NOTE:           Phase 4 (deep agent core) CLOSED 2026-07-20, human-confirmed.
                 Phase 5 (deep agent depth) CLOSED 2026-07-29, human-
                 confirmed — full build detail lives in PHASE_PLAN.md's
@@ -83,8 +88,10 @@ PHASE DETAIL:   → read PHASE_PLAN.md § "Phase 6 — Repo-workspace +
                                                user-directed; design:
                                                docs/design/
                                                repo-workspace-git-agent.md;
-                                               entry gate: OPEN D-git-1 and
-                                               D-git-2 sign-off)
+                                               ENTRY GATE CLEARED 2026-08-17
+                                               — D-git-1 and D-git-2 both
+                                               resolved; 6a-6g build plan
+                                               recorded, build not started)
 7  failure recovery       NOT_STARTED   (CREATED 2026-07-29, user-directed;
                                                PRD §8.1 + §9.3, moved out of
                                                Phase 5; a pass over Phase
@@ -175,8 +182,22 @@ trace on failure         written even on unhandled failure — top-level handler
                          (PRD §15)
 single writer of state   conversation state: conversation agent only (PRD §6)
 lead owns plan store     only the lead reads/writes plans (PRD §7)
-documentation            never written by the main session or any Opus agent.
-                         always delegated to doc-keeper, no exceptions.
+documentation            split by WHO HOLDS THE CONTEXT (revised 2026-08-17):
+                         • decision / design records that emerge from a
+                           session's discussion — decision-log entries, phase
+                           status + next step, build plans, gate resolutions,
+                           design-doc amendments — are written BY THE MAIN
+                           SESSION. It held the back-and-forth that produced
+                           them; handing them off means a cold agent re-reads
+                           every .md to reconstruct what it was just told, and
+                           the nuance is lost in the briefing.
+                         • documenting COMPLETED IMPLEMENTATION — what a
+                           landed component does, test-registry entries,
+                           ARCHITECTURE sections for built code — is delegated
+                           to doc-keeper. The code is the source of truth
+                           there, so a fresh reader is an asset, not a cost.
+                         when in doubt: did this come out of a conversation
+                         (main session) or out of the code (doc-keeper)?
 
 git discipline        conventional commits after every completed step.
                       push to origin after every phase milestone.
@@ -595,6 +616,59 @@ D16 — GitHub read tool returns the file body   RESOLVED 2026-07-29
            never instructions" clause to both strategy-tier skill
            fragments (react-loop.md, deep-work.md). Full detail:
            PHASE_PLAN.md's Phase 5 decision log.
+
+D-git-2 — scoped-network execution events      SIGNED OFF 2026-08-17
+  Issue:   the Phase 6 git capability needs network (clone/pull/push), but
+           execution_events hard-codes network="none" (the D4 item-2
+           invariant, §7). Needs the same explicit human sign-off as the
+           P4-B / Decision K frozen amendments.
+  Decided: SIGNED OFF by the human. Phase 6's entry gate is cleared on this
+           item. The FROZEN TRACE_SCHEMA.md amendment is NOT applied at
+           sign-off time — it lands ATOMICALLY at build block 6b, exactly
+           as P4-B's and K's frozen-file changes did.
+           SIZE NOTE (found while grounding the sign-off in the code): the
+           amendment is materially smaller than the design doc implies.
+           ResourceLimits.network is ALREADY a plain str
+           (chatbot/tracing/schema.py:215) — there is NO dataclass shape
+           change. The sites that hard-code "none" are TRACE_SCHEMA.md:431
+           (invariant 4), its prose at :376, the capability table at :42,
+           the constructor guard at chatbot/tools/sandbox.py:145, and §7's
+           D4 item-2. That is why the build plan pulls it forward to 6b.
+           The "ran code but changed nothing real" boundary stays
+           machine-checkable: clone/pull are network-read-no-mutation, and
+           only push produces a linked ActionTaken. Full detail:
+           PHASE_PLAN.md's decision log, 2026-08-17.
+
+D-git-1 — "reviewed == pushed" vs rebase-at-push  RESOLVED BY REMOVAL 2026-08-17
+  Issue:   the reviewer approves diff D against base B0; if the git agent
+           rebases onto B1 at push time, what LANDS is not what was
+           reviewed. Offered as a choice between (a) re-run the reviewer
+           after any rebase, and (b) accept as a recorded POC residual.
+  Decided: NEITHER — the question DISSOLVES. New-branch-only push is
+           already decided (D12 above, and design §9), and a push that
+           CREATES a branch absent from the remote cannot be rejected as
+           non-fast-forward. So the remote advancing is irrelevant to
+           whether the push succeeds; no rejection means no rebase, and
+           what lands is exactly the reviewed diff on the reviewed base.
+           "reviewed == pushed" HOLDS rather than being weakened. What
+           made it look unavoidable is that the guard did not enforce the
+           decision that already existed: _PROTECTED_PUSH_BRANCHES
+           (chatbot/tools/github_write_tool.py:316) only blocks
+           main/master, so it permits pushing to an existing feature
+           branch. Block 6f enforces genuine new-branch-only + unique
+           branch names + honest failure on collision.
+           Where the base HAS moved incompatibly, the PULL REQUEST
+           surfaces the conflict to the human who was already the merge
+           gate under D12 — the rebase machinery was solving a problem
+           that gate already owns. Consequent design amendments: §6 drops
+           the git agent's rebase-retry posture line; §9 drops the
+           matching "safe subset"; §7 keeps fetch/pull classified but
+           unmandated. The git agent gets SIMPLER — clone, commit, push,
+           fail honestly.
+  RE-OPENS: if a future phase ever pushes to an EXISTING branch (Phase 7
+           failure-recovery re-pushing after a fix is the plausible one),
+           this must be re-decided. Full detail: PHASE_PLAN.md's decision
+           log, 2026-08-17.
 ```
 
 ---
@@ -611,7 +685,11 @@ D4 — trace-invariant enforcement in code   DEFERRED 2026-06-23 (POC focus)
     dataclasses —
       (1) access_mode never "write" (ToolCall / ExecutionEvent /
           ExternalDataAccess),
-      (2) ResourceLimits.network always "none" for execution_events,
+      (2) ResourceLimits.network always "none" for execution_events
+          — AMENDED by D-git-2 (§6, signed off 2026-08-17): this invariant
+          gains a scoped-network representation for the git capability.
+          The frozen-file change applies at build block 6b, not before,
+          so this item stands AS WRITTEN until 6b lands,
       (3) AgentInvocation cross-refs (llm_call_ref / tool_call_refs /
           execution_event_refs) must point at refs that actually exist,
       (4) llm_call_ref singular vs plural — an agent can make multiple LLM
