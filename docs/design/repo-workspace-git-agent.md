@@ -291,6 +291,18 @@ reason to exist (§3).
   failure, cancel, or crash (it may hold repo content AND the credentials
   used to clone; a half-run plan must not leak it). Cleanup must not depend
   on an LLM remembering to do it.
+- **Git auth = SSH key (RESOLVED 2026-08-17).** The git agent authenticates
+  to the remote with an SSH key mounted into the workspace container, using
+  SSH remote URLs — the ordinary way a developer runs git. Chosen for the
+  POC under Decision K's already-waived secret management. Consequences to
+  build against: the key is one of the credentials §4's guaranteed teardown
+  must not leak; host key verification needs a known_hosts entry for the
+  forge host (do NOT disable it); and the key is scoped to the
+  `git-remote` network profile (§13), so it is only reachable during the
+  bookends. NOTE the resulting SPLIT: the git agent authenticates by SSH
+  KEY, while the lead's forge-API actions (opening the PR, §8) authenticate
+  by TOKEN — two separate credentials for the same provider, by design,
+  because they speak two different protocols.
 - Modeled as a serial execution SESSION / context manager: conceptually
   `with workspace_session() as ws: <run the DAG steps against ws>`. When
   git is engaged, the git bookends are the session's open/close.
